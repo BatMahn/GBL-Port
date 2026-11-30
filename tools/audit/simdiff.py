@@ -152,28 +152,30 @@ def heat_sink_tiers(rep, rnd, n):
 
 @test
 def heat_override_roll(rep, rnd, n):
-    """GBL 0x25430..0x2545c: an overridden unit above 100 heat rolls rand(500 x frame ticks) == 0 each frame (chance
-    1 / (500 t) a frame). The port takes the rule at its 30 fps reference (6 ticks a frame): 1 / 18000 a tick. Checks the
-    DOS argument for t = 1..20 and the port's mean time to a cook-off against DOS at 6-tick frames (expect: within 15 %)."""
+    """GBL 0x25430: compare the frame's modulus and cook-off on the same random draw."""
     e = gblemu.Emu(); L = lib('combat')
-    for t in range(1, 21):
-        e.reset_data()
-        args = []
-        e.stub(0x4af60, lambda em: args.append(em.reg('eax')) or 1)
-        e.stub(0x251e0, lambda em: 0); e.stub(0x42e40, lambda em: 0); e.stub(0x41740, lambda em: 0, pops=4)
-        d = e.alloc(8); e.write(d, bytes([0, 0, 1, 1, 1, 1, 0, 0]))
-        obj = e.alloc(0x40); c = e.alloc(0x200); e.w32(c, obj); e.w32(c + 0xa4, 2)
-        e.w32(c + 0x9c, 105 << 16); e.w16(c + 0x110, 4 | 8); e.w32(c + 0x8c, 0)
-        e.w32(DIFPTR, d); e.w32(PLAYER, 0); e.w32(NOW, 100); e.w32(TICKS, t)
-        e.call(0x252b0, eax=c)
-        rep.check(args == [500 * t], 'ticks %d: rand args %s' % (t, args))
-    # the port: mean seconds to the cook-off at 3 / 6 / 12-tick frames vs DOS's 1/(500 t) a frame
-    for t in (3, 6, 12):
-        fr = [L.shim_override_frames(t, k + 1, 10 ** 7) for k in range(max(n, 200))]
-        mean_s = sum(fr) / len(fr) * t / 182.0
-        dos_s = 500.0 * t * t / 182.0
-        rep.notes.append('frames of %d ticks: port mean %.0f s, DOS at that frame length %.0f s' % (t, mean_s, dos_s))
-        if t == 6: rep.check(abs(mean_s / dos_s - 1) < 0.15, 'port mean %.1f s vs DOS %.1f s at 6-tick frames' % (mean_s, dos_s))
+    L.shim_override_frame.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_int]
+    for t in (0, 1, 3, 6, 12, 20, 66):
+        for invulnerable in (0, 1):
+            for draw in (0, 1, 500 * t - 1, 500 * t, 2 * 500 * t, 32767):
+                if not 0 <= draw <= 32767:
+                    continue
+                e.reset_data()
+                args, blows = [], []
+                e.stub(0x4af60, lambda em: args.append(em.reg('eax')) or draw % em.reg('eax'))
+                e.stub(0x251e0, lambda em: blows.append(1) or 0)
+                e.stub(0x42e40, lambda em: 0); e.stub(0x41740, lambda em: 0, pops=4)
+                d = e.alloc(8); e.write(d, bytes([0, invulnerable, 1, 1, 1, 1, 0, 0]))
+                obj = e.alloc(0x40); c = e.alloc(0x200); e.w32(c, obj); e.w32(c + 0xa4, 2)
+                e.w32(c + 0x9c, 105 << 16); e.w16(c + 0x110, 4 | 8); e.w32(c + 0x8c, 0)
+                e.w32(DIFPTR, d); e.w32(PLAYER, 0); e.w32(NOW, 100); e.w32(TICKS, t)
+                e.call(0x252b0, eax=c)
+                # Choose the port RNG state that produces this first 15-bit sample.
+                seed = ((draw << 16) - 12345) * pow(1103515245, -1, 1 << 32) % (1 << 32)
+                port = bool(L.shim_override_frame(t, seed, invulnerable))
+                want_args = [500 * t] if t and not invulnerable else []
+                rep.check(args == want_args and bool(blows) == port,
+                          f'ticks {t}, invulnerable {invulnerable}, draw {draw}: args {args}, DOS {bool(blows)}, port {port}')
 
 @test
 def ai_nav_turn(rep, rnd, n):
@@ -369,15 +371,10 @@ def manoeuvre_records(rep, rnd, n):
 
 @test
 def seg_poly(rep, rnd, n):
-    """GBL 0x1c9f0 (a segment against one face: the plane crossing in 2.29 x cm integers, t = (-f << 16) / (n . d) on the
-    octagonal-length direction 0x1dbb0, the crossing point, then 0x1cbc0 -> 0x1cc50 / 0x1cfb0 / 0x1ce00 point in polygon
-    on the plane of the normal's largest component, and the segment cut there, 0x1de20) vs eseg_poly + cpoly_in (msim.c,
-    floats): random convex faces (3-6 integer vertices round a centre, any orientation) and segments crossing near them.
-    Hit / miss must agree, the cut point within 2 cm + 3.5 cm / cos (the DOS plane distance's rounding along a grazing segment); a case whose crossing lies within 2 cm of an edge (either side's
-    rounding can decide it) is counted, not judged."""
+    """GBL 0x1c9f0: compare hit decisions and integer contact points on generated faces."""
     e = gblemu.Emu(); L = lib('msim')
     F3 = ctypes.c_float * 3
-    edge = 0
+    I3 = ctypes.c_int32 * 3
     for case in range(n * 40):
         e.reset_data()
         nv = rnd.randint(3, 6)
@@ -424,31 +421,10 @@ def seg_poly(rep, rnd, n):
         dpt = [e.rs32(seg + 12 + 4 * k) for k in range(3)]
         out = F3()
         vv = (ctypes.c_float * (3 * nv))(*[float(c) for vtx in verts for c in vtx])
-        ph = L.shim_seg_poly(vv, nv, F3(*nrm), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
-        # how near the plane crossing is to the face's edges (in the plane), for the edge class
-        dn = sum(nrm[k] * (p1[k] - p0[k]) for k in range(3))
-        near = False
-        if abs(dn) > 1e-9:
-            t = sum(nrm[k] * (verts[0][k] - p0[k]) for k in range(3)) / dn
-            X = [p0[k] + (p1[k] - p0[k]) * t for k in range(3)]
-            for j in range(nv):
-                A, B = verts[j], verts[(j + 1) % nv]
-                AB = [B[k] - A[k] for k in range(3)]; AX = [X[k] - A[k] for k in range(3)]
-                L2 = sum(c * c for c in AB) or 1
-                s = max(0, min(1, sum(AB[k] * AX[k] for k in range(3)) / L2))
-                if math.sqrt(sum((AX[k] - AB[k] * s) ** 2 for k in range(3))) < 2.0: near = True
-            if abs(t) * math.sqrt(sum((p1[k] - p0[k]) ** 2 for k in range(3))) < 2.0 or abs(1 - t) * math.sqrt(sum((p1[k] - p0[k]) ** 2 for k in range(3))) < 2.0: near = True
-            if abs(sum(nrm[k] * (p0[k] - verts[0][k]) for k in range(3))) < 2.0: near = True
-        if dh != ph and near: edge += 1; continue
-        # the DOS plane distance is a sum of six rounded 2.29 x cm products (up to 3 cm) and t a whole number: along the
-        # segment that is up to ~3 cm / cos(angle to the normal) + 1
-        sl = math.sqrt(sum((p1[k] - p0[k]) ** 2 for k in range(3)))
-        cs = abs(dn) / sl if sl else 1
-        tol = 2.0 + 3.5 / max(cs, 1e-3)
-        ok = dh == ph and (not dh or max(abs(dpt[k] - out[k]) for k in range(3)) <= tol)
+        ph = L.shim_seg_poly(vv, nv, I3(*N), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
+        ok = dh == ph and (not dh or list(out) == dpt)
         rep.check(ok, 'case %d nv %d R %d: dos %s %s, port %s %s (p0 %s p1 %s)' % (case, nv, R, dh, dpt if dh else '',
                   ph, [round(c, 1) for c in out] if ph else '', p0, p1))
-    rep.notes.append('%d cases within 2 cm of an edge / the plane / an end disagreed (not judged)' % edge)
     # edge inputs: axis-aligned faces (a wall, a floor) with integer corners, hit straight on at a corner, on an edge, just
     # inside / outside them (the DOS crossing rules count a point on an edge or a corner as inside)
     for case in range(n * 20):
@@ -493,8 +469,17 @@ def seg_poly(rep, rnd, n):
         dh = e.call(0x1c9f0, eax=poly, edx=vb, ebx=seg) != 0
         out = F3()
         vv = (ctypes.c_float * (3 * nv))(*[float(c) for vtx in verts for c in vtx])
-        ph = L.shim_seg_poly(vv, nv, F3(*nrm), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
+        ph = L.shim_seg_poly(vv, nv, I3(*N), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
         rep.check(dh == ph, 'edge case %d (%s, axis %d): dos %s port %s, face %s, hit at %s' % (case, pick, axis, dh, ph, verts, h))
+
+@test
+def shot_terrain(rep, rnd, n):
+    """The world collision search must send projectiles through terrain polygon tests."""
+    L = lib('msim')
+    L.shim_shot_terrain.restype = ctypes.c_float
+    for moving in (0, 1):
+        t = L.shim_shot_terrain(moving)
+        rep.check(t == 0.5, f'moving={moving}: expected a hit halfway through the shot, got {t}')
 
 @test
 def slot_point(rep, rnd, n):

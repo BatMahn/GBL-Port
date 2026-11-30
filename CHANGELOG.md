@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.10 (2026-11-30)
+
+- Projectiles stay live below elevation zero until impact or expiry. The anti-missile system can track them there.
+- Projectiles collide with terrain polygons and moving platforms. Face intersections use the DOS engine's fixed-point rounding.
+- Blast effects can damage scenery with unit splash damage disabled, using the DOS engine's per-frame damage rounding.
+- Overheat override uses the original cook-off roll based on the whole DOS clock ticks in each frame.
+
 ## 1.0.9 (2026-11-21)
 
 - **Cockpits: no more lines of light between the pieces (DOS and ENHANCED looks).** A cockpit corner between the

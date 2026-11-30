@@ -9,8 +9,8 @@
  *     on a net gain (latched); at 80-100 a shutdown sequence starts and shuts the mech down 1086
  *     ticks later unless overridden, whatever the heat by then; restart at 65 or below 724 ticks after
  *     the shutdown; above 100 not overridden: destroyed 4525 ticks after the sequence began;
- *     overridden: GBL 0x252b0 rolls rand(500 x frame ticks) == 0 each frame (taken at 30 fps: 1 in 18000 a
- *     tick, combat.c) for a cook-off - the DOS rule (0x24ec0): the first
+ *     overridden: GBL 0x252b0 rolls rand(500 x whole frame ticks) == 0 each frame
+ *     for a cook-off - the DOS rule (0x24ec0): the first
  *     slot holding the first ammo bin's item takes a critical, destroyed if there is none (so
  *     within a roll or two); an invulnerable player skips the roll; shut down above 100 its ammunition
  *     still blows (GBL 0x25470), only the death is refused (0x25680)
@@ -223,8 +223,8 @@ void combat_set_load_temperature(int temperature);
  * for any other (enemy, neutral). combat_armor_mult gives the factor, combat_set_armor_mult applies it once */
 float combat_armor_mult(int player, int alliance, int difficulty);
 void combat_set_armor_mult(combat_unit *u, float mult);
-/* advance time: weapon cycles, heat, shutdown */
-void combat_tick(combat_unit *u, float dt);
+/* Advance weapon cycles and heat. frame_ticks is the number of whole DOS clock ticks crossed. */
+void combat_tick(combat_unit *u, float dt, int frame_ticks);
 /* trigger ready weapons in range at `target` and resolve projectiles now due.
  * distance in game units (cm). Returns damage dealt (rounded). */
 /* Trigger every ready weapon whose range covers `distance` (cm). Projectiles are then

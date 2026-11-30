@@ -239,7 +239,7 @@ static void start_volley(combat_unit *u, combat_weapon *cw)
     release_due(u, cw);
 }
 
-void combat_tick(combat_unit *u, float dt)
+void combat_tick(combat_unit *u, float dt, int frame_ticks)
 {
     float ticks = dt * COMBAT_TICKS_PER_S, net;
     int i;
@@ -302,14 +302,12 @@ void combat_tick(combat_unit *u, float dt)
             u->seq_ticks = 0;
             u->auto_shutdown = 1;          /* message 0xd "Shutting down", nothing else that frame */
         } else if (h > 100 && u->override) {
-            /* a roll per frame: GBL 0x25430..0x2545c rand(500 x the frame's whole ticks) == 0 -> BlowAmmo 0x251e0 (none at 0
-             * whole ticks; the player skips it when invulnerable, MW2DIF +1). The chance per frame is 1 / (500 t), so per second
-             * it falls with the square of the ticks a frame: DOSBox's 4-tick frames give ~2.3 % a second, 6-tick (30 fps)
-             * frames 1 %. The port takes it at the 30 fps reference its walking heat uses (6 ticks a frame: 1 / 18000 a tick).
-             * It had the 3Dfx DLL's 3 in 4000 a tick (13.6 % a second: an overridden mech blew up 14x sooner) */
-            if (!u->invulnerable && ticks > 0) {
-                u->rng = u->rng * 1103515245u + 12345u;
-                if ((float)(u->rng >> 8) / 16777216.0f < ticks / 18000.0f) { cook_off(u); if (u->destroyed) u->down_in_update = 1; }
+            /* GBL 0x25430 rolls once per frame using its whole clock ticks. */
+            if (!u->invulnerable && frame_ticks > 0) {
+                if (rnd(&u->rng) % (500ULL * (unsigned)frame_ticks) == 0) {
+                    cook_off(u);
+                    if (u->destroyed) u->down_in_update = 1;
+                }
             }
         } else if (h > 100 && u->shutdown) {
             /* shut down above 100 for more than 0x71c ticks since the shutdown: BlowAmmo (0x251e0) every frame. No
