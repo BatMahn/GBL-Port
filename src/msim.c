@@ -1246,11 +1246,12 @@ static void spawn_debris(msim *s, int count, const float p[3])
 {
     /* (not gated by CHUNKY EXPLOSIONS: the engine reads that only when instantiating GT 0x8000 debris nodes, 0x100254ad) */
     int32_t now = (int32_t)((int64_t)s->now * 182 / 1000);
+    const int slots = s->fxd ? s->fxd->slots[0x0b] : 32;
     int chunks = 0, k;
     for (k = 0; k < s->debris_count; k++) chunks += s->debris[k].kind < 2;
     /* MW2_SHT1 has 32 chunk (type 0x0b) objects - the chunks' own pool; the physics bodies (128) are shared with the
      * blown-off parts (0x10015230) */
-    while (count-- > 0 && chunks < 32 && s->debris_count < MSIM_MAX_DEBRIS) {
+    while (count-- > 0 && chunks < slots && s->debris_count < MSIM_MAX_DEBRIS) {
         msim_debris *d = &s->debris[s->debris_count++];
         d->kind = chunks++ & 1;
         memcpy(d->p, p, sizeof d->p);
@@ -1258,7 +1259,7 @@ static void spawn_debris(msim *s, int count, const float p[3])
         d->v[1] = (gauss(&s->rng) + 1.0f) * 5.5f;
         d->v[2] = gauss(&s->rng) * 5.5f;
         for (k = 0; k < 3; k++) { d->ang[k] = 0; d->spin[k] = gauss(&s->rng) * 0.5f; }
-        d->until = now + 1810;   /* the debris type's duration (0x1025b168, type 0x0b) */
+        d->until = now + fx_duration(0x0b);
         d->moving = 1;
     }
 }
@@ -1327,6 +1328,7 @@ static void effect(msim *s, int type, const float p[3], int chunks)
         /* the reach: the slot object's geometry radius (0x52670: *(object +0x6c) +0x40) - per slot of the scene's pool */
         a->r = fi >= 0 && s->fxw->e[fi].slot >= 0 && s->fxw->e[fi].slot < 32 ? s->fxd->radius[type][s->fxw->e[fi].slot] : 0.0f;
         a->start = sim_ticks(s);
+        a->age = 0;
         a->end = fi >= 0 ? s->fxw->e[fi].end : a->start + fx_duration(type);
         a->follow = fi >= 0 ? s->fxw->e[fi].follow : -2;
         if (getenv("MW2_AREA_TRACE"))   /* TEST ONLY: a damaging effect's slot and reach */
@@ -1337,6 +1339,21 @@ static void effect(msim *s, int type, const float p[3], int chunks)
             else a->end = a->start + 0xb6;
         }
     }
+}
+
+static int projectile_impact(msim *s, int weapon, int flags, const float p[3])
+{
+    const int visual = combat_weapon_visual(weapon);
+    if (visual == 0x0b) {
+        /* GBL 0x522e5 sends slug impacts directly to the chunk pool. */
+        const int count = combat_weapon_kind(weapon) == 7 ? 16 :
+                          (flags & (FX_HIT_UNIT | FX_HIT_STRUCT)) ? 4 : 8;
+        spawn_debris(s, count, p);
+        return -1;
+    }
+    const int type = fx_impact_type(visual, flags);
+    if (type >= 0) effect(s, type, p, missile_fx(weapon));
+    return type;
 }
 static float oct_len(float x, float y, float z);
 static int thing_model_radius(const mech3d_part *p);
@@ -1359,20 +1376,14 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
  * the effect's +0x20 x ticks (16.16) on locations 2-8 and a quarter on the head (a unit in state 4: twice that), its +0x24
  * x ticks added to the unit's heat (+0x98). Structures (0x52a70) take rounded whole points independently of the
  * splash setting. Then the life runs down by the ticks. */
-static void gbl_area_damage(msim *s, float ticks)
+static void gbl_area_damage(msim *s, int32_t frame_ticks)
 {
-    const int32_t now = sim_ticks(s);
-    const int32_t frame_ticks = now - s->shot_ticks;
+    if (frame_ticks <= 0) return;
     int active_count = s->area_count;  /* destruction effects are appended for the next frame */
     int k, u, l;
     for (k = 0; k < active_count; ) {
         struct msim_area *a = &s->area[k];
         float r = a->r;
-        if (now >= a->end) {
-            s->area[k] = s->area[--active_count];
-            s->area[active_count] = s->area[--s->area_count];
-            continue;
-        }
         if (a->follow == -1 && !s->player_unit.destroyed) {
             a->pos[0] = s->player[0]; a->pos[1] = s->player_unit.y + s->player_centre_h; a->pos[2] = s->player[2];
         } else if (a->follow >= 0 && a->follow < s->actor_count) {
@@ -1380,8 +1391,8 @@ static void gbl_area_damage(msim *s, float ticks)
             a->pos[1] = s->units[a->follow].y + (s->centre_h ? s->centre_h[a->follow] : 550.0f);
             a->pos[2] = (float)s->actors[a->follow].mech.origin[2];
         }
-        if (a->type == 0x16) r = (float)(now - a->start) * 28.0f;
-        else if (a->type == 0x23) r = (float)(now - a->start) * 24.0f;
+        if (a->type == 0x16) r = (float)a->age * 28.0f;
+        else if (a->type == 0x23) r = (float)a->age * 24.0f;
         for (u = -1; (s->splash || a->type == 0x16 || a->type == 0x23) && u < s->actor_count; u++) {
             combat_unit *cu = u < 0 ? &s->player_unit : &s->units[u];
             float x = u < 0 ? s->player[0] : (float)s->actors[u].mech.origin[0], z = u < 0 ? s->player[2] : (float)s->actors[u].mech.origin[2];
@@ -1391,13 +1402,13 @@ static void gbl_area_damage(msim *s, float ticks)
             if (p0 < p1) { q = p0; p0 = p1; p1 = q; }
             if (p0 < p2) { q = p0; p0 = p2; p2 = q; }
             if ((p0 * 4.0f + p1 + p2) * 0.25f >= rr + r) continue;
-            d = ticks * (float)fx_damage16(a->type) / 65536.0f * (cu->destroyed && !cu->intact_out ? 2.0f : 1.0f);
-            h = ticks * (float)fx_heat16(a->type) / 65536.0f;
+            d = (float)frame_ticks * (float)fx_damage16(a->type) / 65536.0f * (cu->destroyed && !cu->intact_out ? 2.0f : 1.0f);
+            h = (float)frame_ticks * (float)fx_heat16(a->type) / 65536.0f;
             combat_damage_at(cu, d / 4.0f, 1, &s->rng);
             for (l = 2; l <= 8; l++) combat_damage_at(cu, d, l, &s->rng);
             if (h > 0 && !cu->no_heat && !cu->destroyed) cu->heat += h;
         }
-        if (frame_ticks > 0) {
+        {
             const int dmg = (int)(((int64_t)fx_damage16(a->type) * frame_ticks + 0x8000) >> 16);
             for (int b = s->bld_count - 1; b >= 0; b--) {
                 float p[3];
@@ -1409,11 +1420,14 @@ static void gbl_area_damage(msim *s, float ticks)
                 building_damage(s, b, (s->bld[b].type & 0xf0) == 0xb0 ? (float)s->bld[b].hp : (float)dmg, -2, p);
             }
         }
-        k++;
+        /* DOS applies damage before subtracting the current frame from the effect's life. */
+        a->age += frame_ticks;
+        if (a->age >= a->end - a->start) {
+            s->area[k] = s->area[--active_count];
+            s->area[active_count] = s->area[--s->area_count];
+        } else k++;
     }
 }
-
-static void area_damage(msim *s, float ticks) { gbl_area_damage(s, ticks); }
 
 /* a bin explosion (0x100167b0, the count not 0): explosion 7 at the location's node (0x1000fec0 / 0x1000f760 ->
  * 0x10045c30) - a damaging effect type (0x1025b180), so it hurts every location of the units round it, the exploding
@@ -2898,8 +2912,10 @@ static float aim_range_step(msim *s, msim_aim *a, int hit, float dist)
     a->conv.target = a->range.value;
     return (float)iservo_step(&a->conv, now);
 }
-static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part);
+static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3]);
 static int shot_thing(const msim *s, int part);
+static void projectile_ground_contact(const float start[3], const float delta[3], float ground, float out[3]);
+static void bullet_impact_position(const float start[3], const float move[3], float at[3]);
 /* the aim ray (0x10044950 -> 0x100103e0): 150000 cm from the eye along dir, the nearest thing it enters - a mech's
  * pieces (the shots' own test, their type 6 spheres, in 1 m legs within the mech's bounding sphere; the shooter's own skipped), a world
  * object, the ground. Returns 1 with the distance when that is a unit (mechs, or a thing's object: class 0x200), 0 when
@@ -2939,7 +2955,7 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
     }
     {   /* world objects nearer: a thing's object (0x200) is a unit struck, anything else stops the ray */
         float dv[3] = {dir[0] * best, dir[1] * best, dir[2] * best};
-        if (s->world && s->terrain && shot_objects(s, from, dv, &tb, &part) && tb < 1.0f) {
+        if (s->world && s->terrain && shot_objects(s, from, dv, &tb, &part, 0, NULL) && tb < 1.0f) {
             hitb = shot_thing(s, part);
             hit = hitb >= 0; hitq = -1;
             best *= tb;
@@ -2964,6 +2980,12 @@ static float oct_len(float x, float y, float z)
     if (a < c) { t = a; a = c; c = t; }
     return (a * 4.0f + b + c) * 0.25f;
 }
+static int gbl_missile_kind(int w)
+{
+    const int kind = combat_weapon_kind(w);
+    return kind == 3 || kind == 4 || kind == 9 || kind == 10 || kind == 12;
+}
+
 static void spawn_shot_h(msim *s, int weapon, int owner, const float from[3], const float to[3], float scatter, int homing)
 {
     msim_shot *sh;
@@ -3027,15 +3049,11 @@ static void spawn_shot_h(msim *s, int weapon, int owner, const float from[3], co
     sh->ams_d = -1;
     sh->id = ++s->shot_serial;
     sh->cpa = -1;
-    /* the player's newest MISSILE (projectile type 3 / 4) - the one F10 / F9 follow: DOSBox BASSSCN1, an LRM 20 fired, then
-     * the machine gun, then F10 - the camera takes the missile. Every shot had counted, so after a laser or a gun F10 had
-     * nothing to follow (3Dfx: DAT_1025a69c, kept only for a missile) */
-    if (owner == -1 && weapon >= 0 && weapon < sim_wcount() && (sim_wtab()[weapon].type == 3 || sim_wtab()[weapon].type == 4))
-        s->player_last_shot = sh->id;
+    /* GBL 0x53aa3: the newest player launch supplies the F9/F10 candidate. */
+    if (owner == -1) s->player_last_shot = gbl_missile_kind(weapon) ? sh->id : 0;
 }
 
 /* ---- GBL: the anti-missile system (weapon 29; fn0 0x54943, fn1 0x54aa3 -> 0x54bb0, toggle 0x548d0) ---------------- */
-static int gbl_missile_kind(int w) { int k = combat_weapon_kind(w); return k == 3 || k == 4 || k == 9 || k == 10 || k == 12; }
 /* a unit's object position (+0x50..+0x58: its centre, the feet + the MGEO centre height) */
 static void unit_centre(const msim *s, int u, float c[3])
 {
@@ -3435,7 +3453,7 @@ static void missile_warning(msim *s, int t, int lv, int shooter)
     }
 }
 
-static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part);
+static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3]);
 static int shot_thing(const msim *s, int part);
 /* the units a shot's step o..o+dv enters (0x10044f60 -> 0x100103e0): the player and actors near the segment, the
  * shooter's own skipped (+0x14). A unit's pieces stay in the collision list when it is destroyed (only blown-off ones
@@ -3553,7 +3571,6 @@ static void combat_step(msim *s, float dt)
         combat_tick(&s->units[i], dt, frame_ticks);
         gbl_ams_bursts(s, i);
     }
-    area_damage(s, ticks);
     ammo_booms(s);
     /* the heat restart sets state 0 (0x10016201), which runs the start-up again (GBL 0x27b05 case 0: online 0x444 + rand(0x16c)
      * ticks later; no throttle, turning, jets or weapons until then) */
@@ -3880,9 +3897,8 @@ static void combat_step(msim *s, float dt)
                 if (MSIM_IS_THING(tg) && thing_point(s, MSIM_THING_OF(tg), tq)) {
                     /* a thing (+0x34 == 0x400): its object (0x10025780) takes the hit there - a thing's object (+2 flags
                      * 0x200) the damage (0x10046c20) at the projectile's point */
-                    int ft = fx_impact_type(combat_weapon_visual(sh->weapon), FX_HIT_STRUCT);   /* (its object 0x200: flags 2) */
                     float hp3[3] = {sh->x, sh->y, sh->z};
-                    if (ft >= 0) effect(s, ft, hp3, missile_fx(sh->weapon));
+                    projectile_impact(s, sh->weapon, FX_HIT_STRUCT, hp3);
                     building_damage(s, MSIM_THING_OF(tg), combat_weapon_damage(sh->weapon), sh->owner, hp3);
                     gone = 1;
                     sh->life = 0;
@@ -3898,8 +3914,7 @@ static void combat_step(msim *s, float dt)
                     /* GBL 0x516b0: the flag (+0x3d & 0x80 - the guidance's 1 m, or an AMS intercept, 0x54bb0) with no target
                      * class: it ends where it is, its effect with no hit flags (the missile's own burst) */
                     float hp3[3] = {sh->x, sh->y, sh->z};
-                    int ft = fx_impact_type(combat_weapon_visual(sh->weapon), 0);
-                    if (ft >= 0) effect(s, ft, hp3, missile_fx(sh->weapon));
+                    projectile_impact(s, sh->weapon, 0, hp3);
                     gone = 1;
                     sh->life = 0;
                     break;
@@ -3919,18 +3934,17 @@ static void combat_step(msim *s, float dt)
                  * damage (0x10046c20); any other just stops the shot (0x400: an impact). Hidden objects (destroyed, or
                  * a destroyed object's children) are out of the list (0x10025730) */
                 int part = -1;
-                float tb = 2.0f;
-                if (shot_objects(s, o, dv, &tb, &part) && tb < tbest) {   /* one list: a world object entered nearer than a
+                float tb = 2.0f, hp3[3];
+                if (shot_objects(s, o, dv, &tb, &part, 1, hp3) && tb < tbest) {   /* one list: a world object entered nearer than a
                                                                          * unit's piece wins */
                     hit_unit = -2;
-                    float hp3[3] = {o[0] + dv[0] * tb, o[1] + dv[1] * tb, o[2] + dv[2] * tb};
                     /* the hit flags (GBL 0x516b0, the projectile's +9): a unit's object (type 0x100) 1, a thing's (0x200 -
                      * every GT's intact or destroyed object, indestructible ones too) or a projectile's (0x400) 2, any other
                      * object 4 - mapped to the effect by 0x52040 as 0x200 (the structure hit: missiles 0x13 / 0x14, lasers,
                      * bullets and the PPC their own) or 0x400 (the ground's). The port had taken every object as ground */
                     const int sf = part >= 0 && part < s->world->part_count && s->world->parts[part].gt_side > 0 ? FX_HIT_STRUCT : FX_HIT_GROUND;
-                    int ft = fx_impact_type(combat_weapon_visual(sh->weapon), sf), b2 = shot_thing(s, part);
-                    if (ft >= 0) effect(s, ft, hp3, missile_fx(sh->weapon));
+                    int b2 = shot_thing(s, part);
+                    projectile_impact(s, sh->weapon, sf, hp3);
                     if (b2 >= 0) building_damage(s, b2, combat_weapon_damage(sh->weapon), sh->owner, hp3);
                     if (sh->owner == -1 && sh->homing != -2 && getenv("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
                         fprintf(stderr, "mhit %.3f object %s %.0f %.0f %.0f\n", s->now / 1000.0, s->world->parts[part].model_name, hp3[0], hp3[1], hp3[2]);
@@ -3994,10 +4008,10 @@ static void combat_step(msim *s, float dt)
                 if (sh->y < 0.0f) {
                     float gy = msim_ground(s, sh->x, sh->z, sh->y);
                     if (sh->y < gy) {   /* hit the terrain: a ground impact effect */
-                        if (s->on_effect) {
-                            float gp[3] = {sh->x, gy, sh->z};
-                            int ft = fx_impact_type(combat_weapon_visual(sh->weapon), FX_HIT_GROUND);
-                            if (ft >= 0) effect(s, ft, gp, missile_fx(sh->weapon));
+                        {
+                            float gp[3];
+                            projectile_ground_contact(o, dv, gy, gp);
+                            projectile_impact(s, sh->weapon, FX_HIT_GROUND, gp);
                             if (sh->owner == -1) aim_trace(s, sh, "ground", gp);   /* TEST ONLY */
                             if (sh->owner == -1 && sh->homing != -2 && getenv("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
                                 fprintf(stderr, "mhit %.3f ground %.0f %.0f %.0f\n", s->now / 1000.0, gp[0], gp[1], gp[2]);
@@ -4068,16 +4082,17 @@ static void combat_step(msim *s, float dt)
                     if (s->msg_seen) s->msg_seen[hit_unit] |= 4;   /* counted (unit_messages counts the other deaths) */
                 }
             }
-            if (s->on_effect) {   /* impact effect at the hit point; the death explosion when it kills */
+            {   /* impact effect at the hit point; the death explosion comes from the wreck */
                 float hp[3] = {o[0] + dv[0] * tbest, o[1] + dv[1] * tbest, o[2] + dv[2] * tbest};
                 /* the flags (0x100453xx): 0x100 any unit; for the player still alive after the hit (+0x14 & 2 clear) 0x4000,
                  * and 0x2000 only when the part struck is in location 1-4 (head, right / centre / left torso: the hit
                  * part's +0x16) - an arm or a leg hit shows the plain unit effect */
                 int ph = hit_unit == -1 && !tu->destroyed && hit_group >= 1 && hit_group <= 4;
-                int ft = fx_impact_type(combat_weapon_visual(sh->weapon), FX_HIT_UNIT | (ph ? FX_HIT_PLAYER : 0));
                 s->fx_player_hit = hit_unit == -1 && !tu->destroyed;   /* flag 0x4000 */
                 s->fx_follow = hit_unit;   /* GBL: an effect that follows its object goes with the unit struck */
-                if (ft >= 0) effect(s, ft, hp, missile_fx(sh->weapon));
+                float effect_pos[3] = {hp[0], hp[1], hp[2]};
+                if (combat_weapon_visual(sh->weapon) == 5) bullet_impact_position(o, dv, effect_pos);
+                const int ft = projectile_impact(s, sh->weapon, FX_HIT_UNIT | (ph ? FX_HIT_PLAYER : 0), effect_pos);
                 s->fx_follow = -2;
                 s->fx_player_hit = 0;
                 if (sh->owner == -1) aim_trace(s, sh, "unit", hp);   /* TEST ONLY */
@@ -4110,6 +4125,8 @@ static void combat_step(msim *s, float dt)
                     hit_unit, sh->cpa, sh->cpa_rel[0], sh->cpa_rel[1], sh->cpa_rel[2]);
         if (gone) { s->shots[k] = s->shots[--s->shot_count]; k--; }
     }
+    /* GBL 0x15e65 runs the projectile update immediately before 0x52670. */
+    gbl_area_damage(s, frame_ticks);
 }
 
 int msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance)
@@ -4140,8 +4157,8 @@ typedef struct {
     box_t *wall; int nwall;    /* type 1: XZ boxes, no height limit (engine 0x1000d520) */
     float x0, z0, cs; int gw, gh;
     int nsolid;                /* fixed objects of collision types 0, 1, 2, 5, 7 */
-    /* Projectile objects of collision types 0-3 and 6-9, indexed by 50 m cell.
-     * Type 5 terrain uses the polygon quadtrees. */
+    /* Projectile boxes and spheres, indexed by 50 m cell.
+     * Polygon surfaces use the collision list. */
     int *obj; float (*obj_box)[6]; float (*obj_sph)[4]; int nobj;
     cell_t *ocell;
     int *thing_of;             /* per world part: the bld entry it is the intact object of, -1 */
@@ -4214,7 +4231,8 @@ static terrain_t *terrain_build(const mech3d *w, const int *seq, int nseq)
         const mech3d_part *p = &w->parts[i];
         const wtb_object *o;
         float bmn[3] = {1e30f, 1e30f, 1e30f}, bmx[3] = {-1e30f, -1e30f, -1e30f}, c[3], r2 = 0;
-        if (p->coll < 0 || p->coll > 9 || p->coll == 4 || p->coll == 5 || p->model.object_count < 1 || p->hidden || p->moving) continue;
+        if (p->coll < 0 || p->coll > 9 || p->coll == 2 || p->coll == 4 || p->coll == 5 || p->coll == 7 ||
+            p->model.object_count < 1 || p->hidden || p->moving) continue;
         o = &p->model.objects[0];
         if (o->vert_count < 1) continue;
         for (k = 0; k < o->vert_count; k++) {
@@ -4707,11 +4725,12 @@ static int qt_ground(const terrain_t *t, int ni, float x, float z, float *h, con
 }
 
 /* ---- segments (0x1000ae00: start, end, end - start, the unit direction, the length) ---- */
-typedef struct { float p[3], e[3], d[3], u[3], len; } eseg_t;
+typedef struct { float p[3], e[3], d[3], u[3], len; int projectile_step; } eseg_t;
 static void eseg_set(eseg_t *g, const float p[3], const float e[3])
 {
     int a;
     for (a = 0; a < 3; a++) { g->p[a] = p[a]; g->e[a] = e[a]; g->d[a] = e[a] - p[a]; }
+    g->projectile_step = 0;
     g->len = sqrtf(g->d[0] * g->d[0] + g->d[1] * g->d[1] + g->d[2] * g->d[2]);
     for (a = 0; a < 3; a++) g->u[a] = g->len > 0 ? g->d[a] / g->len : 0.0f;
 }
@@ -4749,6 +4768,46 @@ static int eseg_slab(const eseg_t *g, const float b[6], float *tin, int *axis)
     return 1;
 }
 
+static int32_t dos_segment_direction(const int32_t delta[3], int projectile_step, int32_t dir[3])
+{
+    int32_t length = (int32_t)oct_len((float)delta[0], (float)delta[1], (float)delta[2]);
+    if (length <= 0) return 0;
+    if (projectile_step && length > 3000) {
+        /* GBL 0x517e6 switches to Euclidean normalization for long projectile steps. */
+        const double distance = sqrt((double)delta[0] * delta[0] + (double)delta[1] * delta[1] + (double)delta[2] * delta[2]);
+        for (int i = 0; i < 3; i++) dir[i] = (int32_t)(delta[i] * (65536.0 / distance));
+        return (int32_t)(distance + 0.5);
+    }
+    for (int i = 0; i < 3; i++) dir[i] = (int32_t)((int64_t)delta[i] * 65536 / length);
+    return length;
+}
+
+/* GBL 0x1de90 shortens the segment to the queried ground height. */
+static void projectile_ground_contact(const float origin[3], const float move[3], float ground, float out[3])
+{
+    int32_t start[3], delta[3], dir[3];
+    for (int i = 0; i < 3; i++) {
+        start[i] = (int32_t)lrintf(origin[i]);
+        out[i] = origin[i] + move[i];
+        delta[i] = (int32_t)lrintf(out[i]) - start[i];
+    }
+    if (delta[1] == 0) return;
+    const int32_t length = dos_segment_direction(delta, 1, dir);
+    const int64_t entry = ((int64_t)lrintf(ground) - start[1]) * length / delta[1];
+    for (int i = 0; i < 3; i++) out[i] = (float)(start[i] + ((entry * dir[i] + 32768) >> 16));
+}
+
+/* GBL 0x51893 / 0x520e8: machine gun effects on units sit 1 m back along
+ * the shot in X and Z, at the actual impact height. */
+static void bullet_impact_position(const float start[3], const float move[3], float at[3])
+{
+    int32_t delta[3], dir[3];
+    for (int i = 0; i < 3; i++) delta[i] = (int32_t)lrintf(start[i] + move[i]) - (int32_t)lrintf(start[i]);
+    if (dos_segment_direction(delta, 1, dir) <= 0) return;
+    at[0] -= (float)((100 * dir[0] + 32768) >> 16);
+    at[2] -= (float)((100 * dir[2] + 32768) >> 16);
+}
+
 /* GBL 0x1c9f0 rounds each term of the plane test separately, then rounds the
  * contact coordinates before testing the projected polygon. */
 static int eseg_poly(const cpoly_t *p, eseg_t *g, float n[3])
@@ -4759,12 +4818,11 @@ static int eseg_poly(const cpoly_t *p, eseg_t *g, float n[3])
         start[i] = (int32_t)lrintf(g->p[i]);
         delta[i] = (int32_t)lrintf(g->e[i]) - start[i];
     }
-    const int32_t length = (int32_t)oct_len((float)delta[0], (float)delta[1], (float)delta[2]);
+    const int32_t length = dos_segment_direction(delta, g->projectile_step, dir);
     if (length <= 0) return 0;
     int64_t dot = 0, front = 0;
     for (int i = 0; i < 3; i++) {
         const int64_t normal = p->dn[i];
-        dir[i] = (int32_t)((int64_t)delta[i] * 65536 / length);
         dot += (normal * dir[i] + (1 << 28)) >> 29;
         front += ((normal * start[i] + (1 << 28)) >> 29) -
                  ((normal * lrintf(p->v[0][i]) + (1 << 28)) >> 29);
@@ -5139,47 +5197,46 @@ static int shot_one(msim *s, int pi, const float *sp, const float *bx, const flo
         }
     }
     if (out) return 0;
-    if (bp->coll == 0 || bp->coll == 1) { *tt = t0; return 1; }
-    {
-        mech3d one;
-        memset(&one, 0, sizeof one);
-        one.parts = (mech3d_part *)bp;
-        one.part_count = 1;
-        return seg_mech(&one, o, dv, tt);
-    }
+    *tt = t0;
+    return 1;
 }
 
-static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part)
+static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3])
 {
     terrain_t *t = (terrain_t *)s->terrain;
     float len = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]), lo[2], hi[2];
     int cx0, cx1, cz0, cz1, cx, cz, found = 0;
     if (!s->world || len <= 0) return 0;
     if (t && t->co) {
-        /* Type 5 terrain is in the collision list, outside the projectile object grid. */
+        /* GBL 0x1f310 tests model faces from the front, in authored order.
+         * Type 5 uses the terrain quadtree. */
         const float end[3] = {o[0] + dv[0], o[1] + dv[1], o[2] + dv[2]};
         int candidates[4096];
         const int count = clist_near(s, o[0], o[2], end[0], end[2], candidates, 4096);
         for (int k = 0; k < count; k++) {
             const cobj_t *c = &t->co[candidates[k]];
-            if (c->type != 5 || c->root < 0 || s->world->parts[c->part].hidden) continue;
+            if ((c->type != 2 && c->type != 5 && c->type != 7) || s->world->parts[c->part].hidden) continue;
             const int thing = shot_thing(s, c->part);
             if (thing >= 0 && s->bld[thing].hp <= 0) continue;
             float start[3] = {o[0], o[1], o[2]}, dest[3] = {end[0], end[1], end[2]}, normal[3];
-            if (c->moving) {
-                float box[6], sphere[4];
-                if (!cobj_now(s, c, box, sphere)) continue;
+            float box[6], sphere[4], offset[3] = {0};
+            if (!cobj_now(s, c, box, sphere)) continue;
+            if (c->type == 5 && c->moving) {
                 for (int axis = 0; axis < 3; axis++) {
-                    const float shift = box[axis * 2] - c->box[axis * 2];
-                    start[axis] -= shift;
-                    dest[axis] -= shift;
+                    offset[axis] = box[axis * 2] - c->box[axis * 2];
+                    start[axis] -= offset[axis];
+                    dest[axis] -= offset[axis];
                 }
             }
             eseg_t g;
             eseg_set(&g, start, dest);
-            if (qt_seg(t, c->root, &g, normal) && g.len / len < *tb) {
+            g.projectile_step = projectile_step;
+            const int hit = c->type == 5 ? qt_seg(t, c->root, &g, normal) :
+                            cobj_seg(s, c, box, sphere, 0.0f, &g, normal);
+            if (hit && g.len / len < *tb) {
                 *tb = g.len / len;
                 *part = c->part;
+                if (contact) for (int axis = 0; axis < 3; axis++) contact[axis] = g.e[axis] + offset[axis];
                 found = 1;
             }
         }
@@ -5190,7 +5247,8 @@ static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb,
             const mech3d_part *p = &s->world->parts[q];
             float bx[6], sp[4], r2 = 0, tt;
             int k, j;
-            if (!p->moving || p->hidden || p->coll < 0 || p->coll > 9 || p->coll == 4 || p->coll == 5) continue;
+            if (!p->moving || p->hidden || p->coll < 0 || p->coll > 9 ||
+                p->coll == 2 || p->coll == 4 || p->coll == 5 || p->coll == 7) continue;
             if (part_box(p, bx, bx + 3) != 0) continue;
             for (j = 0; j < 3; j++) sp[j] = (bx[j] + bx[3 + j]) * 0.5f;
             if ((sp[0] - o[0]) * (sp[0] - o[0]) + (sp[2] - o[2]) * (sp[2] - o[2]) > (len + 30000.0f) * (len + 30000.0f)) continue;
@@ -5201,7 +5259,10 @@ static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb,
                 if (d2 > r2) r2 = d2;
             }
             sp[3] = sqrtf(r2);
-            if (shot_one(s, q, sp, bx, o, dv, len, &tt) && tt < *tb) { *tb = tt; *part = q; found = 1; }
+            if (shot_one(s, q, sp, bx, o, dv, len, &tt) && tt < *tb) {
+                *tb = tt; *part = q; found = 1;
+                if (contact) for (int axis = 0; axis < 3; axis++) contact[axis] = o[axis] + dv[axis] * tt;
+            }
         }
     }
     if (!t || !t->ocell) return found;
@@ -5224,7 +5285,10 @@ static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb,
                 float tt;
                 if (t->stamp[pi] == t->stamp_now) continue;
                 t->stamp[pi] = t->stamp_now;
-                if (shot_one(s, pi, t->obj_sph[oi], t->obj_box[oi], o, dv, len, &tt) && tt < *tb) { *tb = tt; *part = pi; found = 1; }
+                if (shot_one(s, pi, t->obj_sph[oi], t->obj_box[oi], o, dv, len, &tt) && tt < *tb) {
+                    *tb = tt; *part = pi; found = 1;
+                    if (contact) for (int axis = 0; axis < 3; axis++) contact[axis] = o[axis] + dv[axis] * tt;
+                }
             }
         }
     return found;

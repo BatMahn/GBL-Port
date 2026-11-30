@@ -177,7 +177,7 @@ typedef struct {
     int32_t      eject_at;       /* sim ms the player went out in state 5 (0 none) */
     int          player_counted; /* the player's own loss is in the career counters (0x10016280: +0x34 / +0x36) */
     unsigned     shot_serial;    /* the last msim_shot id given */
-    unsigned     player_last_shot;   /* id of the player's newest projectile (engine DAT_1025a69c when a missile) */
+    unsigned     player_last_shot;   /* F9/F10 candidate, zero after a non-missile launch */
     void (*log)(void *user, const char *line);
     void        *log_user;
     int          player_vertical; /* 1: msim_step stands the player on the terrain (headless tools) */
@@ -261,7 +261,7 @@ typedef struct {
     /* area damage (GBL 0x52670 -> 0x52900): live effects of the damaging types (0xb0d04 +0x18) with their place, radius
      * (the pool slot object's geometry +0x40 - fx_defs.radius of the scene's pool, fx_start) and end tick; only effects the
      * pool started (none for a type the mission's pool records lack); Combat Variables SPLASH DAMAGE (MW2DIF +2) */
-    struct msim_area { int type; float pos[3], r; int32_t end;
+    struct msim_area { int type; float pos[3], r; int32_t end, age;
                        int follow;   /* GBL: the unit the effect follows (effect flags 1, 0x52670: the burning effect on the unit
                                       * it hit - -1 the player, an actor), -2 none */
                        int32_t start; } area[256];

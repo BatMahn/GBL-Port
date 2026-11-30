@@ -415,13 +415,16 @@ def seg_poly(rep, rnd, n):
         for k in range(3):
             e.w32(seg + 4 * k, p0[k]); e.w32(seg + 12 + 4 * k, p1[k]); e.w32(seg + 24 + 4 * k, p1[k] - p0[k])
         e.w32(seg + 0x34, 0)
-        e.call(0x1dbb0, eax=seg)
+        delta = sorted(abs(b - a) for a, b in zip(p0, p1))
+        projectile_step = case % 2
+        long_step = projectile_step and (4 * delta[2] + delta[1] + delta[0]) // 4 > 3000
+        e.call(0x1dc40 if long_step else 0x1dbb0, eax=seg)
         if e.rs32(seg + 0x30) <= 0: continue
         dh = e.call(0x1c9f0, eax=poly, edx=vb, ebx=seg) != 0
         dpt = [e.rs32(seg + 12 + 4 * k) for k in range(3)]
         out = F3()
         vv = (ctypes.c_float * (3 * nv))(*[float(c) for vtx in verts for c in vtx])
-        ph = L.shim_seg_poly(vv, nv, I3(*N), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
+        ph = L.shim_seg_poly(vv, nv, I3(*N), F3(*map(float, p0)), F3(*map(float, p1)), out, projectile_step) != 0
         ok = dh == ph and (not dh or list(out) == dpt)
         rep.check(ok, 'case %d nv %d R %d: dos %s %s, port %s %s (p0 %s p1 %s)' % (case, nv, R, dh, dpt if dh else '',
                   ph, [round(c, 1) for c in out] if ph else '', p0, p1))
@@ -469,7 +472,7 @@ def seg_poly(rep, rnd, n):
         dh = e.call(0x1c9f0, eax=poly, edx=vb, ebx=seg) != 0
         out = F3()
         vv = (ctypes.c_float * (3 * nv))(*[float(c) for vtx in verts for c in vtx])
-        ph = L.shim_seg_poly(vv, nv, I3(*N), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
+        ph = L.shim_seg_poly(vv, nv, I3(*N), F3(*map(float, p0)), F3(*map(float, p1)), out, 0) != 0
         rep.check(dh == ph, 'edge case %d (%s, axis %d): dos %s port %s, face %s, hit at %s' % (case, pick, axis, dh, ph, verts, h))
 
 @test
@@ -477,9 +480,65 @@ def shot_terrain(rep, rnd, n):
     """The world collision search must send projectiles through terrain polygon tests."""
     L = lib('msim')
     L.shim_shot_terrain.restype = ctypes.c_float
-    for moving in (0, 1):
-        t = L.shim_shot_terrain(moving)
-        rep.check(t == 0.5, f'moving={moving}: expected a hit halfway through the shot, got {t}')
+    for moving, kind in ((0, 2), (0, 5), (0, 7), (1, 5)):
+        for back in (0, 1):
+            t = L.shim_shot_terrain(moving, kind, back)
+            rep.check(t == (-1 if back else 0.5), f'moving={moving}, type={kind}, back={back}: got {t}')
+
+@test
+def ordnance_and_effects(rep, rnd, n):
+    """GBL's camera candidates, impact chunks, and blast timing."""
+    L = lib('msim')
+    e = gblemu.Emu()
+    for weapon in (0, 4, 28, 32, 34, 10):
+        kind = e.r32(0xafecc + 0x68 * weapon + 0x10)
+        for owner in (-1, 0):
+            want = 99 if owner >= 0 else int(kind in (3, 4, 9, 10, 12))
+            got = L.shim_ordnance_candidate(weapon, owner)
+            rep.check(got == want, f'weapon {weapon}, owner {owner}: candidate {got}, expected {want}')
+    for weapon, extra in ((12, 0), (11, 0x1000)):
+        for flags in (0x100, 0x200, 0x400):
+            e.reset_data()
+            counts = []
+            e.stub(0x52dd0, lambda em: counts.append(em.reg('ecx')) or 0)
+            e.call(0x52040, edx=0x0b | extra | flags, stack=(0,) * 8)
+            for slots in (0, 3, 32):
+                lifetime = ctypes.c_int()
+                got = L.shim_slug_chunks(weapon, flags, slots, ctypes.byref(lifetime))
+                want = min(slots, counts[0])
+                rep.check(got == want and lifetime.value == (e.r32(0xb0ee8) if want else 0),
+                          f'weapon {weapon}, flags {flags:#x}, slots {slots}: got {got} with life {lifetime.value}')
+    rep.check(L.shim_blast_expiry() == 9, 'the final blast frame must damage the structure before expiry')
+    rep.check(L.shim_headless_unit_impact() == 1, 'headless unit impact must start and age its explosion')
+
+@test
+def ground_contact(rep, rnd, n):
+    """GBL 0x1de90 clips the failed terrain query's projectile segment."""
+    L = lib('msim')
+    e = gblemu.Emu()
+    F3 = ctypes.c_float * 3
+    L.shim_ground_contact.argtypes = [F3, F3, ctypes.c_float, F3]
+    for case in range(n):
+        e.reset_data()
+        start = [rnd.randint(-10000, 10000), rnd.randint(1, 300), rnd.randint(-10000, 10000)]
+        move = [rnd.randint(-5000, 5000), -rnd.randint(400, 700), rnd.randint(-5000, 5000)]
+        end = [a + b for a, b in zip(start, move)]
+        level = rnd.randint(end[1] + 1, 0)
+        seg = e.alloc(0x40)
+        for k in range(3):
+            e.w32(seg + k * 4, start[k])
+            e.w32(seg + 12 + k * 4, end[k])
+            e.w32(seg + 24 + k * 4, move[k])
+        a, b, c = sorted(map(abs, move))
+        e.call(0x1dc40 if (4 * c + b + a) // 4 > 3000 else 0x1dbb0, eax=seg)
+        e.call(0x1de90, eax=seg, edx=level)
+        want = [e.rs32(seg + 12 + k * 4) for k in range(3)]
+        got = F3()
+        L.shim_ground_contact(F3(*start), F3(*move), level, got)
+        rep.check(list(got) == want, f'case {case}: DOS {want}, port {list(got)}')
+    got = F3(200, 300, 400)
+    L.shim_bullet_position(F3(0, 0, 0), F3(0, 0, 500), got)
+    rep.check(list(got) == [200, 300, 300], f'machine gun unit effect position: {list(got)}')
 
 @test
 def slot_point(rep, rnd, n):

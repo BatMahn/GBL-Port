@@ -1983,8 +1983,8 @@ static int shot_by_id(unsigned id)
  * 0x10044xxx) becomes the followed one; else none is followed */
 static int follow_newest(void)
 {
-    int k = shot_by_id(g_sim.player_last_shot), w = k >= 0 ? g_sim.shots[k].weapon : -1;
-    if (k < 0 || g_sim.shots[k].owner != -1 || w < 0 || w >= sim_wcount() || (sim_wtab()[w].type != 3 && sim_wtab()[w].type != 4)) { g_follow = 0; return 0; }
+    int k = shot_by_id(g_sim.player_last_shot);
+    if (k < 0) { g_follow = 0; return 0; }
     g_follow = g_sim.shots[k].id;
     return 1;
 }

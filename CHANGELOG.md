@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.11 (2026-11-30)
+
+- F9 and F10 can follow Torpedoes, Arrow IV missiles, and NARC beacons. A non-missile launch clears the candidate for a new camera view.
+- Gauss and autocannon hits throw debris, with the original counts for unit, structure, and ground impacts.
+- Long projectile steps use the original Euclidean normalization and retain the resulting polygon contact point.
+- Unit and ground impacts create their simulation effects even when the renderer is absent.
+- Blasts apply damage after projectile impacts, including on their final frame.
+- LRM heat uses the original fixed-point weapon table values.
+- Shots test scenery polygons from the front and in the model's authored order.
+- Below-zero ground impacts appear where the projectile crosses the surface.
+- Debris uses the mission's chunk pool and the original 1,820-tick lifetime.
+- Machine gun hits on units place sparks one metre back along the shot in the horizontal plane.
+
 ## 1.0.10 (2026-11-30)
 
 - Projectiles stay live below elevation zero until impact or expiry. The anti-missile system can track them there.
