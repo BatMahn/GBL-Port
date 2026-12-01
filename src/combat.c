@@ -821,10 +821,42 @@ void combat_jets_forward(combat_unit *u, int on, float dt, float *hvel)
     if (on && u->jets > 0 && u->jet_fuel > 0 && !u->no_jump && !u->shutdown) *hvel += u->jet_ddy * dt * COMBAT_TICKS_PER_S;
 }
 
-int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
+int32_t combat_gravity_fixed(float gravity_g)
 {
-    const float g = 0.0296f * g_planet.gravity_g;
-    float ticks = dt * COMBAT_TICKS_PER_S, a;
+    /* GBL PLNT loader 0x4f59f, 16.16 cm/tick squared. */
+    const int64_t g = (int64_t)lrintf(gravity_g * 65536.0f);
+    return (int32_t)((g * 0x794 + 32768) >> 16);
+}
+
+/* GBL 0x2731a: add the signed acceleration to velocity, and move by the
+ * whole centimetres of the average 16.16 velocity over the frame. */
+static int32_t fall_distance(int32_t velocity, int32_t gravity, int32_t ticks, int32_t *end_velocity)
+{
+    const int64_t change = -(int64_t)gravity * ticks;
+    *end_velocity = (int32_t)(velocity + change);
+    return (int32_t)(((velocity + (change >> 1)) * ticks) >> 16);
+}
+
+static float vertical_move(const combat_unit *u, int jet, float ticks, int frame_ticks, float *end_velocity)
+{
+    const int32_t gravity = combat_gravity_fixed(g_planet.gravity_g);
+    if (!jet && frame_ticks >= 0) {
+        int32_t velocity;
+        const float distance = (float)fall_distance((int32_t)lrintf(u->vy * 65536.0f), gravity, frame_ticks, &velocity);
+        if (end_velocity) *end_velocity = (float)velocity / 65536.0f;
+        return distance;
+    }
+    const float g = (float)gravity / 65536.0f;
+    float a = -g;
+    if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
+    if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;
+    if (end_velocity) *end_velocity = u->vy + a * ticks;
+    return (0.5f * a * ticks + u->vy) * ticks;
+}
+
+int combat_jets(combat_unit *u, int jetting, float dt, int frame_ticks, unsigned *rng)
+{
+    const float ticks = dt * COMBAT_TICKS_PER_S;
     /* engine 0x1001a58a: with the input held (and the mech up) the tank only drains - to 0, never refilling while
      * held; it refills a quarter tick per tick only with the input released; thrust (and jet heat) only while the
      * tank holds fuel after this frame's burn. A tank at -2 (no jets: gyro / last jet lost) does neither */
@@ -859,11 +891,9 @@ int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
      * walked up a slope it is set on it; off anything lower, a downhill step too, it is airborne (+0x78 clear, 0x10019dde)
      * and falls at the planet's gravity until its feet reach the ground: no snap-down */
     if (!jet && fabsf(u->vy) < 1e-7f && u->y <= u->ground) { u->y = u->ground; u->vy = 0; return 0; }
-    a = -g;
-    if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
-    if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;   /* forward thrust: no lift, level glide */
-    u->y += (0.5f * a * ticks + u->vy) * ticks;
-    u->vy += a * ticks;
+    float end_velocity;
+    u->y += vertical_move(u, jet, ticks, frame_ticks, &end_velocity);
+    u->vy = end_velocity;
     if (u->y <= u->ground) {
         if (u->vy < -16.154f && !u->no_collision_damage && !u->destroyed) {   /* fall damage to both legs (0x10019310: only with
                                                                           * Collision Damage on, DAT_1024ac6c + 3; a wreck lands
@@ -901,23 +931,21 @@ void combat_land(combat_unit *u, float vy, unsigned *rng)
 int combat_jets_firing(const combat_unit *u, int jetting, float dt)
 {
     int held = jetting && u->jets > 0 && !u->no_jump && !u->shutdown && !u->destroyed && u->jet_fuel >= 0;
-    return held && u->jet_fuel - dt * COMBAT_TICKS_PER_S > 0;
+    return held && u->jet_fuel - (u->inf_jets ? 0.0f : dt * COMBAT_TICKS_PER_S) > 0;
 }
 
-float combat_jets_dy(const combat_unit *u, int jetting, float dt)
+float combat_jets_dy(const combat_unit *u, int jetting, float dt, int frame_ticks, float *end_velocity)
 {
     /* combat_jets' vertical move for this frame without making it (engine 0x10019310: the move 0x1000b5e0 gets
      * (v + a ticks / 2) ticks in y with the x / z parts) - the same fuel, thrust and standing rules */
-    const float g = 0.0296f * g_planet.gravity_g;
-    float ticks = dt * COMBAT_TICKS_PER_S, a, fuel = u->jet_fuel;
+    const float ticks = dt * COMBAT_TICKS_PER_S;
+    float fuel = u->jet_fuel;
     int held = jetting && u->jets > 0 && !u->no_jump && !u->shutdown && !u->destroyed && u->jet_fuel >= 0, jet;
-    if (held && u->jets > 0 && fuel >= 0) { fuel -= ticks; if (fuel <= 0) fuel = 0; }
+    if (held && !u->inf_jets) { fuel -= ticks; if (fuel <= 0) fuel = 0; }
     jet = held && fuel > 0;
+    if (end_velocity) *end_velocity = u->vy;
     if (!jet && fabsf(u->vy) < 1e-7f && u->y <= u->ground) return 0.0f;
-    a = -g;
-    if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
-    if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;
-    return (0.5f * a * ticks + u->vy) * ticks;
+    return vertical_move(u, jet, ticks, frame_ticks, end_velocity);
 }
 
 /* engine 0x1000c1f0: where a collision lands, by the contact normal (pointing from what was struck toward the unit, y up):

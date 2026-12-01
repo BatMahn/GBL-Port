@@ -285,15 +285,17 @@ int  combat_fire(combat_unit *u, combat_unit *target, float distance, float rel_
 int  combat_health(const combat_unit *u);
 /* The pilot overrides a pending shutdown (engine flag 8, message "Shutdown sequence overridden"). */
 void combat_override(combat_unit *u);
+int32_t combat_gravity_fixed(float gravity_g);   /* DOS 16.16 cm/tick squared */
 /* Jump jets and vertical motion for dt seconds; `jetting` = jet input held. Gravity 0.0296
  * cm/tick^2; jetting: a = (ddy - g)(1 - 0.0362 vy) while rising; jet heat jets x 3/512 per
  * tick; landing faster than 16.154 cm/tick damages both legs by the excess x 1.5476.
  * Gravity = planet g x 0.0296; the damping divisor is the planet's (not a constant).
  * Returns 1 while airborne. */
-int  combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng);
+/* frame_ticks >= 0 uses the recorded DOS clock for unpowered vertical motion. */
+int  combat_jets(combat_unit *u, int jetting, float dt, int frame_ticks, unsigned *rng);
 /* the vertical displacement (cm) combat_jets would make this frame - for the 3D move test (engine 0x10019310 ->
  * 0x1000b5e0); nothing is changed */
-float combat_jets_dy(const combat_unit *u, int jetting, float dt);
+float combat_jets_dy(const combat_unit *u, int jetting, float dt, int frame_ticks, float *end_velocity);
 /* would combat_jets fire the jets this step (input held, jets fitted and working, fuel left after the step's burn)? */
 int   combat_jets_firing(const combat_unit *u, int jetting, float dt);
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),

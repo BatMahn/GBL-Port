@@ -388,6 +388,8 @@ int  msim_nearest_enemy(const msim *s, float *distance);
  * polygon terrain (upward faces) and type 0 boxes (their tops), the highest surface within 10 m of y,
  * else the highest below y, else 0. */
 float msim_ground(const msim *s, float x, float z, float y);
+/* The targetable object's world centre elevation, including the player at index -1. */
+float msim_unit_centre_y(const msim *s, int i);
 /* the height actor i's model root is drawn at: the feet, or (aircraft class 5 and dropships class 8) the feet + the MGEO
  * centre height - the controller init raises every unit's node by +0xd0 = MGEO int[0] (GBL 0x26bd4 -> 0x1e210, base DOS
  * alike) and classes 5 / 8 keep no height rule of their own in GBL (only class 2 does, 0x278ac: fly_y, drawn at its
@@ -420,7 +422,8 @@ int  msim_unit_inside(const msim *s, int self, int other, const float p1[3], flo
  * projected onto the sphere (centre q, r1 + r2 = rr) of the move's end p1 is tested again; the end lies on the sphere, so
  * whether it is "inside" (refused: the velocity doubled, 0x102473d4) is decided by rounding - the engine's own arithmetic
  * emulated here (DOS whole cm: ~12 % of contacts). 1: refused. */
-int  msim_contact_retest(const float p0[3], const float p1[3], const float q[3], float rr);
+int  msim_contact_retest(const float p1[3], const float q[3], float rr, float projected[3]);
+float msim_contact_bounce_speed(const float v[3], const float other[3]);
 /* the representation actor k is drawn and collided at (0-3; see col_repr) and its collision model, posed as the unit */
 int  msim_unit_repr(const msim *s, int k);
 const mech3d *msim_unit_hull(const msim *s, int k);

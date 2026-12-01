@@ -712,9 +712,14 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
                 m->entered = 1; m->entered_from = m->state;                 /* 0x10013e00: exit + entry, even into the same state */
                 if (r->cond == 3 && m->to_navref) m->nav_ok = 0;            /* 0x10014f60: the nav reached is released */
                 if (r->cond == 7) m->c7_fired = 1;                          /* ref2 0x25: the condition's pick */
-                if (r->next_state != m->state && program_allows(lib, m, r->next_state)) {
+                int next = r->next_state;
+                const int allowed = program_allows(lib, m, next);
+                /* GBL 0x2366f: a leader told to follow its own leader enters idle. */
+                if (next == AI_FOLLOW && r->ref == 0x2201 && v->is_leader) next = AI_IDLE;
+                if (allowed && next == AI_IDLE) m->throttle = 0;   /* GBL 0x23064 */
+                if (allowed && next != m->state) {
                     int from = m->state;
-                    m->state = r->next_state;
+                    m->state = next;
                     if (m->state == AI_TARGET || m->state == AI_ATTACK) m->target = 1;
                     else if (m->state != AI_GODIRECT) m->target = 0;
                     if (m->state == AI_GODIRECT && r->cond_ref == 0x2101 && r->ref == 0x25) { m->to_navref = 1; m->target = 0; }
@@ -738,6 +743,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
     m->wants_fire = 0;
     m->next_fire -= ticks;
     if (fired) return;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
+    if (m->state == AI_IDLE) return;   /* GBL 0x227d0 clears the target distance and leaves controls alone. */
 
     /* movement per state (engine 0x100130f0) */
     {

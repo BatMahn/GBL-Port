@@ -58,6 +58,7 @@ void mech3d_use_skeleton(mech3d *dst, const mech3d *src)
     memcpy(dst->bind_track, src->bind_track, sizeof src->bind_track);
     dst->eye_node = src->eye_node; dst->twist_node = src->twist_node; dst->pitch_node = src->pitch_node;
     dst->centre_h = src->centre_h;
+    dst->unit_class = src->unit_class;
     memcpy(dst->pofo_node, src->pofo_node, sizeof src->pofo_node);
 }
 static int load_on_full_skeleton(prj_archive *a, const char *record, int repr, mech3d *out)
@@ -142,6 +143,8 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
             prj_record_free(&mr);
             goto done;
         }
+        if (p->model.object_count > 0)
+            mech3d_dos_model_sphere(&p->model.objects[0], p->dos_sphere);
         prj_record_free(&mr);
         out->part_count++;
     }
@@ -161,6 +164,10 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
             prj_record_free(&mg);
         }
     }
+    out->unit_class = 1;
+    for (k = 0; k < n; k++)
+        if (!strcmp(chunks[k].tag, "GP") && chunks[k].size >= 4)
+            out->unit_class = (int16_t)(chunks[k].data[2] | chunks[k].data[3] << 8);
     /* the pilot's eye node: EYEO { i16 node } (engine 0x1003eabe) */
     out->eye_node = -1;
     for (k = 0; k < n; k++)
@@ -801,21 +808,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     ac->have_anim = piece.anim_id && anim_load_id(a, piece.anim_id, &ac->anim) == 0 &&
                                     ac->anim.track_count >= 3;   /* vehicles/turrets: stub sets */
                     mech3d_pose(&ac->mech, NULL, 0);
-                    {   /* the unit's class: GP chunk +2 of the skeleton record (engine 0x1003e740) */
-                        prj_record sr;
-                        ac->unit_class = 1;
-                        if (prj_read_named(a, "BWD", skel, &sr) == PRJ_OK) {
-                            int nc = bwd_chunks(sr.data, sr.size, NULL, 0), q2;
-                            bwd_chunk *cc = nc > 0 ? calloc((size_t)nc, sizeof *cc) : NULL;
-                            if (cc) {
-                                bwd_chunks(sr.data, sr.size, cc, nc);
-                                for (q2 = 0; q2 < nc; q2++)
-                                    if (strcmp(cc[q2].tag, "GP") == 0 && cc[q2].size >= 4) ac->unit_class = (int16_t)(cc[q2].data[2] | cc[q2].data[3] << 8);
-                                free(cc);
-                            }
-                            prj_record_free(&sr);
-                        }
-                    }
+                    ac->unit_class = ac->mech.unit_class;
                     {   /* top speed for every class from the MEK (engine 0x10041410: controller +0x88 = walk MP x 105.49,
                          * whatever the unit) - vehicles have no walk animation but drive at their MEK's speed */
                         char up[16];
@@ -956,7 +949,8 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                 for (k = 0; k < 3; k++)
                     wpos[i][k] = hr[k * 3] * lpos[0] + hr[k * 3 + 1] * lpos[1] + hr[k * 3 + 2] * lpos[2] + (float)m->origin[k];
                 if (dos_hips) {   /* the DOS root object: feet + the centre, whole units */
-                    wpos[i][1] += (float)m->centre_h;
+                    /* GBL 0x278ac: class 2's origin already holds the absolute centre elevation. */
+                    if (m->unit_class != 2) wpos[i][1] += (float)m->centre_h;
                     for (k = 0; k < 3; k++) wpos[i][k] = floorf(wpos[i][k] + 0.5f);
                 }
             } else {
@@ -1268,6 +1262,33 @@ static void build_sphere(mech3d_part *p)
     }
     memcpy(p->hull_center, c, sizeof c);
     p->hull_radius = sqrtf(r2);
+}
+
+/* GBL 0x389f0: round the box midpoint down, then truncate the radius from
+ * that integer centre to its farthest vertex. */
+void mech3d_dos_model_sphere(const wtb_object *o, int32_t sphere[4])
+{
+    memset(sphere, 0, 4 * sizeof *sphere);
+    if (o->vert_count <= 0) return;
+    int32_t low[3] = {o->verts[0].x, o->verts[0].y, o->verts[0].z};
+    int32_t high[3] = {low[0], low[1], low[2]};
+    for (int i = 1; i < o->vert_count; i++) {
+        const int32_t v[3] = {o->verts[i].x, o->verts[i].y, o->verts[i].z};
+        for (int j = 0; j < 3; j++) {
+            if (v[j] < low[j]) low[j] = v[j];
+            if (v[j] > high[j]) high[j] = v[j];
+        }
+    }
+    for (int j = 0; j < 3; j++) sphere[j] = (int32_t)(((int64_t)low[j] + high[j]) >> 1);
+    double radius2 = 0.0;
+    for (int i = 0; i < o->vert_count; i++) {
+        const double dx = (double)o->verts[i].x - sphere[0];
+        const double dy = (double)o->verts[i].y - sphere[1];
+        const double dz = (double)o->verts[i].z - sphere[2];
+        const double distance2 = dx * dx + dy * dy + dz * dz;
+        if (distance2 > radius2) radius2 = distance2;
+    }
+    sphere[3] = (int32_t)sqrt(radius2);
 }
 
 /* Engine 0x100103e0 over a unit's pieces: each piece is a type 6 object (0x10026430 -> 0x1000ffd0(6)), which has no

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.12 (2026-11-30)
+
+- Player startup uses the original DOS timer. Weapon cycling and targeting wait until the controller is online.
+- Projectile launches use the DOS fixed-point course and muzzle offset, carry over elapsed weapon ticks, and roll dispersion only for missile kinds.
+- Torpedo impacts use the original integer hull-sphere test. Shots can reach the outer hulls of large submarines, and blasts use their actual centres.
+- The anti-missile system uses the DOS approach test and rolls an interception distance for each incoming missile.
+- Leaders idle when ordered to follow themselves, and surviving units inherit the leader’s orders.
+- Target cycling and nearest-enemy selection measure range from the unit centres.
+- Large class 2 units use their authored contact radii. Player collisions use the DOS projection and rebound, and submarines hold their assigned depth between collision steps.
+- Fixed double elevation on animated submarines and other class 2 units in the DOS view. Their models, cockpit points, and weapon mounts use the original elevation.
+- Guided projectiles steer at the actual centre of submarines and other units that move at a fixed elevation.
+- Torpedoes move in whole centimetres per frame with the DOS engine’s signed 16.16 velocity arithmetic and fixed-point guidance.
+- A NARC beacon on the player cannot create a missile lock when no target is selected.
+- Player missile locks use the centres of the firing unit and target, include the exact maximum weapon range, and count down in whole DOS ticks.
+
 ## 1.0.11 (2026-11-30)
 
 - F9 and F10 can follow Torpedoes, Arrow IV missiles, and NARC beacons. A non-missile launch clears the candidate for a new camera view.

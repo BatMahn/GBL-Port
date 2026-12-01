@@ -40,6 +40,10 @@ void shim_heat_frame(combat_unit *u, shim_heat *h)
 }
 void shim_set_seq(combat_unit *u, float t) { u->seq_ticks = t; }
 void shim_set_planet(float g, int temp) { combat_planet p = {g, temp, 100000.0f, 0}; combat_set_planet(&p); }
+void shim_fall(int32_t velocity, int32_t gravity, int32_t ticks, int32_t *out)
+{
+    out[0] = fall_distance(velocity, gravity, ticks, &out[1]);
+}
 float shim_sink_ai(int heat_sinking) { mek_def d; (void)d; return (float)heat_sinking *
     (g_planet.temperature < -30 ? 0.00152587890625f : g_planet.temperature > 50 ? 0.0006866455078125f : 0.000762939453125f); }
 int shim_sink_rate(int player, int difficulty, int temperature) { return combat_sink_rate(player, difficulty, temperature); }

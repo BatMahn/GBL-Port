@@ -1,6 +1,28 @@
 /* shim_ai.c - the port's ai.c with its statics reachable, for tools/audit/simdiff.py */
 #include "../../src/ai.c"
 float shim_nav_turn(float err) { return ai_nav_turn(err); }
+
+int shim_ai_follow(int leader, int reference, int32_t *throttle, int32_t *turn)
+{
+    ai_mind mind;
+    const ai_view view = {.is_leader = leader};
+    ai_library library = {.count = 1};
+    ai_init(&mind, 0);
+    mind.state = AI_TARGET;
+    mind.target = 1;
+    mind.throttle = (float)*throttle / 65536.0f;
+    mind.turn = (float)*turn / 65536.0f;
+    library.progs[0] = (ai_program){
+        .state_count = 2, .states = {AI_TARGET, AI_FOLLOW}, .rule_count = {1, 0},
+        .rules = {{.cond = 6, .next_state = AI_FOLLOW, .ref = (uint16_t)reference}},
+    };
+    ai_step(&library, &mind, &view, 1.0f / 182.0f);
+    if (mind.state == AI_IDLE) ai_step(&library, &mind, &view, 1.0f / 182.0f);
+    *throttle = (int32_t)(mind.throttle * 65536.0f);
+    *turn = (int32_t)(mind.turn * 65536.0f);
+    return mind.state;
+}
+
 /* the manoeuvre record ai_set_class / ai_gbl_profile give a unit: rows, first-pick range, the table's rows (9 shorts each) */
 int shim_man_record(int unit_class, int tons, int gps_skill, short *rows_out, int *first)
 {

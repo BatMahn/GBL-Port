@@ -55,6 +55,7 @@ typedef struct {
     int       hull_count;
     float     hull_center[3], hull_radius;   /* the piece's bounding sphere (model space): its type 6 collision volume */
     int       sphere_ok;     /* hull_center / hull_radius computed */
+    int32_t   dos_sphere[4]; /* DOS bounding sphere centre and radius in whole centimetres */
     int       moving;        /* world objects: carried by a path task (PTBL, world3d_paths) - pos / rot change every step:
                                 left out of the static world mesh and collision lists, drawn and hit-tested as they are */
     int       facing;        /* world objects of class 0x10 / 0x60 (the fire and smoke cards, OBJ type word): turned about
@@ -119,7 +120,8 @@ typedef struct {
     float        mount_local[8][3];   /* rest pose, heading 0, origin 0 (filled by mech3d_load) */
     float        mount_from[3];       /* the origin mount_pos was posed at */
     unsigned     mount_local_ok;
-    int32_t      centre_h;       /* MGEO int[0] of the record's name (the unit's centre above its feet), 0 if none */
+    int32_t      centre_h;       /* MGEO int[0], relative for walkers, absolute for class 2 */
+    int          unit_class;     /* the skeleton's GP chunk +2, 1 by default */
 } mech3d;
 /* the mount slot for a weapon in MEK location loc (H, LT, CT, RT, LA, RA, LL, RL), -1 if none */
 int  mech3d_mount_slot(int loc);
@@ -170,6 +172,7 @@ int  mech3d_head_point(const mech3d *m, float out[3]);
  * Pieces hidden or blown off (under a location in gone_mask, mech3d_fly_mask) are out of the list. Returns 1 on a
  * hit with the segment fraction in *t and the piece's location (OBJL group, 0 = none: no damage) in *loc, else 0. */
 int  mech3d_hull_hit(mech3d *m, const float o[3], const float d[3], unsigned gone_mask, float *t, int *loc);
+void mech3d_dos_model_sphere(const wtb_object *o, int32_t sphere[4]);
 /* Average forward body travel per key over keys [first, first+count): how far
  * the planted (lowest bound) foot moves backwards. Used to time the animation
  * to ground speed so feet don't slide. */
