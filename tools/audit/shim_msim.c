@@ -3,6 +3,17 @@
 float shim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev)
 { return msim_leg_demand(input, spd, player, gain, airborne, autopilot, prev); }
 float shim_servo(float cur, float tgt, float T, float ticks) { return drive_servo(cur, tgt, T, ticks); }
+void shim_avoid_deadline(int now_ms, int32_t *deadline, int *side)
+{
+    world_actor actor = {.unit_class = 2};
+    combat_unit unit = {0};
+    ai_mind mind = {.throttle = 0.5f};
+    float turn = 204.8f, throttle = 0.25f, length = 0.3f;
+    msim sim = {.actors = &actor, .units = &unit, .actor_count = 1, .now = now_ms,
+                .avoid_turn = &turn, .avoid_thr = &throttle, .avoid_next = deadline,
+                .avoid_side = side, .avoid_len = &length};
+    avoid_obstacles(&sim, 0, &mind, 0, mind.throttle);
+}
 float shim_twist_round(float cur, float demand, float T, float ticks) { return msim_twist_round(cur, demand, T, ticks); }
 /* one face against one segment (eseg_poly): v = n world vertices, nrm the face normal; returns 1 and the cut end */
 int shim_seg_poly(const float *v, int n, const int32_t *nrm, const float *p0, const float *p1, float *out, int projectile_step)
@@ -208,6 +219,56 @@ int shim_class2_contact(const int32_t *before, const int32_t *after, const int32
         out[i + 6] = (int32_t)projectile_mul_round(out[i], speed);
     }
     return 1;
+}
+
+int shim_contact_retry(const int32_t *before, const int32_t *after, int scenery, int32_t *out)
+{
+    world_actor actors[2] = {{0}, {0}};
+    combat_unit units[2] = {{0}, {.y = 25000.0f}};
+    float radii[2] = {2500.0f, 15000.0f}, heights[2] = {0};
+    mech3d_part part = {0};
+    mech3d world = {.parts = &part, .part_count = 1};
+    cobj_t entry = {.type = 6, .sph = {4437, 7500, 90977, 1000}};
+    terrain_t terrain = {.co = &entry, .nco = 1};
+    msim sim = {.actors = actors, .units = units, .radius = radii, .actor_count = 2,
+                .centre_h = heights, .world = &world, .terrain = scenery ? &terrain : NULL,
+                .player_unit = {.destroyed = 1}};
+    const float start[3] = {(float)before[0], (float)before[1], (float)before[2]};
+    const float end[3] = {(float)after[0], (float)after[1], (float)after[2]};
+    const float other[3] = {4437, 25000, 90977};
+    float projected[3];
+    actors[1].mech.origin[0] = 4437;
+    actors[1].mech.origin[2] = 90977;
+    const int refused = actor_contact_retry(&sim, 0, start, end, other, radii[0] + radii[1], start[1], projected);
+    for (int i = 0; i < 3; i++) out[i] = (int32_t)projected[i];
+    return refused;
+}
+
+int shim_contact_partner(const int32_t *centres, const int32_t *after, const int32_t *velocities, int32_t *bounce)
+{
+    combat_unit units[2] = {{0}, {0}};
+    world_actor actors[2] = {{0}, {0}};
+    ai_mind minds[2] = {{0}, {0}};
+    float radii[2] = {15000.0f, 15000.0f}, across[2], centre_h[2] = {0};
+    msim sim = {.units = units, .actors = actors, .minds = minds, .actor_count = 2,
+                .player_radius = 715.0f, .radius = radii, .across = across, .centre_h = centre_h};
+    const float p1[3] = {(float)after[0], (float)after[1], (float)after[2]};
+    float normal[3], contact[3], velocity[3], sum;
+    for (int i = 0; i < 2; i++) {
+        actors[i].mech.origin[0] = centres[3 * i];
+        units[i].y = units[i].ground = (float)centres[3 * i + 1];
+        actors[i].mech.origin[2] = centres[3 * i + 2];
+        across[i] = (float)velocities[2 * i] * 182.0f / 65536.0f;
+        minds[i].speed = (float)velocities[2 * i + 1] * 182.0f / 65536.0f;
+    }
+    const int hit = msim_unit_contact(&sim, -1, p1, p1, normal, contact, &sum, velocity);
+    if (hit >= 0) {
+        const float stopped[3] = {0};
+        const int32_t speed = (int32_t)(msim_contact_bounce_speed(stopped, velocity) * 65536.0f);
+        for (int i = 0; i < 3; i++)
+            bounce[i] = (int32_t)projectile_mul_round((int32_t)(normal[i] * 65536.0f), speed);
+    }
+    return hit;
 }
 
 uint32_t shim_launch_state(int weapon, int age, int32_t *state)

@@ -840,6 +840,135 @@ def class2_contact(rep, rnd, n):
 
 
 @test
+def actor_contact_retry(rep, rnd, n):
+    """A scenery contact on the retry restores position and doubles the first rebound."""
+    e = gblemu.Emu()
+    retry = lib('msim').shim_contact_retry
+    I3 = ctypes.c_int32 * 3
+    retry.argtypes = (I3, I3, ctypes.c_int, I3)
+    own, other, ctl, other_ctl, dent, found, scenery_id = (e.alloc(0x200) for _ in range(7))
+    e.w32(0xa6658, 2)
+    start = (4437, 18470, 90977)
+    centre = (4437, 25000, 90977)
+    for i, (unit, control, coords, radius) in enumerate(((own, ctl, start, 2500), (other, other_ctl, centre, 15000))):
+        e.w32(0x10a390 + 4 * i, unit)
+        e.w32(unit + 4, i)
+        e.w32(unit + 0x20, control)
+        e.w32(unit + 0x7c, -1)
+        e.w32(control, unit)
+        e.w32(control + 0xec, radius)
+        e.w32(control + 0xa4, 2)
+        for axis, value in enumerate(coords):
+            e.w32(unit + 0x50 + 4 * axis, value)
+    e.stub(0x1c760)
+    frame = gblemu.STACK_TOP - 0x800
+    offsets = (6, -18), (15, -44), (4, -45), (-25, -25)
+    offsets += tuple((rnd.randint(-60, 60), rnd.randint(-60, 60)) for _ in range(n))
+    for dx, dz in offsets:
+        end = start[0] + dx, start[1], start[2] + dz
+        for scenery in (0, 1):
+            def world_sphere(em):
+                if scenery:
+                    em.w32(em.arg(0), scenery_id)
+                return scenery
+
+            e.stub(0x207c0, world_sphere, pops=4)
+            e.w32(ctl + 0xa8, 1)
+            for axis, value in enumerate(end):
+                e.w32(dent + 4 * axis, value)
+                e.w32(ctl + 0x104 + 4 * axis, 0)
+            assert e.call(0x20320, eax=ctl, edx=dent, ebx=dent + 4, ecx=dent + 8, stack=(found,))
+            for i, (result, movement) in enumerate(zip((0x22, 0x26, 0x2a), (0x1a, 0x1e, 0x4a))):
+                projected = e.rs32(dent + 4 * i)
+                e.w32(frame + result, projected)
+                e.w32(frame + movement, projected - start[i])
+                e.w32(frame + 0x2e + 4 * i, 1)
+            e.w32(frame + 0x3a, 0)
+            e.w32(frame + 0x7e, ctl)
+            e.run(0x27450, 0x274d8, ebp=frame)
+            expected = tuple(e.rs32(frame + offset) for offset in (0x22, 0x26, 0x2a))
+            refused = e.rs32(frame + 0x2e) == 2
+            out = I3()
+            port = retry(I3(*start), I3(*end), scenery, out)
+            rep.check((port, tuple(out)) == (refused, expected),
+                      f'move {dx}, {dz}, scenery {scenery}: DOS {(refused, expected)}, port {(port, tuple(out))}')
+
+
+@test
+def avoid_deadline(rep, rnd, n):
+    """GBL 0x2de80 expires a remembered obstacle on the mission clock."""
+    e = gblemu.Emu()
+    actor, control, inputs = e.alloc(0x200), e.alloc(0x200), e.alloc(0x50)
+    e.w32(actor, 2)
+    e.w32(actor + 4, 4)
+    e.w32(actor + 0x20, control)
+    e.w32(actor + 0x4c, inputs)
+    e.w32(control + 0x88, 525)
+    e.stub(0x2e230, pops=8)
+    e.stub(0x1c640)
+    e.stub(0x233f0)
+    check = lib('msim').shim_avoid_deadline
+    check.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int))
+    check.restype = None
+    for _ in range(n):
+        due = rnd.randint(100, 50000)
+        for tick in (due - 1, due, due + rnd.randint(1, 800)):
+            e.w32(NOW, tick)
+            e.w32(actor + 0x186, 1)
+            e.w32(actor + 0x18a, due)
+            e.w16(actor + 0x18e, 1)
+            e.w32(inputs + 8, 256)
+            e.call(0x2de80, eax=actor)
+            deadline, side = ctypes.c_int32(due), ctypes.c_int(1)
+            check((tick * 1000 + 181) // 182, ctypes.byref(deadline), ctypes.byref(side))
+            expected = (e.r32(actor + 0x18a), e.rs16(actor + 0x18e))
+            rep.check((deadline.value, side.value) == expected, f'tick {tick} deadline {due}: DOS {expected}, port {(deadline.value, side.value)}')
+
+
+@test
+def contact_partner(rep, rnd, n):
+    """GBL picks the first overlapping unit and uses its full world velocity."""
+    e = gblemu.Emu()
+    contact = lib('msim').shim_contact_partner
+    I3, I4, I6 = (ctypes.c_int32 * k for k in (3, 4, 6))
+    contact.argtypes = (I6, I3, I4, I3)
+    units = [e.alloc(0x200) for _ in range(3)]
+    controls = [e.alloc(0x200) for _ in units]
+    own = controls[0]
+    dest, found = e.alloc(12), e.alloc(4)
+    e.w32(0xa6658, len(units))
+    for i, (unit, control) in enumerate(zip(units, controls)):
+        e.w32(0x10a390 + i * 4, unit)
+        e.w32(unit + 4, i)
+        e.w32(unit + 0x20, control)
+        e.w32(unit + 0x7c, -1)
+        e.w32(control, unit)
+        e.w32(control + 0xec, 715 if i == 0 else 15000)
+
+    for i in range(n):
+        after = (3000, 15000, -1000)
+        near = tuple(c + rnd.randint(-1000, 1000) for c in after)
+        far = (after[0] + (9000 if i % 3 != 2 else 20000), after[1] + 400, after[2] - 2500)
+        centres = (near + far) if i % 3 == 1 else (far + near)
+        velocities = tuple(rnd.randint(-32, 32) * 65536 for _ in range(4))
+        for k, value in enumerate(after):
+            e.w32(dest + 4 * k, value)
+            e.w32(own + 0x104 + 4 * k, 0)
+        for j, (unit, control) in enumerate(zip(units[1:], controls[1:])):
+            for k in range(3):
+                e.w32(unit + 0x50 + 4 * k, centres[3 * j + k])
+            e.w32(control + 0x104, velocities[2 * j])
+            e.w32(control + 0x10c, velocities[2 * j + 1])
+        dos_hit = e.call(0x20320, eax=own, edx=dest, ebx=dest + 4, ecx=dest + 8, stack=(found,))
+        partner = units.index(e.r32(found)) - 1 if dos_hit else -2
+        expected = tuple(e.rs32(own + 0xf8 + 4 * k) for k in range(3))
+        rebound = I3()
+        hit = contact(I6(*centres), I3(*after), I4(*velocities), rebound)
+        rep.check((hit, tuple(rebound)) == (partner, expected),
+                  'centres %s: dos %s/%s port %s/%s' % (centres, partner, expected, hit, tuple(rebound)))
+
+
+@test
 def ams_intercept(rep, rnd, n):
     """GBL 0x54940 and 0x54bb0 agree on acquisition, intercept distance and rolls."""
     e = gblemu.Emu()

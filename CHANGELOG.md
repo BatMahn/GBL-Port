@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.13 (2026-11-30)
+
+- AI units begin driving on the frame after their controllers come online.
+- Unit collisions resolve in DOS slot order and include sideways momentum. AI collisions with large units use the DOS contact position and rebound speed.
+- AI units scan for obstacles during their attack approach. The interval between scans follows the DOS mission clock.
+- Large-unit AI collisions retest the projected position against scenery. A scenery hit keeps the unit at its starting position and doubles its rebound.
+
 ## 1.0.12 (2026-11-30)
 
 - Player startup uses the original DOS timer. Weapon cycling and targeting wait until the controller is online.

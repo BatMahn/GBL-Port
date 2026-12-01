@@ -110,7 +110,8 @@ typedef struct {
     const mech3d *world;         /* the mission's world (not owned; must outlive the sim) */
     int          obstacle_count;
     int          flank_slots[8]; /* attackers per slot around the player */
-    float       *avoid_turn, *avoid_thr, *avoid_next;   /* per actor: held avoidance output */
+    float       *avoid_turn, *avoid_thr;   /* per actor: held avoidance output */
+    int32_t     *avoid_next;     /* the DOS tick when the actor can probe again */
     float       *avoid_len;      /* per actor: the avoidance probe's length factor (engine +0x192), kept while a side is set */
     float       *air_speed;      /* per actor: horizontal speed carried while airborne (cm/s) */
     int         *avoid_side;

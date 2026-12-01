@@ -18,6 +18,8 @@ static unsigned startup_ticks(msim *s);
 #include <ctype.h>
 #include <limits.h>
 
+#define DOS_LARGE_CONTACT_RADIUS 5000.0f
+
 #include "bwd.h"
 
 static float g_block_n[3] = {0, 1, 0};   /* see refuse() */
@@ -1223,7 +1225,7 @@ static float wrap180(float a);
 static int los_blocked(const msim *s, float x0, float y0, float z0, float x1, float y1, float z1);
 static int jump_line_clear(const msim *s, int i, int who, float y, const float to[3]);
 static int fire_line_world_first(const msim *s, int i, int thing, const float to[3]);
-static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float dt);
+static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float probe_throttle);
 static unsigned rnd_ms(unsigned *x);
 static unsigned rnd_ms(unsigned *x) { *x = *x * 1103515245u + 12345u; return (*x >> 16) & 0x7FFF; }
 static unsigned startup_ticks(msim *s) { return 0x444u + rnd_ms(&s->rng) % 0x16cu; }
@@ -1757,6 +1759,8 @@ static void unit_messages(msim *s)
 
 static void collision_lods(msim *s);
 static float drive_servo(float cur, float tgt, float T, float ticks);
+static int actor_contact_retry(const msim *s, int self, const float start[3], const float end[3],
+                               const float centre[3], float sum, float height, float projected[3]);
 void msim_step(msim *s, int32_t dt_ms)
 {
     if (dt_ms <= 0) return;   /* a sub-millisecond frame: its time is carried to the next one (glview sim_ms) */
@@ -1874,6 +1878,7 @@ void msim_step(msim *s, int32_t dt_ms)
     for (i = 0; s->minds && s->ai_ok && i < s->actor_count; i++) {
         world_actor *ac = &s->actors[i];
         ai_mind *m = &s->minds[i];
+        const float previous_throttle = m->throttle;
         ai_view v;
         int cur = ac->table < s->logic.table_count ? s->logic.current[ac->table] : -1, prog;
         world_actor *l = group_leader(s, ac->table);
@@ -2277,9 +2282,13 @@ void msim_step(msim *s, int32_t dt_ms)
             m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; m->jet_side = 0;
             m->twist_demand = 0; m->pitch_demand = 0;
         }
-        if (s->avoid_turn && m->state != AI_ATTACK) {   /* 0x100201c0 runs in states 2, 4-8, not 3 */
-            float gb = m->state == AI_ATTACK || m->state == AI_TARGET ? v.enemy_bearing : (v.has_goal ? v.goal_bearing : ac->mech.heading);
-            avoid_obstacles(s, i, m, gb, dt);
+        if (s->avoid_turn && m->state != AI_ATTACK) {
+            float gb = m->state == AI_TARGET ? v.enemy_bearing : (v.has_goal ? v.goal_bearing : ac->mech.heading);
+            avoid_obstacles(s, i, m, gb, m->throttle);
+        } else if (s->avoid_turn && m->man == 0 && !m->rule_fired && v.has_enemy && unit_up(s, i, m)) {
+            /* Attack approach 0x2d4e0 probes before writing its new throttle.
+             * The scan can override both the approach throttle and steering. */
+            avoid_obstacles(s, i, m, v.enemy_bearing, previous_throttle);
         }
         {   /* aim servos (0x4a9d0): a computer-run mech's twist servo +0x04 T = chop(0.6 x 182) = 109 ticks, pitch +0x14 0.2 s =
              * 36 (GBL 0x26a50: 0x26aa3 / 0x26ae2; the player's twist 0.2 s); a turret's (class 3, 0x2eed0) both 0.8 s = 145 -
@@ -2317,14 +2326,20 @@ void msim_step(msim *s, int32_t dt_ms)
              * or a directional jet held (+0x1e / +0x1f / +0x20 / +0x21) no lift - the vertical acceleration 0 (rising: -g),
              * 0x100196cc..0x10019711; else lift (combat_jets). The flag is combat_unit.jet_forward (combat_jets_dy /
              * combat_jets) */
-            int firing = m->jet && s->units[i].jets > 0 && s->units[i].jet_fuel > 0 && !s->units[i].no_jump && !s->units[i].shutdown;
+            /* Movement (0x26d05) precedes the controller's startup transition
+             * (0x285b7). The newly online unit can move on the next frame. */
+            const int move_ready = !s->online_at || (float)(s->now - dt_ms) >= s->online_at[i];
+            const int flyer = s->fly_y && !isnan(s->fly_y[i]);   /* 0x278ac keeps class 2 units level */
+            const int move_jet = move_ready && m->jet;
+            const float move_turn = move_ready ? m->turn : 0.0f;
+            const float move_throttle = move_ready ? m->throttle : 0.0f;
+            int firing = move_jet && s->units[i].jets > 0 && s->units[i].jet_fuel > 0 && !s->units[i].no_jump && !s->units[i].shutdown;
             int jdir = m->jet_side < 0 ? 1 : m->jet_side > 0 ? 2 : m->jet_forward ? 3 : m->jet_back ? 4 : 0;   /* the first of
                                                                                    * left, right, forward, back */
-            if (!firing || m->turn != 0.0f) jdir = 0;
-            s->units[i].jet_forward = firing && (m->turn != 0.0f || jdir);
-            int flyer = s->fly_y && !isnan(s->fly_y[i]);   /* GBL class 2: level at its height (0x278ac), no vertical move */
+            if (!firing || move_turn != 0.0f) jdir = 0;
+            s->units[i].jet_forward = firing && (move_turn != 0.0f || jdir);
             const float ch = msim_unit_centre_y(s, i) - s->units[i].y;
-            float dy_frame = fixed_unit(ac) || flyer ? 0.0f : combat_jets_dy(&s->units[i], m->jet, dt, -1, NULL), dy_done = 0.0f, vy3 = 0.0f;
+            float dy_frame = fixed_unit(ac) || flyer ? 0.0f : combat_jets_dy(&s->units[i], move_jet, dt, -1, NULL), dy_done = 0.0f, vy3 = 0.0f;
             int imp3 = 0, land3 = 0;
             /* the move tests (mech contacts 0x20320, spheres 0x207c0, the collision list 0x1c760 - the terrain too) run only
              * with the controller up (+0xa4 == 2) or destroyed (4): GBL MW2.EXE 0x1fef0 returns 0 at once otherwise, the
@@ -2332,12 +2347,13 @@ void msim_step(msim *s, int32_t dt_ms)
              * 1, online_at), shut down by heat (3, 0x252b0) or powered down by a rest / hold node (0x22ef0 AI states 10 /
              * 11: +0xa4 |= 3) - the player's rule (glview pl_move_tests). Others still test against it (0x20320 does not
              * look at the other's state) */
-            int tests = s->units[i].destroyed || unit_up(s, i, m);
+            int tests = s->units[i].destroyed || (move_ready && unit_up(s, i, m));
             int cm = s->contact_acc && s->contact_hold && s->contact_hold[i] > 0;
             if (cm) s->contact_acc[i] += dt;
             else if (s->contact_acc) s->contact_acc[i] = 0;
             for (;;) {
                 int touched = 0;
+                int tested_large_contact = 0;
                 if (cm) {
                     if (s->contact_acc[i] < 1.0f / 30.0f - 1e-5f) break;
                     s->contact_acc[i] -= 1.0f / 30.0f;
@@ -2358,7 +2374,7 @@ void msim_step(msim *s, int32_t dt_ms)
                 int air = s->units[i].y > s->units[i].ground + 1.0f, freev = air || firing;
                 float v0 = m->speed, a0 = s->across ? s->across[i] : 0.0f, hd0 = ac->mech.heading;
                 int revp = ac->unit_class == 4 ? m->reverse : (s->anim_pl && ac->have_anim && s->anim_pl[i].cur == 2);
-                msim_drive_step(&m->thr_servo, &m->spd_servo, &m->speed, m->throttle, revp ? -0.5f : 1.0f, top,
+                msim_drive_step(&m->thr_servo, &m->spd_servo, &m->speed, move_throttle, revp ? -0.5f : 1.0f, top,
                                 !(s->units[i].shutdown || s->units[i].immobile), m->drive_slow, sdt * 182.0f);
                 if (freev) m->speed = v0;
                 /* the leg turn demand c[0xe] (GBL 0x27b05, 0x280a2..0x2810a): walking, input +0xc / 1024 x 90 x cos(min(80, kv))
@@ -2366,10 +2382,10 @@ void msim_step(msim *s, int32_t dt_ms)
                  * (under ~1 km/h: no turning on the spot; the player turns there unless immobile); 0 when airborne (object +0x80
                  * bit 4, set by the move 0x276fb with the feet more than the centre height +0xd0 over the ground) unless the
                  * jets are held (input +0x1d, a tank): then input / 1024 x 90 x 2 while fuel is left after the burn, else 0 */
-                rate = msim_leg_demand(m->turn, m->spd_servo, 0, s->units[i].speed_gain,
+                rate = msim_leg_demand(move_turn, m->spd_servo, 0, s->units[i].speed_gain,
                                        s->units[i].y - s->units[i].ground > (s->centre_h ? s->centre_h[i] : 550.0f), 0, 0);
-                if (m->jet && s->units[i].jets > 0 && !s->units[i].no_jump && !s->units[i].shutdown && s->units[i].jet_fuel >= 0)
-                    rate = s->units[i].jet_fuel - sdt * 182.0f > 0 ? m->turn / 1024.0f * 90.0f * 2.0f : 0.0f;   /* the jets held (a
+                if (move_jet && s->units[i].jets > 0 && !s->units[i].no_jump && !s->units[i].shutdown && s->units[i].jet_fuel >= 0)
+                    rate = s->units[i].jet_fuel - sdt * 182.0f > 0 ? move_turn / 1024.0f * 90.0f * 2.0f : 0.0f;   /* the jets held (a
                                    * tank, state 2): x2 (0x102473d4) while fuel is left after the burn, else no turn (0x1001a180) */
                 /* the heading turns by the leg turn SERVO's value (0x278e1: object +0x60 += c[0xf] x ticks / 182), servo +0x34 easing
                  * c[0xf] toward the demand with T = chop(0.3 x 182) = 54 ticks (0x26ad1 -> 0x4a990; stepped by 0x4a9d0 at the top
@@ -2386,7 +2402,7 @@ void msim_step(msim *s, int32_t dt_ms)
                      * terminal L = 2.5 x the top speed; world components under 0.0625 cm/tick snap to 0 */
                     float dv = 0;
                     combat_jets_forward(&s->units[i], jdir != 0, sdt, &dv);
-                    s->units[i].jet_forward = firing && (m->turn != 0.0f || jdir);   /* the no-lift flag (above) */
+                    s->units[i].jet_forward = firing && (move_turn != 0.0f || jdir);   /* the no-lift flag (above) */
                     if (dv > 0) {
                         float hh = ac->mech.heading * 3.14159265f / 180.0f, sh = sinf(hh), ch = cosf(hh), ticks = sdt * 182.0f;
                         float ac0 = s->across ? s->across[i] : 0.0f;
@@ -2436,7 +2452,10 @@ void msim_step(msim *s, int32_t dt_ms)
                         float air = s->units[i].y > s->units[i].ground + 1.0f;
                         float vy = air ? s->units[i].vy : 0.0f;
                         float p0[3] = {x0, s->units[i].y + ch, z0}, p1[3] = {nx, s->units[i].y + ch + vy * ticks, nz};
-                        float n[3], c[3], rr = 0, ov[3], sv[3] = {sinf(h) * spd / 182.0f, vy, cosf(h) * spd / 182.0f};
+                        const float sh = sinf(h), chd = cosf(h);
+                        const float side = s->across ? s->across[i] : 0.0f;
+                        float n[3], c[3], rr = 0, ov[3];
+                        float sv[3] = {(sh * spd + chd * side) / 182.0f, vy, (chd * spd - sh * side) / 182.0f};
                         int hit = tests ? msim_unit_contact(s, i, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
                         /* set down inside the sphere of the unit it landed on (bump_with < 0): this frame's move ends inside it
                          * whatever its direction - the engine's push-out (0x1000ba20 tests only that the end is inside) */
@@ -2444,33 +2463,41 @@ void msim_step(msim *s, int32_t dt_ms)
                             hit = -s->bump_with[i] - 2; pushout = 1;
                         }
                         if (hit != -2) {
-                            /* the second try (0x10019a61, DOS 0x27109): the move to the end projected onto the sphere, tested
-                             * again - refused by rounding (msim_contact_retest), the velocity is doubled (0x102473d4, DOS
-                             * 0x2713b) and the projected end kept (the same object: a unit's id output is 0 both times) */
-                            const float vx2 = msim_contact_retest(p1, c, rr, NULL) ? 2.0f : 1.0f;
+                            /* A refused retry doubles the first rebound. A large-unit
+                             * retry can cross scenery, which cancels the projection. */
+                            const int large = !pushout &&
+                                (s->radius[i] >= DOS_LARGE_CONTACT_RADIUS ||
+                                 (hit == -1 ? s->player_radius : s->radius[hit]) >= DOS_LARGE_CONTACT_RADIUS);
+                            float projected[3];
+                            const float height = flyer ? s->fly_y[i] : ch;
+                            const int refused = large ? actor_contact_retry(s, i, p0, p1, c, rr, height, projected)
+                                                      : msim_contact_retest(p1, c, rr, NULL);
+                            const float vx2 = refused ? 2.0f : 1.0f;
+                            tested_large_contact = large;
                             touched = 1;
                             /* the engine's speeds (0x1000ba20): it copies the other's z velocity over its own (+0x108) before
                              * 0x1000c160 takes the difference, so the damage speed is |(dvx, dvy)|; the bounce is half of
                              * |(dvx, dvy, the other's vz)|, at least 1 cm/tick */
                             float dvx = sv[0] - ov[0], dvy = sv[1] - ov[1], dv = oct_len(dvx, dvy, 0.0f);   /* GBL 0x20ae0: the DOS length */
-                            float bs = 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);
-                            float py = c[1] + n[1] * rr - ch, hl = sqrtf(n[0] * n[0] + n[2] * n[2]);   /* projected onto its sphere */
-                            float gnd = msim_ground(s, c[0] + n[0] * rr, c[2] + n[2] * rr, py + ch);   /* 0x10010080 at the centre */
+                            float bs = large ? msim_contact_bounce_speed(sv, ov) : 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);
+                            float px = large ? projected[0] : c[0] + n[0] * rr;
+                            float py = (large ? projected[1] : c[1] + n[1] * rr) - ch;
+                            float pz = large ? projected[2] : c[2] + n[2] * rr;
+                            float gnd = msim_ground(s, px, pz, py + ch);   /* 0x10010080 at the centre */
                             if (getenv("MW2_CONTACT_TRACE")) fprintf(stderr, "contact %.2fs actor %d -> %d n %.2f %.2f %.2f dv %.2f feet %.0f above %.0f air %d\n", s->now / 1000.0, i, hit, n[0], n[1], n[2], dv, py, py - gnd, (int)air);
                             if (n[1] > 0.70710677f && py - gnd < 1000.0f && py - gnd > -10000.0f) {   /* landed on it (0x10019c4e) */
                                 /* the engine: the position projected onto the sphere (0x1000ba20), the feet taken as 1 cm under
                                  * the terrain there (local_5c = -1) - so it stands on the terrain at that point, inside the
                                  * sphere - vy 0, the velocity n x max(1, dv / 2) across the ground, the contact count cleared;
                                  * the next frame's move pushes it out (above) */
-                                float gx = c[0] + n[0] * rr, gz = c[2] + n[2] * rr;
                                 if (bs < 1.0f) bs = 1.0f;
                                 bs *= vx2;
-                                (void)hl;
-                                ac->mech.origin[0] = (int32_t)lrintf(gx); ac->mech.origin[2] = (int32_t)lrintf(gz);
+                                ac->mech.origin[0] = (int32_t)lrintf(px); ac->mech.origin[2] = (int32_t)lrintf(pz);
                                 s->units[i].ground = gnd;
                                 s->units[i].y = s->units[i].ground; s->units[i].vy = 0;
                                 if (s->air_speed) s->air_speed[i] = 0;
-                                m->speed = spd = (n[0] * sinf(h) + n[2] * cosf(h)) * bs * 182.0f;   /* along the heading */
+                                m->speed = spd = (n[0] * sh + n[2] * chd) * bs * 182.0f;
+                                if (large && s->across) s->across[i] = (n[0] * chd - n[2] * sh) * bs * 182.0f;
                                 if (s->bump_with) s->bump_with[i] = -(hit + 2);
                             } else {
                                 if (s->collision_damage)   /* every contact tick, the mover only (0x10019d6a -> 0x1000c160) */
@@ -2483,19 +2510,20 @@ void msim_step(msim *s, int32_t dt_ms)
                                     if (bs < 1.0f) bs = 1.0f;
                                     bs *= vx2;
                                     float rp = air || pushout ? rr + 1.0f : rr;   /* walking: onto the sphere itself (0x1000ba20) */
-                                    float gx = c[0] + n[0] * rp, gz = c[2] + n[2] * rp;
+                                    float gx = large ? px : c[0] + n[0] * rp;
+                                    float gz = large ? pz : c[2] + n[2] * rp;
                                     ac->mech.origin[0] = (int32_t)lrintf(gx); ac->mech.origin[2] = (int32_t)lrintf(gz);
                                     if (s->contact_frac) { s->contact_frac[i][0] = gx - (float)ac->mech.origin[0]; s->contact_frac[i][1] = gz - (float)ac->mech.origin[2]; }
                                     /* the projection is in 3D (0x1000ba20): walking too the centre goes to the sphere's surface,
                                      * lifted by n.y x the penetration (or lowered: back on the ground), and the velocity n x
                                      * max(1, dv / 2) carries n.y up - a small hop when the other's centre is lower */
-                                    s->units[i].y = c[1] + n[1] * rp - ch;
+                                    s->units[i].y = large ? py : c[1] + n[1] * rp - ch;
                                     s->units[i].ground = msim_ground(s, gx, gz, s->units[i].y + ch);
                                     if (s->units[i].y < s->units[i].ground) s->units[i].y = s->units[i].ground;
                                     s->units[i].vy = n[1] * bs;
-                                    spd = (n[0] * sinf(h) + n[2] * cosf(h)) * bs * 182.0f;   /* along the heading */
+                                    spd = (n[0] * sh + n[2] * chd) * bs * 182.0f;   /* along the heading */
                                     if (s->air_speed) s->air_speed[i] = spd;
-                                    if (s->across) s->across[i] = (n[0] * cosf(h) - n[2] * sinf(h)) * bs * 182.0f;   /* and across it */
+                                    if (s->across) s->across[i] = (n[0] * chd - n[2] * sh) * bs * 182.0f;   /* and across it */
                                     m->speed = spd;   /* the one velocity (msim_step's drive) */
                                     if (s->units[i].y <= s->units[i].ground + 1.0f) s->units[i].vy = 0;   /* on the ground */
                                 }
@@ -2504,7 +2532,7 @@ void msim_step(msim *s, int32_t dt_ms)
                         } else if (s->bump_with) s->bump_with[i] = 0;
                     }
                     float dy_sub = imp3 ? vy3 * sdt * 182.0f : dt > 0.0f ? dy_frame * sdt / dt : 0.0f;   /* this move's share */
-                    if (!tests || msim_can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz, s->units[i].y + dy_done, dy_sub, ch, s->radius[i])) {
+                    if (!tests || tested_large_contact || msim_can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz, s->units[i].y + dy_done, dy_sub, ch, s->radius[i])) {
                         /* airborne too, in 3D (0x10019310: every move) */
                         dy_done += dy_sub;
                         /* the contact count (controller +0xa4, 0x1000b5e0) clears on a free move; a unit that does not move
@@ -2562,7 +2590,7 @@ void msim_step(msim *s, int32_t dt_ms)
             } else {
                 s->units[i].ground = msim_ground(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], s->units[i].y + (s->centre_h ? s->centre_h[i] : 550.0f));
                 float y3 = s->units[i].y + dy_done;
-                combat_jets(&s->units[i], m->jet, dt, -1, &s->rng);       /* jump jets / falling, on the terrain */
+                combat_jets(&s->units[i], move_jet, dt, -1, &s->rng);       /* jump jets / falling, on the terrain */
                 if (imp3 && land3)   /* a harmless impact (a ground-like face, the feet in the window) lands it: 0x10019c4e sets
                                       * the feet's height over the ground to -1, so 0x10019e41 stands it on the ground with the
                                       * touch-down's sound and fall damage at the impact's vertical speed, vy 0 */
@@ -2577,7 +2605,7 @@ void msim_step(msim *s, int32_t dt_ms)
                     s->on_sound(s->shot_user, s->units[i].landed_vy >= -16.154f ? 0xe6 : 0xe5, p3);
                 }
             }
-            if (m->jet && s->on_effect) msim_jet_flames_at(s, &ac->mech, (float)ac->mech.origin[0], s->units[i].y, (float)ac->mech.origin[2], ac->mech.heading);
+            if (move_jet && s->on_effect) msim_jet_flames_at(s, &ac->mech, (float)ac->mech.origin[0], s->units[i].y, (float)ac->mech.origin[2], ac->mech.heading);
             ac->mech.origin[1] = (int32_t)msim_draw_y(s, i);
         }
         if (getenv("MW2_TEST_KILL")) {   /* tests: "ms:actor[,actor...]" - those actors die at ms with nothing blown off
@@ -2697,7 +2725,7 @@ void msim_free(msim *s)
     terrain_release(s->terrain); s->terrain = NULL;
     free(s->clist_seq); s->clist_seq = NULL; s->clist_seq_n = 0;
     free(s->obstacles); free(s->avoid_turn); free(s->avoid_thr); free(s->avoid_next); free(s->avoid_side); free(s->avoid_len);
-    s->obstacles = NULL; s->avoid_turn = s->avoid_thr = s->avoid_next = s->avoid_len = NULL; s->avoid_side = NULL;
+    s->obstacles = NULL; s->avoid_turn = s->avoid_thr = s->avoid_len = NULL; s->avoid_next = NULL; s->avoid_side = NULL;
     s->twist_limit = NULL;
     if (s->pl_mech_ok) mech3d_free(&s->pl_mech);
     if (s->pl_pit_ok) mech3d_free(&s->pl_pit);
@@ -5492,14 +5520,17 @@ static int unit_sphere(const msim *s, int k, float q[3], float *r2, float ov[3])
         ov[0] = s->player_vel[0]; ov[1] = s->player_vel[1]; ov[2] = s->player_vel[2];
     } else {
         int air;
-        float sp, hh;
+        float sp, side, hh;
         if (s->units[k].destroyed) return 0;
         q[0] = (float)s->actors[k].mech.origin[0]; q[1] = msim_unit_centre_y(s, k);
         q[2] = (float)s->actors[k].mech.origin[2]; *r2 = s->radius ? s->radius[k] : 450.0f;
         air = s->units[k].y > s->units[k].ground + 1.0f;
         sp = (air && s->air_speed ? s->air_speed[k] : s->minds ? s->minds[k].speed : 0.0f) / 182.0f;
+        side = s->across ? s->across[k] / 182.0f : 0.0f;
         hh = s->actors[k].mech.heading * 3.14159265f / 180.0f;
-        ov[0] = sinf(hh) * sp; ov[1] = air ? s->units[k].vy : 0.0f; ov[2] = cosf(hh) * sp;
+        ov[0] = sinf(hh) * sp + cosf(hh) * side;
+        ov[1] = air ? s->units[k].vy : 0.0f;
+        ov[2] = cosf(hh) * sp - sinf(hh) * side;
     }
     return 1;
 }
@@ -5523,21 +5554,20 @@ static int32_t approx_len3_dos(int32_t a, int32_t b, int32_t c)
 }
 int msim_unit_contact(const msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3])
 {
-    float r1 = self >= 0 ? (s->radius ? s->radius[self] : 450.0f) : s->player_radius, best = 1e30f;
-    int k, hit = -2;
+    float r1 = self >= 0 ? (s->radius ? s->radius[self] : 450.0f) : s->player_radius;
+    int k;
     for (k = -1; k < s->actor_count; k++) {
         float q[3], r2, d1, d0, rs, v[3];
         if (k == self || !unit_sphere(s, k, q, &r2, v)) continue;
         rs = r1 + r2;
-        if (r1 >= 5000.0f || r2 >= 5000.0f) {
+        if (r1 >= DOS_LARGE_CONTACT_RADIUS || r2 >= DOS_LARGE_CONTACT_RADIUS) {
             /* GBL 0x20320 compares the destination with the contact sphere, including when
              * the mover was already inside it. Use whole centimetres and 16.16 for its normal. */
             const int32_t dx = (int32_t)floorf(p1[0] + 0.5f) - (int32_t)floorf(q[0] + 0.5f);
             const int32_t dy = (int32_t)floorf(p1[1] + 0.5f) - (int32_t)floorf(q[1] + 0.5f);
             const int32_t dz = (int32_t)floorf(p1[2] + 0.5f) - (int32_t)floorf(q[2] + 0.5f);
             const int32_t len = approx_len3_dos(dx, dy, dz);
-            if (len >= rs || len >= best) continue;
-            d1 = (float)len;
+            if (len >= rs) continue;
             if (len) {
                 n[0] = (float)((int64_t)dx * 65536 / len) / 65536.0f;
                 n[1] = (float)((int64_t)dy * 65536 / len) / 65536.0f;
@@ -5546,14 +5576,16 @@ int msim_unit_contact(const msim *s, int self, const float p0[3], const float p1
         } else {
             d1 = sqrtf((p1[0] - q[0]) * (p1[0] - q[0]) + (p1[1] - q[1]) * (p1[1] - q[1]) + (p1[2] - q[2]) * (p1[2] - q[2]));
             d0 = sqrtf((p0[0] - q[0]) * (p0[0] - q[0]) + (p0[1] - q[1]) * (p0[1] - q[1]) + (p0[2] - q[2]) * (p0[2] - q[2]));
-            if (d1 >= rs || d1 >= d0 || d1 >= best) continue;
+            if (d1 >= rs || d1 >= d0) continue;
             contact_normal(p1, q, d1, n);
         }
-        best = d1; hit = k; *rr = rs;
+        /* GBL 0x20790 returns on the first contact in unit order. */
+        *rr = rs;
         c[0] = q[0]; c[1] = q[1]; c[2] = q[2];
         ov[0] = v[0]; ov[1] = v[1]; ov[2] = v[2];
+        return k;
     }
-    return hit;
+    return -2;
 }
 int msim_unit_inside(const msim *s, int self, int other, const float p1[3], float n[3], float c[3], float *rr, float ov[3])
 {
@@ -5580,6 +5612,23 @@ int msim_contact_retest(const float p1[3], const float q[3], float rr, float pro
         if (projected) projected[k] = floorf(q[k] + 0.5f) + (float)e[k];
     }
     return approx_len3_dos(e[0], e[1], e[2]) < R;
+}
+
+static int actor_contact_retry(const msim *s, int self, const float start[3], const float end[3],
+                               const float centre[3], float sum, float height, float projected[3])
+{
+    float normal[3], other[3], radius, velocity[3];
+    if (msim_contact_retest(end, centre, sum, projected) ||
+        msim_unit_contact(s, self, start, projected, normal, other, &radius, velocity) != -2)
+        return 1;
+    /* GBL 0x27479 repeats the entire movement test. A unit contact
+     * reports a null scenery object. If the retry reports a scenery
+     * object instead, 0x2748a restores the original position. */
+    if (msim_can_move(s, start[0], start[2], projected[0], projected[2],
+                      start[1] - height, projected[1] - start[1], height, s->radius[self]))
+        return 0;
+    memcpy(projected, start, 3 * sizeof *projected);
+    return 1;
 }
 
 float msim_contact_bounce_speed(const float v[3], const float other[3])
@@ -6136,7 +6185,7 @@ int msim_test_probe(const msim *s, const float p0[3], const float p1[3], float *
     return probe_engine(s, -2, p0, p1, &climb, ox, oz);
 }
 
-static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float dt)
+static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float probe_throttle)
 {
     static const float ANG[4] = {0.0f, 26.565f, 45.0f, 63.435f}, LEN[4] = {1.0f, 1.118f, 1.414f, 1.118f};
     world_actor *ac = &s->actors[i];
@@ -6148,9 +6197,9 @@ static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, floa
      * the inputs written last are held: the avoidance's turn, or, after a check that found the way clear (it returned 0
      * then), the goal steering of that check's frame. Held for the 0x5b-tick re-check; the port had steered to the goal
      * every frame between checks, which turned MARO's hover limousine straight back into a wreck on its road */
-    if (side == 0 && m->throttle <= 0) { s->avoid_turn[i] = 0; return; }
-    s->avoid_next[i] -= dt * 182.0f;
-    if (s->avoid_next[i] > 0) {
+    if (side == 0 && probe_throttle <= 0) { s->avoid_turn[i] = 0; return; }
+    const int32_t now = sim_ticks(s);
+    if (now < s->avoid_next[i]) {
         if (side != 0) { m->turn = s->avoid_turn[i]; m->throttle = s->avoid_thr[i]; }
         return;
     }
@@ -6219,7 +6268,7 @@ static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, floa
     } else {
         s->avoid_turn[i] = 0;
     }
-    s->avoid_next[i] = side == 0 ? 181.0f : 90.0f;
+    s->avoid_next[i] = now + (side == 0 ? 182 : 91);
 }
 
 /* The player's autopilot obstacle avoidance: DOS 0x2db80 (from the autopilot 0x24ca0), the same scan as the AI's
