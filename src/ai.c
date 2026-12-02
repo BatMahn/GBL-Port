@@ -55,7 +55,12 @@ int ai_load(ai_library *lib, prj_archive *a)
     return lib->count == 9 ? 0 : -1;
 }
 
-static unsigned ai_rand(ai_mind *m, unsigned n) { m->rng = m->rng * 1103515245u + 12345u; return n ? ((m->rng >> 16) & 0x7FFF) % n : 0; }
+static unsigned ai_rand(ai_mind *m, unsigned n)
+{
+    if (m->roll) return m->roll(m->roll_context, n);
+    m->rng = m->rng * 1103515245u + 12345u;
+    return n ? ((m->rng >> 16) & 0x7FFF) % n : 0;
+}
 
 void ai_post(ai_mind *m, int cond) { if (m->event_cond == 0) m->event_cond = cond; }
 
@@ -687,7 +692,7 @@ void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, int shooter_level, flo
     if ((m->man == 0 || m->man < 0) && m->forced_man == -1 && v->pilot_level <= 3) m->forced_man = 4;
 }
 
-void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
+void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int32_t now_tick)
 {
     int s, i, k, fired = 0;
     float ticks = dt * 182.0f;
@@ -728,7 +733,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
                                                     * 0x22ef0 case 2: +0x156 = now + rand(10) x 0x12; the 3D editions' x 22
                                                     * is the later decisions' step, 0x16 in GBL 0x2eb60 too); leaving patrol (7) with
                                                     * no nav assigned, a 30 m nav point here (0x1001cab0) */
-                        m->next_fire = (float)(ai_rand(m, 10) * 18u);
+                        m->next_fire_tick = now_tick + (int32_t)(ai_rand(m, 10) * 18u);
                         if (from == AI_PATROL && v->unit_led && !m->nav_ok) { m->nav_ok = 1; m->nav_x = v->self_x; m->nav_z = v->self_z; }
                     }
                 }
@@ -741,7 +746,6 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
     if (m->state != AI_ATTACK && m->man >= 0) end_manoeuvre(m, v);   /* the attack state's exit 0x22d90 -> 0x2d1b0 */
     if (m->state != AI_ATTACK) m->jet = 0;
     m->wants_fire = 0;
-    m->next_fire -= ticks;
     if (fired) return;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
     if (m->state == AI_IDLE) return;   /* GBL 0x227d0 clears the target distance and leaves controls alone. */
 
@@ -808,13 +812,13 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
             float aim = wrap180(v->enemy_bearing - v->heading);
             m->twist_demand = aim;
             m->pitch_demand = v->enemy_elev > 60.0f ? 60.0f : v->enemy_elev < -60.0f ? -60.0f : v->enemy_elev;
-            /* fire decision (0x100231a0): when +0x15a is due, r = rand(+0x158) sets the next decision r x 22 ticks on;
+            /* fire decision (GBL 0x2eb60): when +0x156 is due, r = rand(+0x154) sets the next decision r x 22 ticks on;
              * fires only with the LAGGED twist within 10 deg of the bearing, r == 0, a target other than the player
              * passing rand(3) == 0 too. (+0x158 = max(GPS skill, 1) + 1, 0x10012000.) No range test here: 0x100232b0
              * (combat_ai_fire) checks each weapon's window. */
-            if (m->next_fire <= 0) {
+            if (m->next_fire_tick <= now_tick) {
                 unsigned r = ai_rand(m, (unsigned)(v->skill > 0 ? v->skill : 1) + 1u);
-                m->next_fire = (float)(r * 22u);
+                m->next_fire_tick = now_tick + (int32_t)(r * 22u);
                 if (fabsf(aim - m->twist) < 10.0f && (v->enemy_is_player || v->no_fire_roll || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
             }
         } else {

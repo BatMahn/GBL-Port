@@ -1016,7 +1016,6 @@ static int snd_cockpit(void) { return g_snd_ok ? g_snd_pit : view_in_cockpit(); 
 /* a positional sound at pos (world cm): mirror = 0 the caller passes position - camera (start-up 0x1001ac01, KICKCHNK
  * 0x1000bff2, landing / jets 0x1001c115 / 0x1001c090, MECSHTD1 0x1001b068), 1 camera - position (footsteps / gait
  * 0x1000b370, weapons 0x10043b59, effects 0x10045fca, object loops 0x10032cc0): the pan mirrored (sfx_play_at3) */
-static int g_clim_m;   /* the scene's CLIM limit in metres (bwd_mission clim_m; 0 none) */
 static void snd_at(int snd, const float pos[3], int mirror, int half)
 {
     float L[3], yaw, d[3];
@@ -1028,7 +1027,7 @@ static void snd_at(int snd, const float pos[3], int mirror, int half)
      * 0x416ba) must be below the scene's CLIM value DAT_000a5be0 (0x4f65c) unless that is 0 - BRAN / ZACK (CLIM 10): only
      * sounds nearer than 10 m are heard (emulated: 999 cm plays, 1000 cm does not). Non-positional sounds (the player's own
      * weapons in the cockpit 0x53725, voices, the HUD's) are not limited */
-    if (g_clim_m && (int)(sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / 100.0f) >= g_clim_m) return;
+    if (g_sim.clim_m && (int)(sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / 100.0f) >= g_sim.clim_m) return;
     sfx_play_at3(g_sfx, snd, d[0], d[1], d[2], yaw, half);
 }
 /* the player's mech position (unit +0x50 / +0x54 / +0x58) */
@@ -1943,36 +1942,6 @@ static int      g_ej_ending;
 /* the camera in the cockpit (mode 0, not the chase camera): cockpit model, own muzzle flashes, halved sounds */
 #define VIEW_IN_COCKPIT (g_cockpit && g_camode == 0)
 static int view_in_cockpit(void) { return VIEW_IN_COCKPIT; }
-/* the mission start (DOSBox YELLSCN1 / TNJ1SCN1 audio + frames, docs/reference/startup_dos_vs_port.png): the first pass of
- * the unit updates (0x10009093 -> 0x10018840: every unit in index order, +0x30 = 0x1001a180) takes each unit's state
- * 0 -> 1 (0x1001ab71) in the same frame, after that frame's mission nodes (0x1000906b: a resting group is already powered
- * down): MECTURX2 0xf7 at the mech (0x10032bf0, positional, halved outside the cockpit) - the player's and every other
- * unit's the mech controller drives whose alliance is not 1 (0x10019040: friendly 0 and neutral 2 - TNJ1's instructor;
- * enemies, alliance 1, sound NONPSTRT only once the player is up - none at the start). A positional sound starts
- * distance / 331 m/s late (sfx_play_at): TNJ1's instructor at 50 m 0.15 s after the player's - DOSBox 0.19 s (taken
- * for "one frame later" before). Called after the first simulation step. The opener line (the start node's radio)
- * plays as soon as it is queued (on_radio). The palette fade from black (frames 1-3 black): see g_fade_*. */
-static void start_up_sounds(void)
-{
-    static int done;
-    int a;
-    if (done || !g_sim_ok || !g_world) return;
-    done = 1;
-    if (g_sfx) { float p3[3]; snd_player_pos(p3); snd_at(0xf7, p3, 0, !snd_cockpit()); }   /* 0x1001ac01: the mech minus the camera */
-    for (a = 0; g_sfx && a < g_actor_count; a++) {
-        const world_actor *ac = &g_actors[a];
-        int uc = ac->unit_class;
-        if (ac->alliance == 1 && !ac->friendly) continue;
-        if (g_sim.powered_down && g_sim.powered_down[a]) continue;   /* a resting group (0x10014520 states 10 / 11, set by its node at the start): no start-up */
-        if (!(uc == 1 || uc == 2 || uc == 4 || uc == 5 || uc == 8)) continue;
-        if (getenv("MW2_SFX_LOG")) fprintf(stderr, "SFXLOG start-up %s class %d alliance %d friendly %d at %.0f m\n", ac->name, uc, ac->alliance, ac->friendly,
-                                             hypot((double)ac->mech.origin[0] - g_pl.origin[0], (double)ac->mech.origin[2] - g_pl.origin[2]) / 100.0);   /* TEST ONLY */
-        {
-            float p3[3] = {(float)ac->mech.origin[0], a < g_sim.actor_count ? g_sim.units[a].y : (float)ac->mech.origin[1], (float)ac->mech.origin[2]};
-            on_sound(NULL, 0xf7, p3);
-        }
-    }
-}
 /* the HUD and its windows: not once ejected (DOSBox: the HUD goes; the ordnance camera keeps it) */
 #define HUD_VIEW (g_cockpit && g_camode != 4 && !(g_camode == 1 && g_sim.player_unit.destroyed) && !g_sim.player_unit.intact_out)
 /* the HUD's message lines alone (DOSBox: ejected - "Ejecting"; destroyed - "Mission failed", "Press any key to exit...") */
@@ -4380,11 +4349,6 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_orb_d = g_orb_h = g_orb_ang = g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
         int0_capture();   /* the starting structure (damage levels) */
-        {   /* CLIM (one mission a process in MW2.EXE: DAT_000a5be0 starts at 0) */
-            bwd_mission cm;
-            g_clim_m = 0;
-            if (bwd_mission_load(ma, scene, &cm) == 0) { g_clim_m = cm.clim_m; bwd_mission_free(&cm); }
-        }
         if (g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* with the drop screen: when it fades (main loop) */
         g_sim.log = sim_log;
         g_sim.on_message = cc_message;                 /* lancemate acknowledgements on the message bar, with voice */
@@ -6374,7 +6338,8 @@ int main(int argc, char **argv)
                      * Formation -> closed. The port had closed the menu after every order */
                     else if (act < 0 && g_cc_page == 1) { if (msim_set_formation(&g_sim, -act - 1) == 0) g_cc_page = g_cc_from_root ? 0 : -1; }
                     else if (act < 0) {
-                        msim_command(&g_sim, g_cc_page - 2, CC_ORDER[-act - 1], g_tgt_sel);
+                        int target = g_tgt_sel >= 0 ? g_tgt_sel : g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : -1;
+                        msim_command(&g_sim, g_cc_page - 2, CC_ORDER[-act - 1], target);
                         g_cc_page = g_cc_from_root ? 0 : -1;
                     }
                     continue;
@@ -7553,7 +7518,6 @@ int main(int argc, char **argv)
                 g_sim.player_lock_target = g_tgt_sel >= 0 ? g_tgt_sel : g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : -1;
                 g_sim.radio_busy = g_radio_qn > 0 || g_vq_n > 0;   /* the engine's one queue (DAT_1024f6bc): radio and messages */
                 if (!g_mm_depth && !g_paused) msim_step(&g_sim, sim_ms(dt));
-                if (!g_mm_depth && !g_paused) start_up_sounds();   /* the first frame's unit updates (0x1001ab71) */
                 if (!g_mm_depth && !g_paused) player_upkeep();   /* self-destruct countdown, automatic ejection */
                 if (!g_mm_depth && !g_paused) player_messages();   /* heat, shutdown, criticals: messages + voices */
                 if (!g_mm_depth && !g_paused) flash_upkeep();   /* the red palette flash */

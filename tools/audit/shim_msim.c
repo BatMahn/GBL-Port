@@ -3,7 +3,50 @@
 float shim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev)
 { return msim_leg_demand(input, spd, player, gain, airborne, autopilot, prev); }
 float shim_servo(float cur, float tgt, float T, float ticks) { return drive_servo(cur, tgt, T, ticks); }
+void shim_move_extension(const int32_t delta[3], int32_t height, int32_t radius, int32_t end[3])
+{ dos_move_extension(delta, height, radius, end); }
+void shim_target_geometry(int32_t x, int32_t y, int32_t z, int32_t out[4]) { target_geometry(x, y, z, out); }
 int shim_startup_ready_at(int32_t now, unsigned delay) { return (int)startup_ready_at(now, delay); }
+void shim_boot_rolls(const unsigned *limits, unsigned *rolls, int count)
+{
+    msim sim = {0};
+    for (int i = 0; i < count; i++) rolls[i] = boot_roll(&sim, limits[i]);
+}
+int shim_ordered_target(int order, int target, int destroyed)
+{
+    world_actor actors[3] = {{.friendly = 1}, {.alliance = 1}, {.alliance = 1}};
+    combat_unit units[3] = {[2] = {.destroyed = destroyed}};
+    int armed[3] = {1, 1, 1}, focus[3] = {1, -2, -2};
+    int orders[3] = {order}, targets[3] = {target};
+    msim sim = {.actors = actors, .actor_count = 3, .units = units, .armed = armed,
+                .ai_focus = focus, .cmd = orders, .cmd_target = targets};
+    float ex, ez, ey, ef, eh;
+    int who;
+    return pick_enemy(&sim, 0, &ex, &ez, &ey, &ef, &eh, &who) ? who : -2;
+}
+int shim_order_thing(int order, int hp, int hidden, int result[4])
+{
+    world_actor actor = {.friendly = 1};
+    combat_unit unit = {0};
+    ai_mind mind = {.tgt = -2};
+    mech3d_part part = {.pos = {1200, 300, 7000}, .hidden = hidden};
+    mech3d world = {.parts = &part, .part_count = 1};
+    struct msim_building building = {.hp = hp, .mn = {1100, 200, 6900}, .mx = {1300, 400, 7100}};
+    int armed = 1, current = 0, target = -1;
+    msim sim = {.actors = &actor, .actor_count = 1, .units = &unit, .armed = &armed,
+                .minds = &mind, .cmd = &current, .cmd_target = &target,
+                .world = &world, .bld = &building, .bld_count = 1};
+    if (!msim_command(&sim, 1, order, MSIM_TGT_THING(0))) return 0;
+    if (order == MSIM_CMD_ATTACK) {
+        float ex, ez, ey, ef, eh;
+        if (pick_enemy(&sim, 0, &ex, &ez, &ey, &ef, &eh, &result[0])) {
+            result[1] = (int)ex; result[2] = (int)ey; result[3] = (int)ez;
+        }
+    } else {
+        result[0] = mind.guard_n; result[1] = (int)mind.guard[0][0]; result[3] = (int)mind.guard[0][1];
+    }
+    return 1;
+}
 void shim_avoid_deadline(int now_ms, int32_t *deadline, int *side)
 {
     world_actor actor = {.unit_class = 2};
@@ -136,14 +179,15 @@ int shim_headless_unit_impact(void)
     return s.hits == 1 && s.area_count == 1 && s.area[0].age == 6;
 }
 
-int shim_player_lock(int target, int beacon, int distance, int ticks, int *timer)
+int shim_player_lock(int target, int beacon, const int32_t offset[3], float yaw, float pitch, int ticks, int *timer)
 {
     msim s = {0};
-    combat_unit enemy = {.narc = beacon};
+    combat_unit enemy = {.narc = beacon, .y = (float)offset[1]};
     world_actor actor = {0};
     int armed = 1;
     float centre = 1250.0f;
-    actor.mech.origin[2] = distance;
+    actor.mech.origin[0] = offset[0];
+    actor.mech.origin[2] = offset[2];
     s.actor_count = 1;
     s.actors = &actor;
     s.units = &enemy;
@@ -153,10 +197,20 @@ int shim_player_lock(int target, int beacon, int distance, int ticks, int *timer
     s.player_unit.narc = 1;
     s.player_unit.weapon_count = 1;  /* weapon 0 is LRM-20 */
     s.player_lock_target = target;
-    if (*timer >= 0) { s.player_lock = 0x8040; s.player_lock_ticks = (float)*timer; }
+    s.player_aim_yaw = yaw;
+    s.player_aim_pitch = pitch;
+    if (*timer >= 0) { s.player_lock = 0x8040; s.player_lock_ticks = *timer; }
     player_missile_lock(&s, ticks);
     *timer = (int)s.player_lock_ticks;
     return s.player_lock;
+}
+
+int shim_ai_missile_lock(const int32_t offset[3], int32_t yaw, int32_t pitch, int frame_ticks, int32_t *timer)
+{
+    int flags = *timer >= 0 ? 0x8040 : 0;
+    if (*timer < 0) *timer = 0;
+    missile_lock_tick(&flags, timer, missile_lock_window(0, offset[0], offset[1], offset[2], yaw, pitch), frame_ticks);
+    return flags;
 }
 
 float shim_projectile_axis_step(double velocity, double acceleration, int ticks, double *next_velocity)

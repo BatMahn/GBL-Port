@@ -178,8 +178,7 @@ typedef struct {
     int           ejected;          /* state 5 when 0x10016280 ran: 1 the pilot ejected (breathable planet - end status 2,
                                        a member of the player's group counts at career +0x36 instead of +0x34),
                                        2 automatic ejection aborted by a hostile atmosphere (end status 4, state 4) */
-    int           group_fire;       /* GBL: a boss profile's group-fire flag (+0x15a, profile 102): the AI's heat test sums the
-                                       weapons (0x2ec90) */
+    int           group_fire;       /* GBL profile 102: heat check and fire-all input (0x2ec90 / 0x54030) */
     int           narc;             /* GBL: a NARC beacon struck it (unit +0x20 struct +0x112 bit 0, 0x516b0): guided weapons
                                        aimed at it lock at once (0x54160) */
     int           intact_out;       /* state 5 kept: the mech is out of action but stands as it was - no death sequence,

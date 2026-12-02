@@ -699,32 +699,31 @@ int combat_ai_select(combat_unit *u, float distance, unsigned (*rng)(void *ctx, 
 
 void combat_ai_trigger(combat_unit *u)
 {
-    /* engine 0x100437a0 (unit state 2), a unit other than the player: no group triggers (+0x27..+0x2a), so +0x25 alone:
-     * pressed with the latch (+0x10c bit 1) clear - latch, and the selected weapon (+0xac) starts its volley if ready
-     * (state 1: +0x24 = per volley, state 2, +0x10 = 0; the release loop then counts this frame's ticks, combat_tick);
-     * released with the latch set - unlatch and 0x10043f80(0): the next weapon is selected */
     int n = u->weapon_count;
+    uint32_t held = 0;
     if (u->destroyed || u->shutdown || u->offline || n <= 0) return;
     if (u->ai_sel < 0 || u->ai_sel >= n) u->ai_sel = 0;
     if (u->ai_trigger) {
-        if (!u->ai_latch) {
-            combat_weapon *cw = &u->weapons[u->ai_sel];
-            u->ai_latch = 1;
-            if (cw->state == CW_READY && selectable(cw->weapon)) {
-                cw->state = CW_FIRING;
-                cw->shots = WT[cw->weapon].per_volley;
-                cw->t = 0;
-                cw->volley_start = 1;
-                cw->homing = u->lock_target;
-            }
+        /* GBL 0x2ec25 posts fire-all for the group-fire profile. 0x54030
+         * starts each ready selectable weapon and restores the selection. */
+        for (int i = 0; i < n; i++) {
+            combat_weapon *cw = &u->weapons[i];
+            if ((!u->group_fire && i != u->ai_sel) || cw->state < 0 || !selectable(cw->weapon)) continue;
+            held |= 1u << i;
+            if (u->ai_latch || cw->state != CW_READY) continue;
+            cw->state = CW_FIRING;
+            cw->shots = WT[cw->weapon].per_volley;
+            cw->t = 0;
+            cw->volley_start = 1;
+            cw->homing = u->lock_target;
         }
+        u->ai_latch = 1;
     } else if (u->ai_latch) {
+        /* GBL 0x534c3: release advances the selected weapon once. */
         u->ai_latch = 0;
         ai_next_weapon(u);
     }
-    /* the volley's end (release_due) and the repeat's end (combat_tick) test the trigger: down -> state 3 / the
-     * selected weapon fires again (0x100437a0 states 2 / 3) */
-    u->fire_held = u->ai_trigger ? 1u << u->ai_sel : 0;
+    u->fire_held = held;
 }
 
 int combat_next_projectile_ex(combat_unit *u, int *first) { return combat_next_projectile_at(u, first, NULL); }

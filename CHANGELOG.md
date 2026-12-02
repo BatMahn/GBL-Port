@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.15 (2026-12-02)
+
+- AI targeting uses DOS fixed-point bearing, elevation, and range calculations.
+- Initial power-up uses the DOS random table and controller order. Positional startup sounds outside the mission's sound range leave the startup sequence intact.
+- Leaders assign mission targets one unit per controller frame. AI fire decisions use absolute DOS ticks.
+- Lancemate attack orders direct both aiming and weapon fire at the assigned target. Attack and Defend also accept a selected structure.
+- Invisible mission turrets run their weapons, and turrets under hold orders follow the DOS controller startup sequence. Group-fire AI fires the ready weapons in its default group together.
+- Player and AI missile lock use DOS range, angle, and timer rules.
+- The scenery check after a large-unit collision extends the movement probe with DOS fixed-point arithmetic.
+
 ## 1.0.14 (2026-12-01)
 
 - AI startup timers begin on the second simulation frame. Startup and restart timers stay offline through the deadline tick, as in DOS.

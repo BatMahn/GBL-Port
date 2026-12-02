@@ -516,6 +516,9 @@ def player_missile_lock(rep, rnd, n):
     """The DOS target gate, NARC bypass, range endpoints and lock countdown."""
     e = gblemu.Emu()
     L = lib('msim')
+    I3 = ctypes.c_int32 * 3
+    lock = L.shim_player_lock
+    lock.argtypes = (ctypes.c_int, ctypes.c_int, I3, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.POINTER(ctypes.c_int32))
     for target, beacon, distance, ticks, timer in (
         (-1, 0, 40000, 1, -1), (-1, 1, 40000, 4, -1),
         (0, 1, 100101, 3, -1), (0, 0, 7500, 3, -1), (0, 0, 7501, 3, -1),
@@ -539,7 +542,7 @@ def player_missile_lock(rep, rnd, n):
         e.call(0x54160, eax=control)
         want = (e.r16(control + 0x110), e.rs32(control + 0x8c))
         out = ctypes.c_int(timer)
-        got = (L.shim_player_lock(target, beacon, distance, ticks, ctypes.byref(out)), out.value)
+        got = (lock(target, beacon, I3(0, 0, distance), 0, 0, ticks, ctypes.byref(out)), out.value)
         rep.check(got == want, f'target {target}, beacon {beacon}, range {distance}, timer {timer}: DOS {want}, port {got}')
 
 @test
@@ -837,6 +840,217 @@ def class2_contact(rep, rnd, n):
         port_state = tuple(state) if hit else ()
         rep.check((hit, port_state) == (dos_hit, dos_state),
                   'destination %s: dos %s/%s port %s/%s' % (after, dos_hit, dos_state, hit, port_state))
+
+
+def load_target_geometry_tables(e):
+    # Recreate the x87 tables from 0x3b522's constants. Unicorn rounds the
+    # transcendental results to single precision before the integer stores.
+    sin_step, sin_scale, atan_step, atan_scale = struct.unpack('<4d', e.read(0xa1044, 32))
+    for index in range(256):
+        e.w32(0x10fb44 + 4 * index, int(math.sin(index * sin_step) * sin_scale))
+        e.w32(0x10ff4c + 4 * index, int(math.atan(index * atan_step) * atan_scale))
+
+
+@test
+def target_geometry(rep, rnd, n):
+    """DOS AI forms bearing, elevation, and ranges from the same fixed-point angles."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    calc = lib('msim').shim_target_geometry
+    I4 = ctypes.c_int32 * 4
+    calc.argtypes = (ctypes.c_int32,) * 3 + (I4,)
+    calc.restype = None
+    bearing, pitch, planar, slant = (e.alloc(4) for _ in range(4))
+    offsets = [(0, 0, 0), (0, 25000, 0), (0, -1000, 0), (0, 100, 10000),
+               (0, -6530, -10000), (10000, 0, 0), (-12000, 10000, 12000), (1, 65536, 0)]
+    offsets += [tuple(rnd.randint(-400000, 400000) for _ in range(3)) for _ in range(n * 10)]
+    for x, y, z in offsets:
+        e.call(0x2aee0, eax=x, edx=y, ebx=z, ecx=bearing, stack=(slant, planar, pitch))
+        expected = tuple(e.rs32(p) for p in (bearing, pitch, planar, slant))
+        out = I4()
+        calc(x, y, z, out)
+        rep.check(tuple(out) == expected, f'offset {(x, y, z)}: DOS {expected}, port {tuple(out)}')
+
+
+@test
+def move_extension(rep, rnd, n):
+    """DOS 0x20042 extends moving collision probes along fixed-point directions."""
+    e = gblemu.Emu()
+    frame, controller = e.alloc(0x200) + 0x50, e.alloc(0x200)
+    I3 = ctypes.c_int32 * 3
+    calc = lib('msim').shim_move_extension
+    calc.argtypes = (I3, ctypes.c_int32, ctypes.c_int32, I3)
+    calc.restype = None
+    cases = [(453, -10970, 958), (0, -10970, 0), (178, 10970, 343), (-1, 0, 1)]
+    cases += [tuple(rnd.randint(-16000, 16000) for _ in range(3)) for _ in range(n)]
+    for dx, dy, dz in cases:
+        height, radius = rnd.randrange(500, 25000), rnd.randrange(450, 15001)
+        for off, v in ((0x4e, dx), (0x4a, dy), (0x46, dz), (0x52, 0), (0x56, 0)):
+            e.w32(frame + off, v)
+        e.w32(controller + 0xd0, height)
+        e.w32(controller + 0xec, radius)
+        e.run(0x20042, 0x200ab, ebp=frame, esi=controller, edi=0)
+        expected = tuple(e.rs32(frame - 0x3a + off) for off in (12, 16, 20))
+        actual = I3()
+        calc(I3(dx, dy, dz), height, radius, actual)
+        rep.check(tuple(actual) == expected, f'offset {(dx, dy, dz)}: DOS {expected}, port {tuple(actual)}')
+
+
+@test
+def ai_missile_lock(rep, rnd, n):
+    """Both controllers use the DOS range, angular window, and whole frame ticks."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    control, source, slot = (e.alloc(0x200) for _ in range(3))
+    bearing, pitch, planar, slant = (e.alloc(4) for _ in range(4))
+    e.w32(control, source)
+    e.w32(control + 0x54, slot)
+    e.w32(source + 0xdc, 0x400)  # valid, without a unit's NARC shortcut
+    I3 = ctypes.c_int32 * 3
+    calc = lib('msim').shim_ai_missile_lock
+    calc.argtypes = (I3, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.POINTER(ctypes.c_int32))
+    player_lock = lib('msim').shim_player_lock
+    player_lock.argtypes = (ctypes.c_int, ctypes.c_int, I3, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.POINTER(ctypes.c_int32))
+    offsets = [(0, 0, z) for z in (7499, 7500, 7501, 40000, 100099, 100100, 100101)]
+    offsets += [tuple(rnd.randint(-70000, 70000) for _ in range(3)) for _ in range(n)]
+    for x, y, z in offsets:
+        e.call(0x2aee0, eax=x, edx=y, ebx=z, ecx=bearing, stack=(slant, planar, pitch))
+        direction, elevation = e.rs32(bearing), e.rs32(pitch)
+        for yaw_offset, pitch_offset in ((0, 0), (16 << 16, 0), (-(16 << 16) + 1, 0),
+                                          ((16 << 16) - 1, 0), (0, -(16 << 16)), (0, (16 << 16) - 1)):
+            yaw = (direction + yaw_offset) % (360 << 16)
+            aim_pitch = elevation + pitch_offset
+            for addr, val in zip((0xc8, 0xcc, 0xd0, 0xd4, 0xd8, 0x60), (x, y, z, direction, -elevation, yaw)):
+                e.w32(source + addr, val)
+            timer, ticks = rnd.choice((-1, 0, 4, 364)), rnd.randrange(0, 66)
+            e.w32(control + 0x1c, aim_pitch)
+            e.w16(control + 0x110, 0x8040 if timer >= 0 else 0)
+            e.w32(control + 0x8c, max(0, timer))
+            e.w32(TICKS, ticks)
+            e.call(0x54160, eax=control)
+            expected = (e.r16(control + 0x110), e.rs32(control + 0x8c))
+            out = ctypes.c_int32(timer)
+            actual = (calc(I3(x, y, z), yaw, aim_pitch, ticks, ctypes.byref(out)), out.value)
+            rep.check(actual == expected, f'offset {(x, y, z)}, angles {(yaw_offset, pitch_offset)}: DOS {expected}, port {actual}')
+            # The front end supplies its view angles as float degrees.
+            player_yaw = ctypes.c_float(yaw / 65536.0).value
+            player_pitch = ctypes.c_float(aim_pitch / 65536.0).value
+            e.w32(source + 0x60, round(player_yaw * 65536) % (360 << 16))
+            e.w32(control + 0x1c, round(player_pitch * 65536))
+            e.w16(control + 0x110, 0x8040 if timer >= 0 else 0)
+            e.w32(control + 0x8c, max(0, timer))
+            e.call(0x54160, eax=control)
+            expected = (e.r16(control + 0x110), e.rs32(control + 0x8c))
+            out = ctypes.c_int32(timer)
+            actual = (player_lock(0, 0, I3(x, y, z), player_yaw, player_pitch, ticks, ctypes.byref(out)), out.value)
+            rep.check(actual == expected, f'player offset {(x, y, z)}, aim {(player_yaw, player_pitch)}: DOS {expected}, port {actual}')
+
+
+@test
+def ai_fire_deadline(rep, rnd, n):
+    """The controller waits for the whole-tick firing deadline even on long frames."""
+    e = gblemu.Emu()
+    actor, inputs = e.alloc(0x200), e.alloc(0x50)
+    deadline_at = actor + 0x156
+    e.w32(actor + 0x4c, inputs)
+    e.w8(actor + 0x154, 5)
+    e.stub(0x22c70, lambda em: 0)
+    e.stub(0x22ca0, lambda em: 0)
+    calc = lib('ai').shim_ai_fire_deadline
+    calc.argtypes = (ctypes.c_int32, ctypes.c_int32, ctypes.c_float, ctypes.c_uint)
+    for _ in range(n):
+        now, dt, roll = rnd.randrange(1, 100000), rnd.randrange(1, 80) / 182.0, rnd.randrange(5)
+        for deadline in (now - 1, now, now + 1, now + 18):
+            e.w32(NOW, now)
+            e.w32(deadline_at, deadline)
+            e.stub(0x4af60, lambda em: roll)
+            e.call(0x2eb60, eax=actor, edx=10 << 16)
+            expected = e.r32(deadline_at)
+            actual = calc(now, deadline, dt, roll)
+            rep.check(actual == expected, f'clock {now}, deadline {deadline}: DOS {expected}, port {actual}')
+
+
+@test
+def startup_random_table(rep, rnd, n):
+    """The DOS startup calls share the seeded 127-entry table and wrap its cursor."""
+    e = gblemu.Emu()
+    e.call(0x4aed0)
+    limits = [364, 10, 10, 364, 10, 364, 10, 364, 364, 364, 364]
+    limits.extend(rnd.choice((1, 2, 5, 10, 364, 32768)) for _ in range(254 + n))
+    array = ctypes.c_uint * len(limits)
+    roll = lib('msim').shim_boot_rolls
+    roll.argtypes = (array, array, ctypes.c_int)
+    roll.restype = None
+    actual = array()
+    roll(array(*limits), actual, len(limits))
+    for i, (modulus, draw) in enumerate(zip(limits, actual)):
+        expected = e.call(0x4af60, eax=modulus, edx=0)
+        rep.check(draw == expected, f'call {i}, modulus {modulus}: DOS {expected}, port {draw}')
+
+
+@test
+def ordered_target(rep, rnd, n):
+    """A lancemate's attack order takes precedence over its earlier focus."""
+    select = lib('msim').shim_ordered_target
+    select.argtypes = (ctypes.c_int,) * 3
+    for order, target, destroyed, expected in ((0, -1, 0, 1), (2, 2, 0, 2), (2, 2, 1, -2), (2, -1, 0, -2), (2, 3, 0, -2)):
+        actual = select(order, target, destroyed)
+        rep.check(actual == expected, f'order {order}, target {target}, destroyed {destroyed}: expected {expected}, port {actual}')
+
+
+@test
+def ordered_structure(rep, rnd, n):
+    """DOS dispatches Attack and Defend with a structure target, and the port aims or patrols there."""
+    e = gblemu.Emu()
+    player = e.alloc(0x100)
+    e.w32(PLAYER, 0)
+    e.w32(0x10a390, player)
+    e.w32(player + 0xdc, 0x400)
+    e.stub(0x23a80, ret=1)
+    e.stub(0x42da0)
+    calls = []
+    e.stub(0x23af0, lambda em: calls.append((em.reg('ebx'), em.reg('ecx'))) or 0)
+    output = ctypes.c_int * 4
+    command = lib('msim').shim_order_thing
+    command.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, output)
+    for order, expected in ((2, (-3, 1200, 300, 7000)), (7, (4, -23800, 0, 7000))):
+        calls.clear()
+        dos = e.call(0x23c40, eax=1, edx=order)
+        rep.check(dos == 1 and calls == [(order, 0x400)], f'DOS order {order}: returned {dos}, dispatched {calls}')
+        result = output()
+        actual = command(order, 100, 0, result)
+        rep.check(actual == dos and tuple(result) == expected, f'order {order}: returned {actual}, result {tuple(result)}')
+        for hp, hidden in ((0, 0), (100, 1)):
+            rep.check(not command(order, hp, hidden, result), f'order {order}: accepted unavailable target ({hp}, {hidden})')
+
+
+@test
+def boss_group_fire(rep, rnd, n):
+    """The group-fire boss starts every ready weapon in its default group without changing selection."""
+    e = gblemu.Emu()
+    controller, table = e.alloc(0x200), e.alloc(0x68 * 14)
+    e.w32(controller + 0x54, table)
+    e.stub(0x2e750, lambda em: 0)
+    I = ctypes.POINTER(ctypes.c_int)
+    calc = lib('combat').shim_group_trigger
+    calc.argtypes = (I, I, ctypes.c_int, ctypes.c_int)
+    for _ in range(n):
+        count = rnd.randint(2, 14)
+        weapons = [0] + [rnd.choice((0, 11, 25, 28, 32)) for _ in range(count - 1)]
+        states = [1] + [rnd.choice((-1, 0, 1, 1, 2, 3)) for _ in range(count - 1)]
+        e.w32(controller + 0xac, count)
+        e.w32(controller + 0xb0, 0)
+        for i in range(14):
+            slot = table + 0x68 * i
+            e.w32(slot, 1 if i < count else -1)
+            e.w32(slot + 4, weapons[i] if i < count else -1)
+            e.w32(slot + 8, states[i] if i < count else -1)
+        e.call(0x54030, eax=controller)
+        expected = (e.r32(controller + 0xb0), tuple(e.rs32(table + 0x68 * i + 8) for i in range(count)))
+        array = ctypes.c_int * count
+        out = array(*states)
+        actual = (calc(array(*weapons), out, count, 0), tuple(out))
+        rep.check(actual == expected, f'loadout {weapons}, states {states}: DOS {expected}, port {actual}')
 
 
 @test

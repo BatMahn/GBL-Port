@@ -184,6 +184,7 @@ typedef struct {
     int          player_vertical; /* 1: msim_step stands the player on the terrain (headless tools) */
     uint8_t      career[80];   /* MW2CAR.CFG counters */
     int          music_track;
+    int          clim_m;         /* positional sound range in metres (0 uses the ordinary falloff) */
     int          chunky;       /* Combat Variables CHUNKY EXPLOSIONS (MW2SND.CFG +0x24): debris chunks; 0 = none (ASSUMED meaning) */
     int          collision_damage, difficulty;   /* Combat Variables (MW2DIF.CFG) */  /* the mission's CD track (MUSI -> MUS "trackNN" = "NN 0"), 0 = none */
     msim_debris  debris[MSIM_MAX_DEBRIS];
@@ -191,8 +192,9 @@ typedef struct {
     void        *terrain;        /* walkable surfaces from the world (types 0 and 5), see msim_ground */
     /* Lancemate orders (engine 0x10014390 / 0x10014290; the 3D edition's COMMAND COMPUTER, 0x10260950..) */
     prj_archive *arch;
-    float       *online_at;      /* online deadline in ms, or negative duration in ticks before the timer starts */
-    int          actor_startup_pending;
+    float       *online_at;      /* per actor: online deadline in ms, or negative before its first start */
+    unsigned     boot_rng, boot_rng_index;
+    unsigned     boot_frame;    /* initial DOS controller passes, saturates after the third */
     float        player_online_at;
     unsigned    *fly_seen;       /* [actor + 1] (0 the player): the blown-off locations already sent flying (blow_offs) */
     unsigned char *scattered;    /* [actor]: a wreck another unit ran into, blown apart (GBL MW2.EXE 0x20320 -> 0x20d60): all
@@ -278,9 +280,8 @@ typedef struct {
     msim_aim    *aim;              /* per actor: the same (stepped as each projectile leaves, 0x10043e2d) */
     int          player_eye_ok;    /* world cm, set by the front end each frame (0x10044950); 0: the body point pl_h x 0.7 */
     int          player_lock;
-    float        player_lock_ticks;
-    float       *ai_lock;         /* unused: the AI's missile lock is ai_mind.lock / lock_ticks (engine 0x10044560) */
-    float       *provoked;        /* per actor: seconds left of "my group is under attack" (engine 0x10014110 / 0x10012de0) */         /* per actor: ticks its target has been held (AI lock, ASSUMED: the same 2 s) */
+    int32_t      player_lock_ticks;
+    float       *provoked;        /* per actor: seconds left of "my group is under attack" (engine 0x10014110 / 0x10012de0) */
     mech3d       pl_pit;          /* the player's cockpit representation (repr 4 on the full skeleton): its collision */
     int          pl_pit_ok;        /* model while the view is the cockpit (player_cockpit) */
     int          player_cockpit;   /* 1: the camera is in the cockpit (mode 0; the front end sets it, default 1) */
@@ -312,6 +313,7 @@ typedef struct {
  * Returns 1 if the order was given, 0 if not (no such point, or attack/defend without a target). */
 enum { MSIM_CMD_ATTACK = 2, MSIM_CMD_ENGAGE = 3, MSIM_CMD_JOIN = 5, MSIM_CMD_DEFEND = 7, MSIM_CMD_DISENGAGE = 8,
        MSIM_CMD_SHUTDOWN = 11 };
+/* Attack and Defend take a unit index or MSIM_TGT_THING(structure). */
 int  msim_command(msim *s, int point, int order, int target);
 /* actor index of a lance point (1 = Point 2 ...), -1 if there is none or it is destroyed */
 int  msim_point_actor(const msim *s, int point);

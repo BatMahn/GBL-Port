@@ -128,7 +128,7 @@ typedef struct {
     int   wants_fire;
     int   event_cond;        /* posted event (engine +0x144), 0 = none */
     int   post_cond;         /* set by action 4: event for the group leader (msim delivers it) */
-    float next_fire;         /* ticks until the next fire decision (engine +0x15a) */
+    int32_t next_fire_tick;  /* absolute DOS time of the next fire decision (GBL +0x156) */
     float weave, weave_ticks;/* attack manoeuvre 3 */
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
     float man_ticks, man_limit;
@@ -159,7 +159,7 @@ typedef struct {
     int   drive_slow;        /* servo +0x24's T: 0 = 36.2 ticks (0x100190d0) until a walk key flagged 0x10 runs, then 90.5 */
     int   targets_player;    /* this step's enemy is the player (+0x14e == player | 0x200): the MISLTRCK check (0x10031e30) */
     int   lock;              /* missile lock flags (0x10044560): 0x8000 on target, 0x40 acquiring, 0x80 locked */
-    float lock_ticks;
+    int32_t lock_ticks;
     int   tgt;               /* the target picked by condition 7 / the group assignment (actor, -1 player, -2 none) */
     int   c7_fired;          /* a condition-7 rule committed this step (msim takes the pick as the target) */
     int   nav_ok;            /* the assigned nav +0x16a: a 30 m point made where the mech left patrol for a target
@@ -190,6 +190,8 @@ typedef struct {
     int   jump_man;          /* GBL +0x194: set when manoeuvre 4, 5, 9 or 11 starts, cleared when any other starts (0x2ced0);
                               * the contact rule (0x2cb80 / 0x2eb20) leaves the unit alone while it is set */
     unsigned rng;
+    unsigned (*roll)(void *context, unsigned limit);
+    void *roll_context;
     /* Ghost Bear's Legacy boss profiles (ai_gbl_profile): the unit's own manoeuvre record (unit +0x1ac, GBL 0x2c970) and
      * engage range (+0x1a8); NULL / 0 = the engine's mech table and the base manoeuvre 0 rule */
     const short (*man_table)[9];
@@ -220,6 +222,6 @@ void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, int shooter_level, flo
 /* The nav steering (GBL 0x22ce0, the AI's and the player's autopilot): err = bearing - heading in degrees (-180..180)
  * -> the leg input +0xc (819.2 = full), in whole degrees as DOS does */
 float ai_nav_turn(float err);
-void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt);
+void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int32_t now_tick);
 
 #endif

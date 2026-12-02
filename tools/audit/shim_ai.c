@@ -2,6 +2,22 @@
 #include "../../src/ai.c"
 float shim_nav_turn(float err) { return ai_nav_turn(err); }
 
+static unsigned deadline_roll(void *context, unsigned limit) { return *(unsigned *)context % limit; }
+
+int32_t shim_ai_fire_deadline(int32_t now, int32_t deadline, float dt, unsigned roll)
+{
+    ai_mind mind;
+    const ai_library library = {0};
+    const ai_view view = {.has_enemy = 1, .enemy_bearing = 10, .skill = 4};
+    ai_init(&mind, 0);
+    mind.state = AI_TARGET;
+    mind.next_fire_tick = deadline;
+    mind.roll = deadline_roll;
+    mind.roll_context = &roll;
+    ai_step(&library, &mind, &view, dt, now);
+    return mind.next_fire_tick;
+}
+
 int shim_ai_follow(int leader, int reference, int32_t *throttle, int32_t *turn)
 {
     ai_mind mind;
@@ -16,8 +32,8 @@ int shim_ai_follow(int leader, int reference, int32_t *throttle, int32_t *turn)
         .state_count = 2, .states = {AI_TARGET, AI_FOLLOW}, .rule_count = {1, 0},
         .rules = {{.cond = 6, .next_state = AI_FOLLOW, .ref = (uint16_t)reference}},
     };
-    ai_step(&library, &mind, &view, 1.0f / 182.0f);
-    if (mind.state == AI_IDLE) ai_step(&library, &mind, &view, 1.0f / 182.0f);
+    ai_step(&library, &mind, &view, 1.0f / 182.0f, 1);
+    if (mind.state == AI_IDLE) ai_step(&library, &mind, &view, 1.0f / 182.0f, 2);
     *throttle = (int32_t)(mind.throttle * 65536.0f);
     *turn = (int32_t)(mind.turn * 65536.0f);
     return mind.state;

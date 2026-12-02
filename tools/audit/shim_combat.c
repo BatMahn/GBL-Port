@@ -5,6 +5,18 @@ size_t shim_unit_size(void) { return sizeof(combat_unit); }
 combat_unit *shim_unit_new(void) { combat_unit *u = calloc(1, sizeof *u); return u; }
 void shim_unit_free(combat_unit *u) { free(u); }
 
+int shim_group_trigger(const int *ids, int *states, int count, int selection)
+{
+    combat_unit u = {.weapon_count = count, .ai_sel = selection, .group_fire = 1, .ai_trigger = 1};
+    for (int i = 0; i < count; i++) {
+        u.weapons[i].weapon = ids[i];
+        u.weapons[i].state = states[i];
+    }
+    combat_ai_trigger(&u);
+    for (int i = 0; i < count; i++) states[i] = u.weapons[i].state;
+    return u.ai_sel;
+}
+
 /* heat: one frame - `add` heat (16.16) arrives, `ticks` whole ticks pass (the DOS frame) */
 typedef struct {
     int heat16, sink16, ticks, add16;
