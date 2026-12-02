@@ -3,6 +3,7 @@
 float shim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev)
 { return msim_leg_demand(input, spd, player, gain, airborne, autopilot, prev); }
 float shim_servo(float cur, float tgt, float T, float ticks) { return drive_servo(cur, tgt, T, ticks); }
+int shim_startup_ready_at(int32_t now, unsigned delay) { return (int)startup_ready_at(now, delay); }
 void shim_avoid_deadline(int now_ms, int32_t *deadline, int *side)
 {
     world_actor actor = {.unit_class = 2};
@@ -320,6 +321,20 @@ int32_t shim_projectile_sphere(const int32_t *start, const int32_t *delta,
     int32_t direction[3];
     const int32_t length = dos_segment_direction(delta, 1, direction);
     return dos_sphere_entry(start, delta, length, centre, radius);
+}
+
+int shim_dos_probe(const int32_t *origin, const int32_t *move, const int32_t *centre, int32_t radius)
+{
+    mech3d_part piece = {.objl = 1, .dos_sphere = {centre[0], centre[1], centre[2], radius}};
+    world_actor target = {.unit_class = 2, .mech = {.parts = &piece, .part_count = 1}};
+    msim sim = {.actors = &target, .actor_count = 1};
+    float start[3], end[3], ox, oz;
+    int climb;
+    for (int i = 0; i < 3; i++) {
+        start[i] = (float)origin[i];
+        end[i] = (float)(origin[i] + move[i]);
+    }
+    return probe_engine_ex(&sim, -1, start, end, 1, &climb, &ox, &oz) == 2;
 }
 
 uint32_t shim_ams(const int32_t *centre, const int32_t *velocity, int threshold, unsigned seed, int32_t *out)

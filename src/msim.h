@@ -191,7 +191,8 @@ typedef struct {
     void        *terrain;        /* walkable surfaces from the world (types 0 and 5), see msim_ground */
     /* Lancemate orders (engine 0x10014390 / 0x10014290; the 3D edition's COMMAND COMPUTER, 0x10260950..) */
     prj_archive *arch;
-    float       *online_at;      /* per actor: sim ms the mech comes online (start-up, engine 0x1001a180 state 0 -> 2) */
+    float       *online_at;      /* online deadline in ms, or negative duration in ticks before the timer starts */
+    int          actor_startup_pending;
     float        player_online_at;
     unsigned    *fly_seen;       /* [actor + 1] (0 the player): the blown-off locations already sent flying (blow_offs) */
     unsigned char *scattered;    /* [actor]: a wreck another unit ran into, blown apart (GBL MW2.EXE 0x20320 -> 0x20d60): all

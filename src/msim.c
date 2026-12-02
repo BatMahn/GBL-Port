@@ -5,6 +5,12 @@ static unsigned rnd_ms(unsigned *x);
  * now + 0x444 + rand(0x16c) ticks (0x4af60: a table value % 0x16c), 6.0-8.0 s. The 3D editions' 0x43e + rand(0x16a) is
  * not GBL's */
 static unsigned startup_ticks(msim *s);
+static float startup_ready_at(int32_t now, unsigned delay)
+{
+    /* GBL 0x285a8 waits through the deadline itself. */
+    const int64_t ready_tick = (int64_t)now * 182 / 1000 + delay + 1;
+    return (float)((ready_tick * 1000 + 181) / 182);
+}
 #include "fx.h"
 #include "wtable.h"   /* GBL: the weapon table's extra fields (sim_wx) */
 #include "datapath.h"
@@ -404,7 +410,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     s->unit_flank = calloc((size_t)(count > 0 ? count : 1), sizeof *s->unit_flank);
     s->seen_node = malloc((size_t)(count > 0 ? count : 1) * sizeof *s->seen_node);
     for (i = 0; s->seen_node && i < count; i++) s->seen_node[i] = -2;
-    for (i = 0; s->online_at && i < count; i++) s->online_at[i] = (float)startup_ticks(s) * 1000.0f / 182.0f;
+    for (i = 0; s->online_at && i < count; i++) s->online_at[i] = -(float)startup_ticks(s);
     /* The player's first controller update takes draw 0 from the DOS
      * table seeded with 0. Keep the draw in the port's combat stream. */
     (void)startup_ticks(s);
@@ -817,11 +823,15 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
  * clears it and the start-up runs again - 0x444 + rand(0x16c) ticks; NONPSTRT 0x104 at the mech once the player is up) */
 static unsigned rnd_ms(unsigned *x);
 static void ai_power_down(msim *s, int i) { if (s->powered_down) s->powered_down[i] = 1; }
+static int unit_starting(const msim *s, int i, int32_t now)
+{
+    return s->online_at && (s->online_at[i] < 0.0f || (float)now < s->online_at[i]);
+}
 /* the unit's controller is up (GBL 0x27b05 state +0xa4 == 2): not starting up (states 0 / 1, online_at), not shut down
  * (state 3: heat, 0x252b0) and not powered down (AI states 10 / 11, 0x22ef0: +0xa4 |= 3) */
 static int unit_up(const msim *s, int i, const ai_mind *m)
 {
-    if (s->online_at && s->now < s->online_at[i]) return 0;
+    if (unit_starting(s, i, s->now)) return 0;
     if (s->units[i].shutdown || (s->powered_down && s->powered_down[i])) return 0;
     return !(m && (m->state == AI_REST || m->state == AI_SHUTDOWN));
 }
@@ -850,7 +860,7 @@ static void ai_wake(msim *s, int i)
 {
     if (!s->powered_down || !s->powered_down[i]) return;
     s->powered_down[i] = 0;
-    if (s->online_at) s->online_at[i] = (float)s->now + (float)startup_ticks(s) * 1000.0f / 182.0f;
+    if (s->online_at) s->online_at[i] = startup_ready_at(s->now, startup_ticks(s));
     unit_startup_sound(s, i);
 }
 /* TEST ONLY (glview MW2_TEST_APOWER): power actor i down (up = 0) or wake it (up = 1) as a mission node would */
@@ -1556,7 +1566,7 @@ static void scatter_wrecks(msim *s)
             p[0] = s->player[0]; p[2] = s->player[2]; r1 = s->player_radius;
         } else {
             if (s->units[m].destroyed || s->units[m].shutdown || fixed_unit(&s->actors[m])) continue;
-            if (s->online_at && s->now < s->online_at[m]) continue;   /* starting up (ASSUMED not state 2 yet) */
+            if (unit_starting(s, m, s->now)) continue;   /* starting up (ASSUMED not state 2 yet) */
             p[0] = (float)s->actors[m].mech.origin[0]; p[2] = (float)s->actors[m].mech.origin[2];
             r1 = s->radius ? s->radius[m] : 450.0f;
         }
@@ -1770,10 +1780,15 @@ void msim_step(msim *s, int32_t dt_ms)
     int i;
     w.user = s; w.targets = cb_targets; w.finished = cb_finished; w.started = cb_started;
     if (s->now == 0) {
-        /* GBL 0x284fa starts the timer at the first frame's tick. At 0x285a8 the
-         * controller comes online once the current tick exceeds that deadline. */
-        const int64_t ready_tick = (int64_t)dt_ms * 182 / 1000 + 0x445;
-        s->player_online_at = (float)((ready_tick * 1000 + 181) / 182);
+        s->player_online_at = startup_ready_at(dt_ms, 0x444u);
+        s->actor_startup_pending = 1;
+    } else if (s->actor_startup_pending) {
+        /* GBL 0x284fa starts non-player timers on the second frame.
+         * A wake or restart can already have set a fresh deadline. */
+        s->actor_startup_pending = 0;
+        for (i = 0; s->online_at && i < s->actor_count; i++)
+            if (s->online_at[i] < 0.0f)
+                s->online_at[i] = startup_ready_at(s->now + dt_ms, (unsigned)-s->online_at[i]);
     }
     s->now += dt_ms;
     if (s->fxw) {   /* GBL 0x52670: the effect pool's lives run down; one that follows its object takes its position */
@@ -2328,7 +2343,7 @@ void msim_step(msim *s, int32_t dt_ms)
              * combat_jets) */
             /* Movement (0x26d05) precedes the controller's startup transition
              * (0x285b7). The newly online unit can move on the next frame. */
-            const int move_ready = !s->online_at || (float)(s->now - dt_ms) >= s->online_at[i];
+            const int move_ready = !unit_starting(s, i, s->now - dt_ms);
             const int flyer = s->fly_y && !isnan(s->fly_y[i]);   /* 0x278ac keeps class 2 units level */
             const int move_jet = move_ready && m->jet;
             const float move_turn = move_ready ? m->turn : 0.0f;
@@ -2626,7 +2641,7 @@ void msim_step(msim *s, int32_t dt_ms)
             for (q = 0; q < s->units[i].weapon_count; q++) if (s->units[i].weapons[q].state == CW_FIRING) fire = 1;
             {
                 float dx = (float)(ac->mech.origin[0] - sx[i]), dz = (float)(ac->mech.origin[2] - sz[i]);
-                int ev[5] = {dx * dx + dz * dz > 100.0f, fabsf(wrap180(ac->mech.heading - sh[i])) > 1.0f, fabsf(m->twist) > 1.0f, fire, s->online_at && s->now >= s->online_at[i]};
+                int ev[5] = {dx * dx + dz * dz > 100.0f, fabsf(wrap180(ac->mech.heading - sh[i])) > 1.0f, fabsf(m->twist) > 1.0f, fire, s->online_at && !unit_starting(s, i, s->now)};
                 static const char *const WHAT[5] = {"move", "turn", "twist", "fire", "up"};
                 for (q = 0; q < 5; q++)
                     if (ev[q] && first[i][q] < 0) {
@@ -3746,7 +3761,7 @@ static void combat_step(msim *s, float dt)
     s->player_unit.offline = (float)s->now < s->player_online_at && !getenv("MW2_NO_STARTUP");   /* the front end's test hook */
     if (!s->player_unit.offline && !s->player_unit.shutdown) combat_damage_live = 1;   /* DAT_1024c570: the player's first start-up done (0x1001ac68) */
     for (i = 0; i < s->actor_count; i++)
-        s->units[i].offline = (s->online_at && (float)s->now < s->online_at[i]) || (s->powered_down && s->powered_down[i]);
+        s->units[i].offline = unit_starting(s, i, s->now) || (s->powered_down && s->powered_down[i]);
     gbl_ams_scan(s, -1);   /* GBL: fn0 of each slot (the AMS's 0x54943) inside the weapon step, before its state */
     combat_tick(&s->player_unit, dt, frame_ticks);
     gbl_ams_bursts(s, -1);
@@ -3763,12 +3778,12 @@ static void combat_step(msim *s, float dt)
      * ticks later; no throttle, turning, jets or weapons until then) */
     if (s->player_unit.restarted) {
         unsigned d = startup_ticks(s);
-        s->player_online_at = (float)s->now + (float)d * 1000.0f / 182.0f;
+        s->player_online_at = startup_ready_at(s->now, d);
         s->player_unit.seq_ticks = -(float)d;   /* state 0 sets c[0x23] to the online time (0x1001ab71): the overheat timer counts from it */
     }
     for (i = 0; s->online_at && i < s->actor_count; i++)
         if (s->armed[i] && s->units[i].restarted) {
-            s->online_at[i] = (float)s->now + (float)startup_ticks(s) * 1000.0f / 182.0f;
+            s->online_at[i] = startup_ready_at(s->now, startup_ticks(s));
             unit_startup_sound(s, i);   /* state 0 again (0x10015f50 -> 0x1001ab71) */
         }
 
@@ -3838,7 +3853,7 @@ static void combat_step(msim *s, float dt)
                  * pristine when "Enemy power-up detected" shows, with the allies next to them through the 6-8 s (ASSUMED
                  * from that; a heat-shut-down unit is not gated) */
                 if (m->wants_fire && who >= 0 && who < s->actor_count &&
-                    ((s->powered_down && s->powered_down[who]) || (s->online_at && s->now < s->online_at[who]))) m->wants_fire = 0;
+                    ((s->powered_down && s->powered_down[who]) || unit_starting(s, who, s->now))) m->wants_fire = 0;
                 if (m->wants_fire) {
                     int fw;
                     s->units[i].lock_target = !(m->lock & 0x80) ? -2 : who >= -1 ? who
@@ -6057,6 +6072,17 @@ static int piece_sphere(const mech3d_part *p, float sph[4])
     return 1;
 }
 
+static int32_t dos_piece_sphere(const mech3d_part *part, int32_t centre[3])
+{
+    const int32_t *sphere = part->dos_sphere;
+    if (sphere[3] <= 0) return 0;
+    const wtb_vertex local = {.x = sphere[0], .y = sphere[1], .z = sphere[2]};
+    float world[3];
+    part_vertex(part, &local, world);
+    for (int axis = 0; axis < 3; axis++) centre[axis] = (int32_t)floorf(world[axis] + 0.5f);
+    return sphere[3];
+}
+
 /* The torpedo segment follows the DOS 0x516b0 -> 0x1c640 path. A type 6
  * piece shortens it to a positive entry. Entry zero keeps the original end. */
 static int torpedo_hull_hit(const mech3d *m, const float o[3], const float d[3],
@@ -6071,14 +6097,11 @@ static int torpedo_hull_hit(const mech3d *m, const float o[3], const float d[3],
     if (length <= 0) return 0;
     for (int i = m->part_count - 1; i >= 0; i--) {
         const mech3d_part *p = &m->parts[i];
-        const int32_t *sphere = p->dos_sphere;
-        if (p->hidden || !p->objl || sphere[3] <= 0 || mech3d_fly_loc(m, i, gone)) continue;
-        const wtb_vertex local = {.x = sphere[0], .y = sphere[1], .z = sphere[2]};
-        float world[3];
+        if (p->hidden || !p->objl || mech3d_fly_loc(m, i, gone)) continue;
         int32_t centre[3];
-        part_vertex(p, &local, world);
-        for (int axis = 0; axis < 3; axis++) centre[axis] = (int32_t)floorf(world[axis] + 0.5f);
-        const int32_t entry = dos_sphere_entry(start, delta, length, centre, sphere[3]);
+        const int32_t radius = dos_piece_sphere(p, centre);
+        if (!radius) continue;
+        const int32_t entry = dos_sphere_entry(start, delta, length, centre, radius);
         if (entry >= best) continue;
         const int32_t end = entry ? entry : length;
         if (end >= best) continue;
@@ -6100,7 +6123,7 @@ static int probe_engine(const msim *s, int self, const float p0[3], const float 
     return probe_engine_ex(s, self, p0, p1, 0, climb, ox, oz);
 }
 
-/* dos: the DOS broad phase (dos_broad_reject) for the world entries and the units' pieces */
+/* dos: the DOS broad phase for scenery and integer sphere tests for unit pieces */
 static int probe_unit_hit;   /* the unit the last probe_engine_ex stopped at (hit 2): -1 the player, an actor; -2 none */
 static int probe_entry_hit;  /* the collision entry the last probe_engine_ex stopped at (hit 1); -1 none */
 static int probe_engine_ex(const msim *s, int self, const float p0[3], const float p1[3], int dos, int *climb, float *ox, float *oz)
@@ -6121,12 +6144,20 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
         *ox = sph[0]; *oz = sph[2];
         if (getenv("MW2_PROBE_TRACE")) fprintf(stderr, "probe %.2fs actor %d: world part %d %s type %d climb %d sph %.0f,%.0f,%.0f r %.0f at %.0f\n", s->now / 1000.0, self, c->part, s->world->parts[c->part].model_name, c->type, *climb, sph[0], sph[1], sph[2], sph[3], tt);   /* TEST ONLY */
     }
-    if (len > 0) {   /* the units: their collision pieces in the same list - each piece a type 6 sphere (the unit's LOD objects,
+    if (len > 0 || (dos && p0[1] != p1[1])) {   /* the units: their collision pieces in the same list - each piece a type 6 sphere (the unit's LOD objects,
                       * 0x10026430 -> 0x1000ffd0(6); DUMMY nodes, class 0x70, are left out), the probe's own unit skipped by
                       * its id (object +0x14); a sphere entered nearer wins (0x10029db0 -> 0x100107b0: a start inside hits at
                       * 10 cm). Destroyed units keep their pieces (only blown-off parts leave, 0x100156f0 -> 0x10015be0) */
         eseg_t g0;
         eseg_set(&g0, p0, p1);
+        int32_t start[3], delta[3], length = 0;
+        if (dos) {
+            for (int axis = 0; axis < 3; axis++) {
+                start[axis] = (int32_t)lrintf(p0[axis]);
+                delta[axis] = (int32_t)lrintf(p1[axis]) - start[axis];
+            }
+            length = approx_len3_dos(delta[0], delta[1], delta[2]);
+        }
         for (k = -1; k < s->actor_count; k++) {
             const mech3d *mq;
             int q;
@@ -6136,11 +6167,24 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
             else { if (s->scattered && s->scattered[k]) continue; mq = msim_unit_hull(s, k); }   /* blown apart: out of the list (0x20d60) */
             fly = s->fly_seen ? s->fly_seen[k + 1] : 0;   /* blown-off locations' pieces have left the list (0x10015be0 / 0x2c280) */
             for (q = 0; q < mq->part_count; q++) {
-                const mech3d_part *pp = &mq->parts[q];
+                const int part = dos ? mq->part_count - q - 1 : q;
+                const mech3d_part *pp = &mq->parts[part];
                 float sph[4], e, hl;
-                if (pp->hidden || !pp->objl || (fly && mech3d_fly_loc(mq, q, fly)) || !piece_sphere(pp, sph)) continue;
-                if (dos && dos_broad_reject(sph, p0, p1)) continue;
-                e = eseg_sphere(sph, &g0);
+                if (pp->hidden || !pp->objl || (fly && mech3d_fly_loc(mq, part, fly))) continue;
+                if (dos) {
+                    int32_t centre[3];
+                    const int32_t radius = dos_piece_sphere(pp, centre);
+                    if (!radius) continue;
+                    const int32_t entry = dos_sphere_entry(start, delta, length, centre, radius);
+                    if (entry == INT32_MAX) continue;
+                    for (int axis = 0; axis < 3; axis++) sph[axis] = (float)centre[axis];
+                    sph[3] = (float)radius;
+                    /* Keep the same distance scale as the scenery trace. */
+                    e = (float)entry * g0.len / (float)length;
+                } else {
+                    if (!piece_sphere(pp, sph)) continue;
+                    e = eseg_sphere(sph, &g0);
+                }
                 hl = e > 0.0f ? e : g0.len;   /* 0x100107b0: the end stays when the entry is 0 */
                 if (!(e < tt) || !(hl < tt)) continue;
                 tt = hl;
@@ -6373,7 +6417,7 @@ int msim_player_restart(msim *s)
     combat_unit *u = &s->player_unit;
     if (!u->shutdown || u->destroyed || (u->shutdown_pending && !u->override)) return 0;
     u->shutdown = 0; u->manual_down = 0;
-    s->player_online_at = (float)s->now + (float)startup_ticks(s) * 1000.0f / 182.0f;
+    s->player_online_at = startup_ready_at(s->now, startup_ticks(s));
     return 1;
 }
 

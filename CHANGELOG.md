@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.14 (2026-12-01)
+
+- AI startup timers begin on the second simulation frame. Startup and restart timers stay offline through the deadline tick, as in DOS.
+- DOS obstacle and line-of-sight probes use the original unit bounds and integer intersection test, including for vertical probes.
+
 ## 1.0.13 (2026-11-30)
 
 - AI units begin driving on the frame after their controllers come online.

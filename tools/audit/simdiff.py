@@ -840,6 +840,30 @@ def class2_contact(rep, rnd, n):
 
 
 @test
+def startup_timer(rep, rnd, n):
+    """The DOS controller stays offline through the absolute startup deadline."""
+    e = gblemu.Emu()
+    actor, control = e.alloc(0x200), e.alloc(0x200)
+    e.w32(control, actor)
+    ready_at = lib('msim').shim_startup_ready_at
+    ready_at.argtypes = (ctypes.c_int32, ctypes.c_uint)
+    # The first-frame player and second-frame SUBD deadlines from the PETE trace.
+    cases = [(36, 0), (88, 249)]
+    cases += [(rnd.randint(0, 100000), rnd.randrange(364)) for _ in range(n)]
+    for start_tick, roll in cases:
+        delay = 0x444 + roll
+        end_tick = start_tick + delay
+        e.w32(control + 0x8c, end_tick)
+        ready_ms = ready_at((start_tick * 1000 + 181) // 182, delay)
+        for now_ms in (ready_ms - 1, ready_ms, ready_ms + 30):
+            e.w32(NOW, now_ms * 182 // 1000)
+            e.w32(control + 0xa4, 1)
+            e.run(0x285a8, 0x2861d, esi=control)
+            rep.check((e.r32(control + 0xa4) == 2) == (now_ms >= ready_ms),
+                      f'start {start_tick}, roll {roll}, ms {now_ms}, ready {ready_ms}')
+
+
+@test
 def actor_contact_retry(rep, rnd, n):
     """A scenery contact on the retry restores position and doubles the first rebound."""
     e = gblemu.Emu()
@@ -1099,6 +1123,36 @@ def free_fall(rep, rnd, n):
         out = I2()
         fall(velocity, gravity, ticks, out)
         rep.check(tuple(out) == want, f'v={velocity}, g={gravity}, ticks={ticks}: DOS {want}, port {tuple(out)}')
+
+
+@test
+def dos_unit_probe(rep, rnd, n):
+    """DOS AI probes use 0x3b1d5 with the ordinary segment length, even on long segments."""
+    e = gblemu.Emu()
+    probe = lib('msim').shim_dos_probe
+    I3 = ctypes.c_int32 * 3
+    probe.argtypes = (I3, I3, I3, ctypes.c_int32)
+    obj, seg = e.alloc(0x44), e.alloc(0x38)
+    start = (4437, 18470, 90977)
+    cases = [((0, -8000, 0), (4437, 16000, 90977), 500),
+             ((0, 0, 1000), start, 600),
+             ((0, 0, 2000), (5700, 18470, 91977), 500)]
+    for _ in range(n * 5):
+        move = tuple(rnd.randint(-8000, 8000) for _ in range(3))
+        centre = tuple(x + delta // 2 + rnd.randint(-1200, 1200) for x, delta in zip(start, move))
+        cases.append((move, centre, rnd.randint(100, 2000)))
+    for move, centre, radius in cases:
+        for i in range(3):
+            e.w32(seg + 4 * i, start[i])
+            e.w32(seg + 12 + 4 * i, start[i] + move[i])
+            e.w32(seg + 24 + 4 * i, move[i])
+            e.w32(obj + 0x34 + 4 * i, centre[i])
+        e.w32(seg + 0x34, 0)
+        e.w32(obj + 0x40, radius)
+        e.call(0x1dbb0, eax=seg)
+        hit = e.call(0x3b1d5, eax=obj, edx=seg) != 0x7fffffff
+        got = probe(I3(*start), I3(*move), I3(*centre), radius)
+        rep.check(got == hit, f'move {move}, sphere {centre, radius}: DOS {hit}, port {got}')
 
 
 @test
