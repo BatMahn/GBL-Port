@@ -21,17 +21,18 @@
 #define MSIM_MAX_NAVS 64
 
 /* flying debris (engine 0x10015230 / 0x100152e0 / 0x100156f0): chunks thrown by explosions */
-#define MSIM_MAX_DEBRIS 128
+#define MSIM_MAX_DEBRIS 160       /* 128 detached parts and 32 effect chunks */
 typedef struct {
     int     kind;            /* 0 / 1: CHUNKER1 / CHUNKER2; 2: a blown-off part (actor, part); 3: a world debris node (world part) */
     int     actor, part;     /* kind 2: actor index (-1 = the player) and its part index */
+    int     repr;            /* the hull representation when the part came off */
     float   p[3], v[3];      /* cm, cm/tick */
-    float   ang[3], spin[3]; /* degrees, degrees/tick */
+    float   spin[3];         /* degrees/tick */
     int32_t until;           /* ticks */
-    int     moving;
+    int     moving, motion_slot;
     int32_t hp;              /* detached hull damage in 16.16, zero still intact */
-    int32_t sphere[4];       /* local bounding sphere of the detached part */
-    float   basis[9];        /* orientation at the instant of separation */
+    int32_t sphere[4];       /* local bounding sphere for ground contact and detached-part hits */
+    int32_t rotation[9];     /* current DOS 2.29 orientation */
 } msim_debris;
 
 void msim_debris_rotation(const msim_debris *debris, float rotation[9]);
@@ -108,6 +109,7 @@ typedef struct {
     int          pl_mech_ok;
     float       *height;         /* per actor: model height (cm), for muzzle and aim points */
     int32_t     *wreck_until;    /* per actor (+1 for the player, last): the death sequence's end, ticks */
+    unsigned     dos_gauss_rng, dos_gauss_index;
     float       *twist_limit;    /* per actor: MGEO +0x14 (deg); 361 = turrets turn freely */
     int          hits, misses;   /* projectile statistics */
     ai_library   ai;             /* the AIT programs */
@@ -129,8 +131,7 @@ typedef struct {
     /* weapon effects (fx.h): type and position (cm, game coordinates) - impacts on mechs and the
      * ground (engine 0x10045d00), and a mech's death explosion */
     void       (*on_effect)(void *user, int type, const float pos[3], int sound);
-    int          fx_player_hit;   /* while on_effect runs for a hit on the player still alive: the effect type's flag 0x4000
-                                   * (0x10045557) - its sound is not halved in the cockpit (0x1004643b) */
+    int          fx_player_hit;   /* GBL effect flag 0x4000 keeps a player hit at full volume */
     float        fx_rot[9];       /* while fx_rot_ok: the orientation of the effect on_effect is starting - a muzzle flash's /
                                    * jet flame's mount node (0x10044a70: the node's world matrix copied to the effect object) */
     int          fx_rot_ok;
@@ -198,12 +199,15 @@ typedef struct {
     /* Lancemate orders (engine 0x10014390 / 0x10014290; the 3D edition's COMMAND COMPUTER, 0x10260950..) */
     prj_archive *arch;
     float       *online_at;      /* per actor: online deadline in ms, or negative before its first start */
-    unsigned     boot_rng, boot_rng_index;
+    unsigned     dos_rng, dos_rng_index;
     unsigned     boot_frame;    /* initial DOS controller passes, saturates after the third */
     float        player_online_at;
+    int          player_power_request;  /* manual input applied by the player controller */
     int32_t      masc_checked_at;   /* DOS mission tick of the last MASC roll. */
+    int          masc, masc_key, masc_failed;
+    int          player_jet_held;
     unsigned    *fly_seen;       /* [actor + 1] (0 the player): the blown-off locations already sent flying (blow_offs) */
-    unsigned char *scattered;    /* [actor]: a wreck another unit ran into, blown apart (GBL MW2.EXE 0x20320 -> 0x20d60): all
+    unsigned char *scattered;    /* [actor, then player]: wreck blown apart (GBL 0x20d60): all
                                   * its pieces flying or gone - out of the probes, shots, contacts and drawing */
     float       *radius;         /* per actor: contact radius, cm (MGEO int[6]; engine 0x1000ba20 touches at r1 + r2) */
     float        player_radius;
@@ -269,16 +273,14 @@ typedef struct {
     int          reticle_actor, reticle_bld;   /* the unit the player's aim ray last struck (0x10044810 -> DAT_1025a664, kept
                                                 * while the ray strikes nothing): an actor, or a thing (building); -1 none */
     msim_aim     player_aim;       /* the player's aim range servos (unit +0xa8 / +0x98) */
-    /* area damage (GBL 0x52670 -> 0x52900): live effects of the damaging types (0xb0d04 +0x18) with their place, radius
-     * (the pool slot object's geometry +0x40 - fx_defs.radius of the scene's pool, fx_start) and end tick; only effects the
-     * pool started (none for a type the mission's pool records lack); Combat Variables SPLASH DAMAGE (MW2DIF +2) */
-    struct msim_area { int type; float pos[3], r; int32_t duration, age;
-                       int follow;   /* GBL: the unit the effect follows (effect flags 1, 0x52670: the burning effect on the unit
-                                      * it hit - -1 the player, an actor), -2 none */ } area[256];
+    /* Effects without a loaded XPLO pool use this list. With a pool,
+     * effect positions and lifetimes are stored in fxw. */
+    struct msim_area { int type; float pos[3], r; int32_t duration, age; int follow, follow_node; } area[256];
     int          area_count, splash;
     struct { float centre[3]; int32_t radius, limit, ticks_left; } cheat_blast;
     int32_t      fx_frame_ticks;
     int          fx_stepped;
+    int          fx_pool_cursor;   /* next slot index while ticking the pool */
     /* GBL 0x54730: a projectile starts 2 x its pool object's geometry radius ahead of its mount along its course (weapons
      * without flags 0x40): that radius per weapon kind and pool entry (the kind's BTHG objects in the pool records' order) */
     float        pool_r[16][64];
@@ -287,6 +289,7 @@ typedef struct {
     int          gbl_pool[16];    /* projectiles per weapon kind: MW2_SHT1's BTHG pool objects of the kind (0x53823 takes a free
                                    * slot of the weapon's kind, none free: no projectile) */
     int          fx_follow;       /* while effect() runs for a unit hit: the unit struck (-1 the player, an actor; -2 none) */
+    int          fx_follow_node;  /* the piece's skeleton node on the unit struck */
     msim_aim    *aim;              /* per actor: the same (stepped as each projectile leaves, 0x10043e2d) */
     int          player_eye_ok;    /* world cm, set by the front end each frame (0x10044950); 0: the body point pl_h x 0.7 */
     int          player_lock;
@@ -294,6 +297,8 @@ typedef struct {
     float       *provoked;        /* per actor: seconds left of "my group is under attack" (engine 0x10014110 / 0x10012de0) */
     mech3d       pl_pit;          /* the player's cockpit representation (repr 4 on the full skeleton): its collision */
     int          pl_pit_ok;        /* model while the view is the cockpit (player_cockpit) */
+    mech3d       pl_wreck;         /* representation 1 selected when the player dies */
+    int          pl_wreck_ok;
     int          player_cockpit;   /* 1: the camera is in the cockpit (mode 0; the front end sets it, default 1) */
     /* levels of detail in the collision list (3Dfx 0x100267d0 -> 0x10026330 -> 0x10026430, DOS 0x37580 -> 0x37060): a unit's
      * pieces are those of the representation it is DRAWN at - picked each frame by its distance from the camera - so shots,
@@ -359,12 +364,16 @@ extern const char *const MSIM_FORMATION_TEXT[7]; /* "Echelon Left" .. "No Format
 
 /* actors from world3d_actors(); the sim does not own them. */
 int  msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, int count);
+/* The DOS mission's shared pitch roll. Zero requests the audio default. */
+int msim_sound_rate(msim *s);
+int msim_object_sound_rate(msim *s);
+unsigned msim_display_roll(msim *s);
+void msim_follow_effect(const msim *s, int unit, int node, float pos[3]);
 void msim_step(msim *s, int32_t dt_ms);
 /* STARTUP_MECH on a shut-down player (engine 0x1001b011: state 3 -> 0 when flag 4 is clear or overridden, "Powering
  * up..."): the mech is up again and the start-up runs - online 0x43e + rand(0x16a) ticks later (0x1001ab71). Returns 0
  * (nothing done) while a heat shutdown is still pending and not overridden. */
-int  msim_player_restart(msim *s);
-int  msim_player_masc_check(msim *s, int32_t tick, int offline);
+void msim_player_toggle_power(msim *s);
 /* Skip the end-sequence wait (the engine's key during the ending), or abort a running mission. */
 void msim_end_now(msim *s);
 /* "Mission successful" / "Mission failed" / "Mission time exceeded" / NULL (engine strings). */
@@ -391,7 +400,8 @@ void msim_test_power(msim *s, int actor, int up);   /* TEST ONLY: power an actor
  * nav (deg, wrapped), the saved throttle (+0x17a). Returns 1 while the avoidance steers (the autopilot then skips its nav
  * steering 0x229e0); when it wrote new inputs this check *wrote = 1 with *turn (input +0xc, of 1024) and *thr (input +8,
  * fraction of full); between its checks (every 10 ticks) the inputs are held. */
-int  msim_player_avoid(msim *s, float heading, float along, float across, float throttle, int reverse, int immobile,
+int  msim_player_avoid(msim *s, int32_t now, const float origin[3], float heading, float along, float across,
+                       float throttle, int reverse, int immobile,
                        float goal_err, float saved_thr, int *wrote, float *turn, float *thr);
 int  msim_test_probe(const msim *s, const float p0[3], const float p1[3], float *ox, float *oz);
 /* TEST ONLY: the units a shot step o..o+dv strikes (the shots' own test): 1 with the unit (-1 the player), the piece's
@@ -420,6 +430,8 @@ float msim_ground_n(const msim *s, float x, float z, float y, float *n);
  * ground (normal y < 0.707) within 1 m ahead rises more than the step height (1 m), when the ground is
  * outside the window (more than 10 m up / 100 m down), or inside a type 1 obstacle. */
 int  msim_can_step(const msim *s, float x0, float z0, float x, float z, float y);
+int  msim_wreck_scattered(const msim *s, int k);
+int  msim_wreck_move(msim *s, int k, mech3d *mech, float velocity[2], int32_t ticks);
 /* Mech-mech contact (engine 0x1000ba20): every unit is a sphere (MGEO radius, centred centre_h above the feet). A move of
  * unit `self` (-1 the player) from centre p0 to centre p1 touches another unit when the centres come closer than
  * r1 + r2 and closer than before. Returns the unit touched (-1 the player, else an actor; -2 none) with the contact normal
@@ -441,6 +453,7 @@ float msim_contact_bounce_speed(const float v[3], const float other[3]);
 /* the representation actor k is drawn and collided at (0-3; see col_repr) and its collision model, posed as the unit */
 int  msim_unit_repr(const msim *s, int k);
 const mech3d *msim_unit_hull(const msim *s, int k);
+const mech3d *msim_debris_model(const msim *s, const msim_debris *debris);
 /* A move (x0, z0) -> (*x, *z) refused by msim_can_step_hr (engine 0x1000b5e0 on a world hit, then 0x10019310's second
  * try): the unit ends a quarter of the untravelled distance off the touching point (the hit less the look-ahead R,
  * behind the start when the hit is nearer than R) along the move reflected by the surface (a type 6 sphere: on its
@@ -476,12 +489,18 @@ int  msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance);
 /* the integer servos' rule (GBL 0x4a9d0) in floats: cur += ticks x (tgt - cur) / T, the target once reached or passed */
 float msim_servo(float cur, float tgt, float T, float ticks);
 float msim_angle_servo(float value, float target, int32_t interval, int32_t ticks);
+float msim_arm_pitch(const mech3d *mech, float pitch, int32_t range);
 float msim_dos_len(float x, float y, float z);   /* the DOS length (4 max + mid + min) / 4 */
 float msim_twist_round(float cur, float demand, float T, float ticks);   /* a turret's whole-turn twist step (GBL 0x2f1a9) */
 /* the leg turn demand walking, deg/s (GBL 0x28054, msim.c) */
 float msim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev);
-void msim_dos_horizontal_motion(int32_t heading, int32_t speed, int32_t ticks, int grounded,
+void msim_dos_horizontal_motion(int32_t heading, int32_t speed, int32_t ticks, int grounded, int keep_small,
                                 int32_t velocity[2], int32_t move[2]);
+/* Heading and thrust are 16.16, walk is the raw speed limit from the controller. */
+void msim_dos_air_motion(int32_t heading, int32_t thrust, int32_t walk, int direction, int32_t ticks,
+                         int32_t velocity[2], int32_t move[2]);
+/* GBL 0x4a9d0, operating on the controller's integer units. */
+int32_t msim_fixed_servo(int32_t value, int32_t target, int32_t interval, int32_t ticks);
 void msim_drive_servos(float *throttle, float *speed, float throttle_demand,
                        int32_t speed_demand, int slow, int32_t ticks);
 void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float rev, float top, int drive, int slow, float ticks);

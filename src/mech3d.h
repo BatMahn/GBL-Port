@@ -94,12 +94,15 @@ typedef struct {
     int16_t      bind_node[MECH3D_MAX_BINDS], bind_track[MECH3D_MAX_BINDS];
     int          anim_id;        /* ANIM resource id from the record's ANIM chunk, 0 if none */
     int          anim_rate;      /* TSK duration: ticks per key (x1.5 / x1 / x0.75 by gait, engine 0x1000e600) */
+    int          footstep_sound; /* ASND override for the cockpit's mech */
     int32_t      origin[3];      /* added to every posed part (placement in a world) */
     float        heading;        /* yaw of the whole mech, degrees */
     int          twist_node;     /* torso node (carries the *_HEAD part; else the first THNG node), -1 if none */
     float        twist;          /* torso twist relative to the legs, degrees */
-    int          pitch_node;     /* the record's second THNG node (a turret's guns), -1 if none */
-    float        gun_pitch;      /* a turret's gun pitch on pitch_node, degrees, up positive (0 for other units) */
+    int          pitch_node;     /* the record's second THNG node, -1 if none */
+    float        gun_pitch;      /* pitch at that node, degrees, up positive */
+    float        gun_pivot[3];
+    int          gun_pivot_ok;
     float        tilt;           /* the torso node's own pitch, degrees, up positive (GBL MW2.EXE 0x26d05: the unit's +0x68 =
                                     the torso tilt servo >> 1 for a controller with +0x110 & 0x2000, then 0x1e350(torso node,
                                     +0x68, +0x6c twist, 0)) */
@@ -249,7 +252,7 @@ int  world3d_paths_tasks(const world3d_paths *p);
 /* Run the tasks at time `now_ticks` (1/182 s since the mission start) and place the carried parts. Parts whose tasks
  * have all ended stay where they are and lose `moving` (fixed world objects again: the caller rebuilds its static mesh and
  * collision); returns how many did. */
-int  world3d_paths_step(world3d_paths *p, mech3d *world, float now_ticks);
+int  world3d_paths_step(world3d_paths *p, mech3d *world, int32_t now_ticks);
 /* The world position of record `rec`'s node `node` as its path tasks have it now (0; -1 when the record has no task or
  * no such node) - the planet's light object (LITO, GBL MW2.EXE 0x10490 -> 0x37210) */
 int  world3d_paths_node_pos(const world3d_paths *p, const char *rec, int node, float out[3]);

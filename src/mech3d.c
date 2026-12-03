@@ -3,6 +3,7 @@
 #include "bwd.h"
 #include "anim.h"
 #include "mek.h"
+#include "dos_trig.h"
 #include <ctype.h>
 
 #include <stdio.h>
@@ -220,10 +221,19 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
                 c2++;
             }
     }
-    /* animation id and the TSK bindings "node;70,flags,track" */
+    /* Animation, gait sound and TSK bindings "node;70,flags,track". */
+    out->footstep_sound = 0x103;
     for (k = 0; k < n; k++) {
         const bwd_chunk *c = &chunks[k];
         if (strcmp(c->tag, "ANIM") == 0 && c->size >= 2) out->anim_id = c->data[0] | (c->data[1] << 8);
+        if (strcmp(c->tag, "ASND") == 0 && c->size >= 2) {
+            out->footstep_sound = (int16_t)(c->data[0] | (c->data[1] << 8));
+            /* GBL 0x4f771 resolves the name when no numeric ID is stored. */
+            if (out->footstep_sound == -1 && memchr(c->data + 2, 0, (size_t)c->size - 2)) {
+                const int snds = prj_find_type(a, "SNDS");
+                if (snds >= 0) out->footstep_sound = prj_find_id(a, snds, (const char *)c->data + 2);
+            }
+        }
         if (strcmp(c->tag, "TSK") == 0 && c->size > 6 && out->bind_count < MECH3D_MAX_BINDS) {
             char txt[64];
             size_t l = c->size - 6 < sizeof txt - 1 ? c->size - 6 : sizeof txt - 1;
@@ -427,6 +437,8 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
                         v->x *= sx; v->y *= sy; v->z *= sz;
                     }
         }
+        if ((p->coll == 6 || (p->objtype & 0xf0) == 0x10) && p->model.object_count > 0)
+            mech3d_dos_model_sphere(&p->model.objects[0], p->dos_sphere);
         p->scrg = scrg_obj >= 0;   /* the patch object and its children (the 3 x 3 tiles) */
         if (i == scrg_obj && p->model.object_count) {   /* the grid step from the patch model's x / z extent (0x100113f0) */
             const wtb_object *o = &p->model.objects[0];
@@ -931,7 +943,7 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                 mat3_mul(lrot, lrot, tmp);
             }
             if (m->pitch_node >= 0 && m->skel_index[i] == m->pitch_node && m->gun_pitch != 0) {
-                /* a turret's gun node (GBL 0x2f08b: 0x1e350(node, pitch servo +0x1c, 0, 0)), the sign as the torso tilt's */
+                /* GBL 0x27a2f for arms, 0x2f08b for a turret's guns. */
                 mat3_axis(tmp, 0, -m->gun_pitch);
                 mat3_mul(lrot, lrot, tmp);
             }
@@ -1068,6 +1080,7 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
     solve_nodes(m, anim, t, wrot, wpos, done);
     m->pose_anim = anim; m->pose_t = t;
     m->eye_ok = 0;
+    m->gun_pivot_ok = 0;
     m->mount_ok = 0;
     m->mount_from[0] = (float)m->origin[0]; m->mount_from[1] = (float)m->origin[1]; m->mount_from[2] = (float)m->origin[2];
     for (k = 0; k < m->skel_count; k++) {
@@ -1076,6 +1089,10 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
             memcpy(m->eye_pos, wpos[k], sizeof m->eye_pos);
             memcpy(m->eye_rot, wrot[k], sizeof m->eye_rot);
             m->eye_ok = 1;
+        }
+        if (m->pitch_node >= 0 && m->skel_index[k] == m->pitch_node && done[k]) {
+            memcpy(m->gun_pivot, wpos[k], sizeof m->gun_pivot);
+            m->gun_pivot_ok = 1;
         }
         for (q = 0; q < 8; q++)
             if (m->pofo_node[q] >= 0 && m->skel_index[k] == m->pofo_node[q] && done[k]) {
@@ -1336,10 +1353,9 @@ int mech3d_hull_hit(mech3d *m, const float o[3], const float d[3], unsigned gone
 /* ---- path tasks (TSK type 5 over PTBL paths): see mech3d.h -------------------------------------------------- */
 
 #define WP_NODES (MAX_NODES * 4)
-#define WP_TAU 54.0f   /* the filters' time constant: GBL 0x1bbc2 sets its servos up for 0.3 s (0x4a990: chop(0.3 x 182) =
-                              * 54 ticks; the 3D-card edition's 0.3 x 181.0, 0x10248490) */
+#define WP_TAU 54      /* GBL 0x4a990: truncate 0.3 seconds to 54 ticks. */
 typedef struct { float R[9], t[3]; } wp_xf;
-typedef struct { float last, target, cur; } wp_filt;
+typedef struct { int32_t last, cur; } wp_filt;
 typedef struct {
     char     rec[11];
     int16_t  parent[WP_NODES];
@@ -1353,16 +1369,20 @@ typedef struct {
     int      type;                /* TSK type: 5 path, 0 spin, 1 colour frames, 2 circling, 4 sound */
     int      rec, node, mode, rotate, ended;   /* mode 0 loop, 1 repeat, 2 oneshot */
     uint32_t period;
-    float    due, start;
+    int64_t  due;
+    int32_t  start;
     int      path;
     wp_filt  pos[3], ang[3];      /* x y z; pitch yaw roll */
-    float    k[4], last;          /* type 0: degrees (pitch, yaw, roll) per k[3] ticks; type 2: yaw deg / s, cm / s, the
-                                   * circling angle, on; last = the previous run (ticks) */
+    float    k[4];               /* type 0: degrees (pitch, yaw, roll) per k[3] ticks */
+    int32_t  last;               /* type 0 and 2: last update tick */
+    int32_t  circle_turn, circle_speed, circle_angle;   /* 16.16 degrees/s, cm/s and degrees */
     uint16_t frames[16];          /* type 1: the colour words (index << 4) */
     int      nframes, *cparts, ncparts;   /* type 1: the frame count; the world parts of the node's model */
     int      range;               /* type 4: audible range, cm */
     char     snd[24];             /* type 4: the sound's SNDTABLE name */
     int      runs;                /* type 4: runs so far (the caller acts once per run) */
+    float    sound_pos[3];        /* pose before this frame's circling or path tasks */
+    int      sound_pos_ok;
 } wp_task;
 struct world3d_paths {
     wp_rec   *recs;
@@ -1451,38 +1471,33 @@ static int wp_carried(const wp_rec *r, int i)   /* a path (or spin / circling) n
     return 0;
 }
 
-static void wp_reset(wp_task *t, const bwd_path *ph, float now)
+static void wp_reset(wp_task *t, const bwd_path *ph, int32_t now)
 {
     int k;
     for (k = 0; k < 3; k++) {
         t->pos[k].last = t->ang[k].last = now;
-        t->pos[k].target = t->pos[k].cur = ph->pt[0].p[k];
-        t->ang[k].target = t->ang[k].cur = 0;
+        t->pos[k].cur = ph->pt[0].p[k];
+        t->ang[k].cur = 0;
     }
 }
 
-/* 0x1003b7e0 / 0x1003b900 */
-static float wp_filter(wp_filt *f, float now, int angle)
+static int32_t wp_filter(wp_filt *f, int32_t target, int32_t now)
 {
-    float d = f->target - f->cur, step;
-    if (angle) { d = fmodf(d, 360.0f); if (d > 180.0f) d -= 360.0f; else if (d < -180.0f) d += 360.0f; }
-    else if (fabsf(d) < 1e-7f) { f->cur = f->target; f->last = now; return f->cur; }
-    step = (now - f->last) * d / WP_TAU;
-    if ((d < 0 && step <= d) || (d > 1e-7f && d <= step)) f->cur = f->target;
-    else f->cur += step;
-    if (angle) f->cur = fmodf(f->cur, 360.0f);
+    f->cur = dos_servo_step(f->cur, target, WP_TAU, now - f->last);
     f->last = now;
     return f->cur;
 }
 
-/* aim the angle filter at a (its value moved by whole turns to within 180 degrees of it, 0x1000f40b) */
-static void wp_aim(wp_filt *f, float a)
+/* Shift the current angle to the nearest equivalent value before stepping (GBL 0x1c1d7). */
+static int32_t wp_angle(wp_filt *f, int32_t target, int32_t now)
 {
-    float d = a - f->cur;
-    while (d > 180.0f) d -= 360.0f;
-    while (d < -180.0f) d += 360.0f;
-    f->target = a;
-    f->cur = a - d;
+    const int32_t turn = 360 * 65536;
+    int32_t delta = (int32_t)((uint32_t)target - (uint32_t)f->cur) % turn;
+    if (delta > turn / 2) delta -= turn;
+    if (delta < -turn / 2) delta += turn;
+    f->cur = (int32_t)((uint32_t)target - (uint32_t)delta);
+    f->cur = wp_filter(f, target, now) % turn;
+    return f->cur;
 }
 
 /* 0x10030120: the heading of (dx, dz), degrees from +z towards +x, from the engine's arctangent table (0x1002ffb0 fills
@@ -1510,18 +1525,19 @@ static float wp_heading(float dx, float dz)
 }
 float mech3d_heading(float dx, float dz) { return wp_heading(dx, dz); }
 
-/* one run of the task (0x1000ee10 mode 1); 0 = the task ends */
-static int wp_run(world3d_paths *P, wp_task *t, float now)
+/* One run of the path task (GBL 0x1bf29). A zero return ends the task. */
+static int wp_run(world3d_paths *P, wp_task *t, int32_t now)
 {
     const bwd_path *ph = &P->paths[t->path];
     const bwd_path_point *c, *nx;
     wp_rec *r = &P->recs[t->rec];
-    float el = now - t->start, acc = 0, before = 0, f, v[3], a[3];
+    int64_t el = (int64_t)now - t->start, acc = 0, before = 0;
+    int32_t a[3];
     int n = ph->count, i, k;
     if (n <= 1) return 0;
     for (i = 0; i < n; i++) {
         before = acc;
-        acc += (float)ph->pt[i].ticks;
+        acc += ph->pt[i].ticks;
         if (acc >= el) break;
     }
     if (i >= n - 1) {
@@ -1532,27 +1548,33 @@ static int wp_run(world3d_paths *P, wp_task *t, float now)
             i = 0; el = 0; before = 0;
         } else if (i == n) {                                 /* loop: past the closing segment, wrap */
             el -= acc;
-            t->start = now - el;
+            t->start = (int32_t)(now - el);
             i = 0; before = 0;
         }
     }
     c = &ph->pt[i];
     nx = n - i == 1 ? &ph->pt[0] : &ph->pt[i + 1];
-    f = c->ticks > 0 ? (el - before) / (float)c->ticks : 1.0f;
-    for (k = 0; k < 3; k++) { t->pos[k].target = c->p[k] + (nx->p[k] - c->p[k]) * f; v[k] = wp_filter(&t->pos[k], now, 0); }
-    a[1] = c->yaw;
-    a[0] = c->pitch;
-    a[2] = c->roll;
-    if (t->rotate) {
-        float s = (nx->p[1] - c->p[1]) / 65536.0f;          /* asin of dy x 2^-16 (0x102471fc), as the engine */
-        a[1] += wp_heading(nx->p[0] - c->p[0], nx->p[2] - c->p[2]);
-        if (s > 1.0f) s = 1.0f;
-        if (s < -1.0f) s = -1.0f;
-        a[0] -= asinf(s) * 57.29578f;
+    const int32_t fraction = c->ticks > 0 ? (int32_t)((el - before) * 65536 / c->ticks) : 65536;
+    for (k = 0; k < 3; k++) {
+        const int32_t delta = (int32_t)((uint32_t)nx->p[k] - (uint32_t)c->p[k]);
+        const int32_t offset = (int32_t)(((int64_t)delta * fraction + 32768) >> 16);
+        const int32_t target = (int32_t)((uint32_t)c->p[k] + (uint32_t)offset);
+        r->local[t->node].t[k] = (float)wp_filter(&t->pos[k], target, now);
     }
-    for (k = 0; k < 3; k++) { wp_aim(&t->ang[k], a[k]); a[k] = wp_filter(&t->ang[k], now, 1); }
-    memcpy(r->local[t->node].t, v, sizeof v);
-    wp_pyr(r->local[t->node].R, a[0], a[1], a[2]);
+    a[0] = (int32_t)((uint32_t)c->pitch << 16);
+    a[1] = (int32_t)((uint32_t)c->yaw << 16);
+    a[2] = (int32_t)((uint32_t)c->roll << 16);
+    if (t->rotate) {
+        const uint32_t dx = (uint32_t)nx->p[0] - (uint32_t)c->p[0];
+        const uint32_t dy = (uint32_t)nx->p[1] - (uint32_t)c->p[1];
+        const uint32_t dz = (uint32_t)nx->p[2] - (uint32_t)c->p[2];
+        a[1] = (int32_t)((uint32_t)a[1] + (uint32_t)dos_atan2((int32_t)dx, (int32_t)dz));
+        a[0] = (int32_t)((uint32_t)a[0] - (uint32_t)dos_asin((int32_t)(dy << 13)));
+    }
+    for (k = 0; k < 3; k++) a[k] = wp_angle(&t->ang[k], a[k], now);
+    int32_t rotation[9];
+    dos_rotation(a[0], a[1], a[2], rotation);
+    for (k = 0; k < 9; k++) r->local[t->node].R[k] = (float)rotation[k] / (1 << 29);
     return 1;
 }
 
@@ -1577,30 +1599,30 @@ static void wp_turn(wp_xf *x, float pitch, float yaw, float roll)
 }
 
 /* one run of a type 0-4 task; 0 = the task ends */
-static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, float now)
+static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, int32_t now)
 {
     wp_rec *r = &P->recs[t->rec];
     wp_xf *x = &r->local[t->node];
     if (t->type == 0) {   /* spin (0x1000e880, GBL 0x1b652): each angle turns by its rate x elapsed / (seconds x 182) */
-        float q = (now - t->last) / t->k[3];
+        float q = (float)(now - t->last) / t->k[3];
         t->last = now;
         wp_turn(x, t->k[0] * q, t->k[1] * q, t->k[2] * q);
         return 1;
     }
-    if (t->type == 2) {   /* circling (0x1000ea50): a step along the heading + 90, then a yaw turn */
-        float dts = (now - t->last) * (1.0f / 182.0f), d, a = t->k[2] * 0.017453292f, dy;   /* GBL 0x1b9a0: / 0xb6 (3D-card 1 / 181) */
-        if (t->k[3] == 0) return 0;
+    if (t->type == 2) {
+        const int64_t dt = (int64_t)(now - t->last) * 65536 / 182;
         t->last = now;
-        d = t->k[1] * dts;
-        x->t[0] += cosf(a) * d;   /* 0x1000f850: (sin(a + 90), 0, -sin(a)) x d added to the local translation */
-        x->t[2] -= sinf(a) * d;
-        dy = t->k[0] * dts;
-        wp_turn(x, 0.0f, dy, 0.0f);
-        t->k[2] = fmodf(t->k[2] + dy, 360.0f);
+        /* GBL 0x1b9a0 takes whole centimetres before projecting the step. */
+        const int32_t distance = (int32_t)(((int64_t)t->circle_speed * dt + 32768) >> 32);
+        const int32_t turn = (int32_t)(((int64_t)t->circle_turn * dt + 32768) >> 16);
+        x->t[0] += (float)(((int64_t)dos_cos(t->circle_angle) * distance + 32768) >> 29);
+        x->t[2] += (float)((-(int64_t)dos_sin(t->circle_angle) * distance + 32768) >> 29);
+        wp_turn(x, 0.0f, (float)turn / 65536.0f, 0.0f);
+        t->circle_angle = (int32_t)(((int64_t)t->circle_angle + turn) % (360 * 65536));
         return 1;
     }
     if (t->type == 1) {   /* colour frames (0x1000e6e0): polygon i takes frame (i + now / period) mod n */
-        int per = t->period ? (int)t->period : 1, ph = ((int)now / per) % t->nframes, j, o, i;
+        int per = t->period ? (int)t->period : 1, ph = (now / per) % t->nframes, j, o, i;
         for (j = 0; j < t->ncparts; j++) {
             mech3d_part *pp;
             if (t->cparts[j] >= world->part_count) continue;
@@ -1697,9 +1719,12 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                     float rad = 0, secs = 0;
                     int on = 0;
                     ok = sscanf(tk.params, "%f,%f,%d", &rad, &secs, &on) >= 3 && secs != 0 && on;
-                    t->k[0] = 360.0f / secs;                       /* yaw degrees per second (0x102471d0: 360.0) */
-                    t->k[1] = rad * 6.2831853f / secs;             /* cm per second (0x102471d8: 2 pi) */
-                    t->k[3] = (float)on;
+                    if (ok) {
+                        const double turn = 360.0 / secs * 65536.0 + 0.5;
+                        const double speed = rad * 6.283185307179586 / secs * 65536.0 + 0.5;
+                        ok = turn >= INT32_MIN && turn <= INT32_MAX && speed >= INT32_MIN && speed <= INT32_MAX;
+                        if (ok) { t->circle_turn = (int32_t)turn; t->circle_speed = (int32_t)speed; }
+                    }
                     if (ok) P->recs[ri].anim[tk.node] = 1;
                 } else if (tk.type == 1) { /* up to 16 comma-separated palette indices, stored << 4 */
                     char buf[128], *s, *e;
@@ -1717,7 +1742,7 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             }
             t->mode = strcmp(mode, "loop") == 0 ? 0 : strcmp(mode, "repeat") == 0 ? 1 : 2;
             t->rotate = strcmp(rot, "rotate") == 0;
-            wp_reset(t, &P->paths[pi], 0.0f);
+            wp_reset(t, &P->paths[pi], 0);
             P->recs[ri].dyn[tk.node] = 1;
         }
     }
@@ -1774,21 +1799,29 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             pp->moving = 1;   /* redrawn every frame (the actor layer); its collision follows the moving parts' rules */
         }
     }
-    world3d_paths_step(P, world, 0.0f);
+    world3d_paths_step(P, world, 0);
     return P;
 }
 
 int world3d_paths_tasks(const world3d_paths *p) { return p ? p->ntask : 0; }
 
-int world3d_paths_step(world3d_paths *P, mech3d *world, float now)
+int world3d_paths_step(world3d_paths *P, mech3d *world, int32_t now)
 {
     int i, q, ended = 0, settled = 0;
     if (!P || !world) return 0;
+    /* A sound task runs before the motion task on its own node (GBL 0x369b0). */
+    for (i = 0; i < P->ntask; i++) {
+        wp_task *t = &P->tasks[i];
+        if (t->type != 4 || t->ended || now < t->due) continue;
+        wp_xf w;
+        t->sound_pos_ok = wp_world(&P->recs[t->rec], t->node, &w, 0) == 0;
+        if (t->sound_pos_ok) memcpy(t->sound_pos, w.t, sizeof w.t);
+    }
     for (i = 0; i < P->ntask; i++) {
         wp_task *t = &P->tasks[i];
         if (t->ended) { ended |= t->ended == 1; t->ended = 2; continue; }   /* 1: ended since the last step */
         if (now < t->due) continue;
-        t->due = now + (float)t->period;                    /* 0x100083d0: next run at now + period */
+        t->due = (int64_t)now + t->period;                  /* 0x100083d0: next run at now + period */
         if (!(t->type == 5 ? wp_run(P, t, now) : wp_run_other(P, world, t, now))) { t->ended = 2; ended = 1; }
     }
     wp_place_parts(P, world, -1, -1);
@@ -1828,11 +1861,19 @@ int world3d_paths_node_pos(const world3d_paths *P, const char *rec, int node, fl
 
 void world3d_paths_shift(world3d_paths *P, mech3d *world, const char *rec, float dx, float dy, float dz)
 {
-    int i, hit = 0;
     if (!P || !world || !rec) return;
-    for (i = 0; i < P->nrec; i++)
-        if (strcasecmp(P->recs[i].rec, rec) == 0) { P->recs[i].place.t[0] += dx; P->recs[i].place.t[1] += dy; P->recs[i].place.t[2] += dz; hit = 1; }
-    if (hit) wp_place_parts(P, world, -1, -1);
+    int found = 0;
+    for (int i = 0; i < P->nrec; i++) {
+        if (strcasecmp(P->recs[i].rec, rec) != 0) continue;
+        found = 1;
+        P->recs[i].place.t[0] += dx; P->recs[i].place.t[1] += dy; P->recs[i].place.t[2] += dz;
+        for (int j = 0; j < P->ntask; j++) {
+            wp_task *t = &P->tasks[j];
+            if (t->rec != i || !t->sound_pos_ok) continue;
+            t->sound_pos[0] += dx; t->sound_pos[1] += dy; t->sound_pos[2] += dz;
+        }
+    }
+    if (found) wp_place_parts(P, world, -1, -1);
 }
 
 int world3d_paths_destroyed(world3d_paths *P, mech3d *world, int intact, int destroyed)
@@ -1877,9 +1918,8 @@ int world3d_paths_sounds(const world3d_paths *P, world3d_sound *out, int max)
     if (!P) return 0;
     for (i = 0; i < P->ntask && n < max; i++) {
         const wp_task *t = &P->tasks[i];
-        wp_xf w;
-        if (t->type != 4 || t->ended || wp_world(&P->recs[t->rec], t->node, &w, 0) != 0) continue;
-        memcpy(out[n].pos, w.t, sizeof w.t);
+        if (t->type != 4 || t->ended || !t->sound_pos_ok) continue;
+        memcpy(out[n].pos, t->sound_pos, sizeof t->sound_pos);
         out[n].range = t->range;
         out[n].task = i;
         out[n].runs = t->runs;

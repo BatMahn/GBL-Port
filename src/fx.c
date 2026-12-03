@@ -125,7 +125,7 @@ int fx_pool_records(prj_archive *a, const char *scene, char names[][17], int max
     return n;
 }
 
-float fx_model_radius(prj_archive *a, int model, const float scale[3])
+static float model_radius(prj_archive *a, int model, const float scale[3], int32_t *sphere)
 {
     prj_record mr;
     wtb_model m;
@@ -151,11 +151,21 @@ float fx_model_radius(prj_archive *a, int model, const float scale[3])
                             d2 = (float)m.objects[o].verts[v].z * scale[2] - mn[2];
                 if (d0 * d0 + d1 * d1 + d2 * d2 > r2) r2 = d0 * d0 + d1 * d1 + d2 * d2;
             }
-        r = floorf(sqrtf(r2) + 0.5f);   /* ROUND */
+        const float length = sqrtf(r2);
+        if (sphere) {
+            for (q = 0; q < 3; q++) sphere[q] = (int32_t)mn[q];
+            sphere[3] = (int32_t)length;
+        }
+        r = floorf(length + 0.5f);   /* ROUND */
         wtb_free(&m);
     }
     prj_record_free(&mr);
     return r;
+}
+
+float fx_model_radius(prj_archive *a, int model, const float scale[3])
+{
+    return model_radius(a, model, scale, NULL);
 }
 
 int fx_load(prj_archive *a, fx_defs *d) { return fx_load_scene(a, d, NULL); }
@@ -165,6 +175,7 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
     prj_record r;
     bwd_chunk *c;
     int n, k, model = -1, scale = 1, run[FX_FRAMES], nrun = 0, run_closed = 0, pr, npool;
+    int pool_order = 0;
     char pool[8][17];
     float sc3[3] = {1, 1, 1};
     memset(d, 0, sizeof *d);
@@ -223,11 +234,13 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
             else if (strcmp(c[k].tag, "XPLO") == 0 && c[k].size >= 6) {
                 int texslot = rd16(c[k].data + 2), type = rd16(c[k].data + 4);
                 int si;
+                pool_order++;
                 if (type < 0 || type >= FX_TYPES) continue;
                 si = d->slots[type]++;
                 if (si < 32) {   /* GBL: the slot this pool object's card shows, and the one its start restarts */
                     prj_record mr;
-                    d->radius[type][si] = fx_model_radius(a, model, sc3);
+                    d->radius[type][si] = model_radius(a, model, sc3, type == 0x0b ? d->chunk_sphere[si] : NULL);
+                    d->pool_order[type][si] = pool_order;
                     d->card_xplo[type][si] = texslot >= 0 && texslot < 512 ? texslot : -1;
                     d->card_slot[type][si] = d->card_xplo[type][si];
                     if (model >= 0 && prj_read(a, prj_find_type(a, "POLY"), model, &mr) == 0) {
@@ -322,7 +335,10 @@ int fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_
         }
     }
     if (alive >= d->slots[type] || free_i < 0) return -1;   /* no free pool slot of the type */
-    for (slot = 0; slot < 31 && (used >> slot & 1); slot++) {}   /* 0x10045d00: the type's first free pool entry (pool order) */
+    for (slot = 0; slot < 32 && (used >> slot & 1); slot++) {}   /* 0x52040 takes the first free slot of the type. */
+    if (slot == 32) return -1;
+    const int pool_index = d->pool_order[type][slot] - 1;
+    if ((unsigned)pool_index < FX_LIVE && !w->e[pool_index].alive) free_i = pool_index;
     w->e[free_i].slot = slot;
     w->e[free_i].type = type;
     w->e[free_i].alive = 1;
@@ -330,8 +346,9 @@ int fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_
     w->e[free_i].start = now;
     w->e[free_i].end = now + fx_duration(type);
     w->e[free_i].follow = -2;
+    w->e[free_i].follow_node = -1;
     w->e[free_i].has_rot = 0;
-    if (slot < 32 && d->card_xplo[type][slot] >= 0) fx_anim_restart(w, d->card_xplo[type][slot], now);   /* GBL 0x52040 */
+    if (d->card_xplo[type][slot] >= 0) fx_anim_restart(w, d->card_xplo[type][slot], now);
     return free_i;
 }
 

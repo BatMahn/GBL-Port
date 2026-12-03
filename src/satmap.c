@@ -95,7 +95,7 @@ void satmap_view(satmap *s, int w, int h, int mw, int32_t px, int32_t pz, int32_
     if (mw == w) { s->xlo = -range / 2; s->xhi = -(-range / 2); }   /* b66e8 / b66ec */
     else { s->xhi = (int32_t)(((int64_t)s->cmpp * w) / 2); s->xlo = -s->xhi; }   /* (a window wider than 4:3: ASSUMED) */
     s->eye[0] = px; s->eye[1] = range; s->eye[2] = pz;
-    s->hmin = hmin; s->hrange = hrange > 0 ? hrange : 1;
+    s->hmin = hmin; s->hrange = hrange;   /* The authored range can run from high to low. */
     if (zoom > 0x100000u) zoom = 0x100000u;
     if (zoom < 0x8000u) zoom = 0x8000u;
     s->near = (int32_t)(((uint64_t)zoom * hw) >> 17) + 1;   /* 0x3f9e0: +0x3c */

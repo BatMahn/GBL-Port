@@ -460,9 +460,9 @@ static int sfx_varied_rate(sfx *s)
     return sfx_pitch_rate((s->pitch_rng >> 16) & 0x7fffu);
 }
 
-void sfx_play_varied(sfx *s, int index, float volume, float pan)
+void sfx_play_varied(sfx *s, int index, float volume, float pan, int rate)
 {
-    if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, sfx_varied_rate(s));
+    if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, rate ? rate : sfx_varied_rate(s));
 }
 
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw) { sfx_play_at3(s, index, dx, 0.0f, dz, listener_yaw, 0); }
@@ -487,16 +487,16 @@ void sfx_set_listener_yaw(sfx *s, float yaw)
 float sfx_pos_pan(float dx, float dz, float listener_yaw) { return sfx_pan(sfx_pos_pan_engine(dx, dz, listener_yaw)); }
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half)
 {
-    sfx_play_positional(s, index, (long)sqrtf(dx * dx + dy * dy + dz * dz), pos_ang(dx, dz), listener_yaw, half, 6);
+    sfx_play_positional(s, index, (long)sqrtf(dx * dx + dy * dy + dz * dz), pos_ang(dx, dz), listener_yaw, half, 6, 0);
 }
 
-void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks)
+void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks, int rate)
 {
     if (!s) return;
     int level = sfx_pos_level(dist_cm);
     if (level <= 0) return;
     if (half) level >>= 1;
-    const int rate = sfx_varied_rate(s);
+    if (!rate) rate = sfx_varied_rate(s);
     /* The channel is allocated immediately and starts playing after the delay. */
     s_delay = sfx_delay_ticks(dist_cm, frame_ticks) / 182.0f;
     s_ang = direction;
@@ -606,13 +606,18 @@ void sfx_pcm_level(sfx *s, const unsigned char *pcm, float volume, float pan)
     SDL_UnlockAudioStream(s->dev);
 }
 
-void sfx_pcm_rate(sfx *s, const unsigned char *pcm, int rate)
+void sfx_update_objloop(sfx *s, const unsigned char *pcm, int level, float pan, int rate)
 {
-    int k;
     if (!s || !pcm || rate <= 0) return;
     SDL_LockAudioStream(s->dev);
-    for (k = 0; k < SFX_VOICES; k++)
-        if (s->v[k].c == &s->v[k].own && s->v[k].own.data == pcm) s->v[k].step = (double)rate / (double)s->rate;
+    /* GBL 0x41abc rounds the effects gain before quartering the level. */
+    const int scaled = (int)((float)level * gain_of(s->gain_fx) + 0.5f) >> 2;
+    for (int k = 0; k < SFX_VOICES; k++) {
+        voice *v = &s->v[k];
+        if (v->c != &v->own || v->own.data != pcm) continue;
+        set_lr(v, (float)scaled * 0.008f, pan);
+        v->step = (double)rate / (double)s->rate;
+    }
     SDL_UnlockAudioStream(s->dev);
 }
 

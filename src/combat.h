@@ -73,8 +73,6 @@ typedef struct {
     float pulse_age[24];/* each due projectile's t10 at its release (0x10043cc0: its life = table life - this) */
     uint8_t pulse_fx[24]; /* release effects in the same order as pulse_age */
     int   bin_first, bin_n, bin_cur;   /* its ammo bins (+0x34.., +0x30 count, +0x60 current) */
-    int   ams_bursts;   /* GBL AMS: bursts fired since msim last looked (fn1 0x54aa3: each one rand(5) + 1 rounds and an intercept
-                           pass, 0x54bb0) */
     int   homing;       /* slot +0x18 / +0x1c: the target latched when the volley was triggered (0x100437a0 / 0x10044440 /
                            0x100443a0: the unit's target if the controller was locked, 0x80) - every projectile of the volley
                            homes on it (0x10043cc0 copies it to the projectile's +0x30 / +0x34); -2 none */
@@ -83,7 +81,7 @@ typedef struct {
 /* an ammo bin (engine 0x16-byte record, 0x10041410): the ammo item id, the weapon it feeds, rounds left */
 typedef struct { uint32_t id; int weapon, rounds; } combat_bin;
 
-typedef struct {
+typedef struct combat_unit {
     char          loadout[16];
     float         armor[MEK_LOC_COUNT], rear[MEK_LOC_COUNT], internal[MEK_LOC_COUNT];   /* floats, as the engine keeps them */
     int           armor_max[MEK_LOC_COUNT], rear_max[MEK_LOC_COUNT];   /* starting values (HUD damage levels) */
@@ -91,6 +89,7 @@ typedef struct {
     combat_weapon weapons[COMBAT_MAX_WEAPONS];
     int           weapon_count;
     float         heat, sink_per_tick;
+    float         heat_input;      /* heat waiting for the next controller heat update */
     int           sink_temp;      /* the temperature its heat-sink rate was set at (combat_set_load_temperature) */
     int           shutdown, destroyed, damage_taken;
     int           down_in_update;   /* destroyed inside its own controller update (0x1001a180: heat 0x10015f50 - the
@@ -101,9 +100,7 @@ typedef struct {
                                    * or with a sequence pending; latched) */
     int           warn_latch;     /* DAT_000a6670: the warning was given; cleared at 65 or below after 0x2d8 ticks */
     float         warn_ticks, heat_mark, last_ticks;   /* ticks since the warning; heat after the last tick; last tick's length */
-    float         dhdt_net;       /* the frames' gain - dissipation x ticks (the dH/dT bar's input, DOS 0x311f0 / GBL MW2.EXE
-                                   * 0x315c0: controller +0x98 - +0xa0 x ticks, before the heat is held at 0), summed until the
-                                   * HUD takes it */
+    float         dhdt_net;       /* frame heat gain less dissipation (GBL dH/dT at 0x315c0) */
     int           auto_shutdown;  /* one tick: the sequence shut the mech down (message 0xd "Shutting down") */
     int           cook_msg;       /* one tick: the heat's ammunition path found no bin to blow (GBL 0x251e0: message 0
                                    * "Heat level critical", voice only - no MECOVHW1) */
@@ -144,9 +141,12 @@ typedef struct {
     int           crit_said_n;
     int           display_hits;      /* criticals 5300-5450: cockpit displays damaged, 2 in 10 per instrument (0x1001e670) */
     int           display_hits5;     /* critical 5700: the same roll at 5 in 10 per instrument (0x1001e670 flag 1) */
-    void        (*on_display_hit)(int chance_tenths);   /* player cockpit critical, in the order the hits occur */
-    float         throttle_frac;     /* current throttle 0..1 of full, set by the mover: walking heats the mech by
-                                        frac/64 x dissipation x 6.4 once per frame (0x1001aac8; 30 fps assumed) */
+    void        (*on_display_hit)(uint32_t instruments);
+    unsigned    (*roll)(void *context, unsigned limit);
+    void        (*on_ams_burst)(void *context, const struct combat_unit *unit, const combat_weapon *weapon);
+    void        (*on_location_lost)(void *context, const struct combat_unit *unit, int location);
+    void         *context;
+    float         throttle_frac;     /* current throttle 0..1 of full, set by the mover for walking heat */
     float         hold_fire_above;  /* 0 = fire freely (a human pilot); AI: 65 (assumed) */
     int           ai_sel;           /* the selected weapon slot (GBL controller +0xb0) */
     int           ai_trigger;       /* NPC fire input (+0x25), read by its weapon controller in the same update */
@@ -169,7 +169,7 @@ typedef struct {
     int           jets;             /* jump MP (c[0x31]) */
     float         jet_ddy;          /* thrust, cm/tick^2: jump MP / walk MP x 0.1184 (c[0x3b]) */
     float         jet_fuel;         /* ticks, max COMBAT_JET_FUEL_MAX (c[0x30]); burns 1/tick, recharges a tick per 30 fps frame */
-    float         jet_refill_acc;   /* the DOS refill: the 30 fps frames not yet taken, in frames */
+    float         jet_refill_acc;   /* fraction of a short-frame refill step */
     float         y, vy;            /* height (cm, absolute) and vertical speed (cm/tick) */
     float         ground;           /* terrain height under the unit (cm), set by the sim each step */
     float         landed_vy;        /* the vertical speed (cm/tick, < 0) it touched down with this step from a fall or jump, else 0 */
@@ -190,6 +190,8 @@ typedef struct {
                                        no wreck. The player after an ejection; any unit whose automatic ejection came on
                                        the explosion that had just destroyed it (state 4 -> 5 after 0x10016280 ran) */
 } combat_unit;
+
+#define COMBAT_INSTRUMENT_COUNT 29
 
 /* The mission's planet (PLNT chunk, engine 0x1003de10): gravity in g, temperature, the jet
  * climb damping divisor, hostile atmosphere. Set before combat_init (dissipation depends on it). */
@@ -228,7 +230,9 @@ void combat_set_load_temperature(int temperature);
 float combat_armor_mult(int player, int alliance, int difficulty);
 void combat_set_armor_mult(combat_unit *u, float mult);
 /* Advance weapon cycles and heat. frame_ticks is the number of whole DOS clock ticks crossed. */
-void combat_tick(combat_unit *u, float dt, int frame_ticks);
+void combat_tick(combat_unit *u, int frame_ticks);
+void combat_weapon_tick(combat_unit *u, int frame_ticks);
+void combat_heat_tick(combat_unit *u, int frame_ticks);
 /* trigger ready weapons in range at `target` and resolve projectiles now due.
  * distance in game units (cm). Returns damage dealt (rounded). */
 /* Trigger every ready weapon whose range covers `distance` (cm). Projectiles are then

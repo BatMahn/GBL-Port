@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.18 (2026-12-03)
+
+- Autopilot steers from the current position and restores the pilot's throttle when disengaged during obstacle avoidance. Short native frames preserve small changes in sideways velocity so shallow turns work at high refresh rates.
+- Jump jets, scenery collisions, and rebounds use DOS movement rules. Mechs follow moving lifts, and other moving scenery animates on the original mission clock.
+- The cockpit shows **Shutting down** and **Overridden** under the heat bar. Heat, jet fuel, and weapon controls follow the original controller timing.
+- AI obstacle checks inform jump decisions in the same frame. Weapon convergence, projectile hits, splash damage, and detached wreckage follow the original combat update order.
+- Positional sounds follow moving objects. The DOS renderer skips building scanline records when Image Enhancement draws wireframe.
+- All 23 missions passed both campaign test modes. The DOS comparison suite passed 134,137 checks. Mac frame rate at 2× anti-aliasing and Win95 parity still need direct testing.
+
 ## 1.0.17 (2026-12-02)
 
 - At high native resolutions on macOS, DOS and Enhanced render Gouraud-shaded polygons using GPU coverage and palette interpolation. The palette stays the same, with some changes to edges and dithering. The three original resolutions and `render=full-native` retain the DOS scanline fill.

@@ -26,7 +26,10 @@ static int g_auto_eject;   /* DAT_1024bfbc */
 void combat_set_auto_eject(int on) { g_auto_eject = on != 0; }
 int  combat_auto_eject(void) { return g_auto_eject; }
 
-static int rand_n(unsigned *s, int n) { return n > 0 ? (int)(rnd(s) % (unsigned)n) : 0; }   /* engine 0x1003d910: table[i] % n */
+static unsigned unit_roll(const combat_unit *u, unsigned *fallback, unsigned limit)
+{
+    return u->roll ? u->roll(u->context, limit) : rnd(fallback) % limit;
+}
 
 static float range_cm(int w) { return (float)WT[w].range; }   /* table +0x40 */
 
@@ -175,18 +178,24 @@ static int take_round(combat_unit *u, combat_weapon *cw)
 /* GBL: the anti-missile system (fn0 0x54943 / fn1 0x54aa3 instead of the default fire 0x53823; +0x24 f14 = 0: no
  * projectile). Each `interval` while its volley (24 rounds) lasts, fn1 fires a burst of rand(5) + 1 rounds (no more than
  * the volley has left) off the ammunition - the bin's count takes one per burst (0x54aa3 as 0x53823) - and runs the
- * intercept pass (0x54bb0, msim: counted in ams_bursts). The player with unlimited ammunition (MW2DIF +0) spends 2 a burst
+ * intercept pass (0x54bb0). The player with unlimited ammunition (MW2DIF +0) spends 2 a burst
  * and keeps the count. The count reaching 0: the slot is spent (-1) and the volley stops (fn1 returns 0); the message call
  * 0x42e40(10, 0) shows nothing (its suffix 0 returns at once) */
 static int ams_weapon(int w) { const sim_weapon_gx *x = sim_wx(w); return x && !x->f14; }
 int combat_weapon_is_ams(int w) { return ams_weapon(w); }
+static int weapon_mounted(const combat_unit *u, const combat_weapon *cw)
+{
+    return !u->check_weapon_mounts ||
+           ((unsigned)cw->mount_slot < MEK_LOC_COUNT && (u->weapon_mounts & (1u << cw->mount_slot)));
+}
+
 static void ams_release(combat_unit *u, combat_weapon *cw, const sim_weapon *sw)
 {
     while (cw->state == CW_FIRING && cw->shots > 0 && cw->t >= (float)sw->interval) {
         int n = 2;
-        if (cw->ammo == 0) { cw->shots = 0; break; }
+        if (cw->ammo == 0 || !weapon_mounted(u, cw)) { cw->shots = 0; break; }
         if (cw->ammo != -1 && !u->unlimited_ammo) {
-            n = rand_n(&u->rng, 5) + 1;
+            n = (int)unit_roll(u, &u->rng, 5) + 1;
             if (cw->shots - n < 0) n = cw->shots;
             cw->ammo -= n;
             if (cw->ammo < 0) cw->ammo = 0;
@@ -197,7 +206,7 @@ static void ams_release(combat_unit *u, combat_weapon *cw, const sim_weapon *sw)
             }
             if (cw->ammo == 0) cw->state = -1;
         }
-        cw->ams_bursts++;
+        if (u->on_ams_burst) u->on_ams_burst(u->context, u, cw);
         if (cw->state < 0) { cw->shots = 0; break; }
         cw->t -= (float)sw->interval;
         cw->t10 = cw->t;
@@ -217,8 +226,7 @@ static void release_due(combat_unit *u, combat_weapon *cw, int *first_sound)
     while (cw->state == CW_FIRING && cw->shots > 0 && cw->t >= (float)sw->interval) {
         /* GBL 0x5383f and 0x537df abort the volley and clear the trigger latch
          * when the mount is missing, before taking ammunition or adding heat. */
-        if (u->check_weapon_mounts &&
-            ((unsigned)cw->mount_slot >= MEK_LOC_COUNT || !(u->weapon_mounts & (1u << cw->mount_slot)))) {
+        if (!weapon_mounted(u, cw)) {
             u->fire_latch = u->ai_latch = 0;
             cw->shots = 0;
             break;
@@ -285,19 +293,14 @@ static void start_volley(combat_unit *u, combat_weapon *cw)
     release_due(u, cw, &first_sound);
 }
 
-void combat_tick(combat_unit *u, float dt, int frame_ticks)
+void combat_weapon_tick(combat_unit *u, int frame_ticks)
 {
-    float ticks = dt * COMBAT_TICKS_PER_S, net;
-    const float weapon_ticks = (float)frame_ticks;   /* GBL 0x535e6 uses the whole frame clock for volleys. */
+    const float ticks = (float)frame_ticks;
     int i, first_sound = 0;
     if (u->destroyed) return;
-    u->last_ticks = weapon_ticks;
-    u->fire_latch = u->fire_held || u->fire_group_held;
-    u->heat_warning = 0;
-    u->cook_msg = 0;
-    u->seq_alarm = 0;
-    u->auto_shutdown = 0;
-    u->restarted = 0;
+    u->last_ticks = ticks;
+    /* GBL 0x53200 reads the trigger latch only in controller state 2. */
+    if (!u->shutdown && !u->offline) u->fire_latch = u->fire_held || u->fire_group_held;
     for (i = 0; i < u->weapon_count; i++) {
         combat_weapon *cw = &u->weapons[i];
         const sim_weapon *sw = &WT[cw->weapon];
@@ -309,11 +312,11 @@ void combat_tick(combat_unit *u, float dt, int frame_ticks)
              * nothing until it is pressed again (DOSBox: the heat falls to 0 after the restart with the trigger down).
              * The recycle wait is measured from its start time, so it runs on */
             if (cw->state == CW_FIRING || cw->state == CW_REPEAT) { cw->state = CW_READY; cw->shots = 0; cw->t = 0; }
-            else { cw->t10 = cw->t; cw->t += weapon_ticks; }
+            else { cw->t10 = cw->t; cw->t += ticks; }
             continue;
         }
         cw->t10 = cw->t;
-        cw->t += weapon_ticks;
+        cw->t += ticks;
         if (cw->state == CW_RECYCLE && cw->t >= (float)sw->refire) { cw->state = CW_READY; cw->t = 0; }
         else if (cw->state == CW_REPEAT && cw->t >= (float)sw->refire) {
             /* GBL 0x53583 repeats the selected slot, or any slot with a group input held. */
@@ -327,14 +330,34 @@ void combat_tick(combat_unit *u, float dt, int frame_ticks)
             release_due(u, cw, &first_sound);
         }
     }
-    /* walking heat, engine 0x1001aac8: (c13 - 1/64) x dissipation x 6.4 added once per frame (not per tick):
-     * c13 - 1/64 = throttle / 64; 30 frames a second assumed */
-    if (!u->shutdown && u->throttle_frac > 0)
-        u->heat += u->throttle_frac * 0.015625f * u->sink_per_tick * 6.4f * (dt * 30.0f);
-    /* engine 0x10015f50 */
-    if (u->no_heat) { u->heat = 0; u->heat_mark = 0; return; }   /* Combat Variables: heat tracking off */
+}
+
+void combat_heat_tick(combat_unit *u, int frame_ticks)
+{
+    if (u->destroyed) return;
+    const float ticks = (float)frame_ticks;
+    float net;
+    u->heat_warning = 0;
+    u->cook_msg = 0;
+    u->seq_alarm = 0;
+    u->auto_shutdown = 0;
+    u->restarted = 0;
+    /* GBL 0x283f0 adds this once per controller pass. Throttle is in
+     * 1024ths and heat dissipation is in 16.16. */
+    if (!u->shutdown && u->throttle_frac > 0) {
+        const int32_t throttle = (int32_t)lrintf(u->throttle_frac * 1024.0f);
+        const int32_t sink = (int32_t)lrintf(u->sink_per_tick * 65536.0f);
+        u->heat += (float)((int64_t)throttle * sink / 10240) / 65536.0f;
+    }
+    /* GBL 0x252b0 combines incoming heat with the stored heat here, after
+     * the AI and weapon trigger logic have read the previous total. */
+    u->heat += u->heat_input;
+    u->heat_input = 0;
+    /* Dissipation uses the whole frame clock. */
+    u->dhdt_net = -u->sink_per_tick * ticks;
+    if (u->no_heat) { u->heat = 0; u->heat_mark = 0; return; }   /* GBL 0x252fd clears heat and gain. */
     net = (u->heat - u->heat_mark) - u->sink_per_tick * (u->shutdown ? 2.0f : 1.0f) * ticks;   /* this frame's gain */
-    u->dhdt_net += (u->heat - u->heat_mark) - u->sink_per_tick * ticks;   /* (dH/dT's input, DOS 0x311f0 / GBL 0x315c0: +0x98 - +0xa0 x ticks, not doubled) */
+    u->dhdt_net += u->heat - u->heat_mark;   /* GBL 0x315c0: this frame's gain minus single-rate dissipation. */
     u->heat = u->heat_mark + net;
     if (u->heat < 0) u->heat = 0;
     u->seq_ticks += ticks;
@@ -352,7 +375,7 @@ void combat_tick(combat_unit *u, float dt, int frame_ticks)
         } else if (h > 100 && u->override) {
             /* GBL 0x25430 rolls once per frame using its whole clock ticks. */
             if (!u->invulnerable && frame_ticks > 0) {
-                if (rnd(&u->rng) % (500ULL * (unsigned)frame_ticks) == 0) {
+                if (unit_roll(u, &u->rng, 500u * (unsigned)frame_ticks) == 0) {
                     cook_off(u);
                     if (u->destroyed) u->down_in_update = 1;
                 }
@@ -380,6 +403,12 @@ void combat_tick(combat_unit *u, float dt, int frame_ticks)
         }
     }
     u->heat_mark = u->heat;
+}
+
+void combat_tick(combat_unit *u, int frame_ticks)
+{
+    combat_weapon_tick(u, frame_ticks);
+    combat_heat_tick(u, frame_ticks);
 }
 
 /* An overridden overheat blows ammunition (DOS 0x24ec0, "BlowAmmo"; the 3Dfx DLL's 0x10015e10 differs, see below):
@@ -418,27 +447,44 @@ static void destroy_location(combat_unit *t, int loc)   /* 1-8, engine 0x1001664
     t->internal[loc - 1] = 0;            /* only the structure is zeroed; the armour stays (display) */
     /* 0x10016600: every item in the list takes a silent critical (always entry 0: each one removes itself) */
     for (n = t->slot_count[loc - 1]; n > 0 && t->slot_count[loc - 1] > 0; n--) crit_item(t, loc, 0, 1);
+    int fatal = loc == 1 || loc == 3;
     switch (loc) {
     case 2: destroy_location(t, 5); return;
     case 4: destroy_location(t, 6); return;
-    case 5: case 6: return;
+    case 5: case 6: break;
     case 3:
         destroy_location(t, 5); destroy_location(t, 2); destroy_location(t, 4); destroy_location(t, 6);
         destroy_location(t, 1);
         break;
     case 7: case 8:
-        if (!t->immobile) { t->immobile = 1; t->speed_gain = 0; return; }   /* first leg: c[0x2c] = 0 */
+        if (!t->immobile) {
+            t->immobile = 1;
+            t->speed_gain = 0;   /* first leg: c[0x2c] = 0 */
+            break;
+        }
         destroy_location(t, 1);
         destroy_location(t, 3);
+        fatal = 1;
         break;
     default:
         break;
     }
-    kill_unit(t);   /* 0x25a90 -> 0x25680 */
+    if (t->on_location_lost) t->on_location_lost(t->context, t, loc);
+    if (fatal) kill_unit(t);   /* 0x25a90 -> 0x25680 */
 }
 
 /* engine 0x100167b0: entry `idx` of location `loc`'s item list takes a critical (silent: a location being destroyed);
  * the entry is then removed from the list */
+/* GBL 0x335d0 rolls all of the player's instruments even without a cockpit view. */
+static void damage_displays(combat_unit *u, unsigned chance)
+{
+    if (!u->human) return;
+    uint32_t instruments = 0;
+    for (int i = 0; i < COMBAT_INSTRUMENT_COUNT; i++)
+        if (unit_roll(u, &u->rng, 10) < chance) instruments |= 1u << i;
+    if (u->on_display_hit) u->on_display_hit(instruments);
+}
+
 static void crit_item(combat_unit *t, int loc, int idx, int silent)
 {
     int i = loc - 1, k;
@@ -523,13 +569,13 @@ static void crit_item(combat_unit *t, int loc, int idx, int silent)
         }
         else if (eq >= 5300 && eq <= 5450) {
             t->display_hits++;
-            if (t->on_display_hit) t->on_display_hit(2);   /* GBL 0x335d0, flag 0 */
+            damage_displays(t, 2);
         } else if (eq == 5700) {
             t->display_hits5++;
-            if (t->on_display_hit) t->on_display_hit(5);   /* GBL 0x335d0, flag 1 */
+            damage_displays(t, 5);
         }
         else if ((eq == 8000 || eq == 9000) && !silent) {      /* endo steel / ferro: another entry takes it, silently */
-            idx = rand_n(&t->rng, t->slot_count[i]);
+            idx = (int)unit_roll(t, &t->rng, (unsigned)t->slot_count[i]);
             silent = 1;
             continue;
         }
@@ -586,12 +632,17 @@ static void apply_damage_at(combat_unit *t, float dmg, int rear, int loc, unsign
     /* a CT hit is spread over the three torsos: GBL MW2.EXE 0x26733..0x26762 rand(3): 0 -> 2, 1 -> 3, 2 -> 4 (the base
      * game's rand(2) -> 2 / 3 left the left torso untouched). DOSBox BASSSCN1, a Mad Dog walking at the Horned Owl:
      * the damage display shows the left, centre and right torsos hit alike (ref/AI_bw_14) */
-    if (loc == 3) { int q = rand_n(rng, 3); loc = q == 0 ? 2 : q == 1 ? 3 : 4; }
+    if (loc == 3) loc = 2 + (int)unit_roll(t, rng, 3);
     i = loc - 1;
     t->damage_taken += (int)dmg;
-    if (t->loc_gone[i]) return;                              /* already gone: no transfer (nothing more can happen) */
     arm = (rear && (loc == 2 || loc == 3 || loc == 4)) ? &t->rear[i] : &t->armor[i];
     *arm -= dmg;
+    if (t->loc_gone[i]) {
+        /* GBL 0x267c1 can still wear away armour left after a location's
+         * structure fails. 0x25acf prevents destroying its components again. */
+        *arm = fmaxf(0.0f, *arm);
+        return;
+    }
     if (*arm >= 1e-7f) return;
     /* 0x1001732e: the first time a location's armour is used up (flag 0x4000, front and rear share it) the player, up
      * (state 2), hears MECRDWA1 0xec */
@@ -605,11 +656,11 @@ static void apply_damage_at(combat_unit *t, float dmg, int rear, int loc, unsign
     if (t->internal[i] < 1e-7f) { destroy_location(t, loc); return; }
     /* critical hits: rand(5) rolls (re-drawn each pass); rand(100) < 20 with items in the list is one: 12 destroys the
      * location, else rand(count) picks the entry */
-    for (n = 0; n < rand_n(rng, 5); n++) {
-        r = rand_n(rng, 100);
+    for (n = 0; n < (int)unit_roll(t, rng, 5); n++) {
+        r = (int)unit_roll(t, rng, 100);
         if (r < 20 && t->slot_count[i] > 0) {
             if (r == 12) { destroy_location(t, loc); return; }
-            crit_item(t, loc, rand_n(rng, t->slot_count[i]), 0);
+            crit_item(t, loc, (int)unit_roll(t, rng, (unsigned)t->slot_count[i]), 0);
             if (t->destroyed || t->loc_gone[i]) return;
         }
     }
@@ -640,7 +691,7 @@ int combat_fire(combat_unit *u, combat_unit *t, float distance, float rel_angle,
             if (frand(rng) < p) {
                 apply_damage(t, sw->damage, rear, rng);
                 dealt += (int)(sw->damage + 0.5f);
-                t->heat += sw->target_heat;   /* PPC / flamer heat the target (engine 0x10044f60) */
+                t->heat_input += sw->target_heat;
             }
             if (t->destroyed) { cw->pulses_due = 0; break; }
         }
@@ -828,12 +879,12 @@ void combat_damage_at(combat_unit *t, float dmg, int loc, unsigned *rng)
 int combat_hit(combat_unit *t, int w, int loc, float rel_angle, unsigned *rng)
 {
     int rear;
-    if (t->destroyed || w < 0 || w >= WN) return 0;
+    if (w < 0 || w >= WN) return 0;
     while (rel_angle > 180.0f) rel_angle -= 360.0f;
     while (rel_angle < -180.0f) rel_angle += 360.0f;
     rear = rel_angle > -90.0f && rel_angle < 90.0f;
     apply_damage_at(t, WT[w].damage, rear, loc, rng);
-    t->heat += WT[w].target_heat;
+    t->heat_input += WT[w].target_heat;
     return (int)(WT[w].damage + 0.5f);
 }
 
@@ -952,23 +1003,27 @@ int combat_jets(combat_unit *u, int jetting, float dt, int frame_ticks, unsigned
     if (u->jets > 0 && u->jet_fuel >= 0) {
         if (held) {
             u->jet_fuel = jet_fuel_after_burn(u, ticks);
-        } else {   /* DOS 0x27fd7 adds floor(ticks / 4) below full. Use a 30 Hz refill cadence so high
-                    * refresh rates with fewer than four mission ticks per display frame still refill. */
-            int n;
+            u->jet_refill_acc = 0;
+        } else if (u->jet_fuel >= COMBAT_JET_FUEL_MAX) {
+            u->jet_fuel = COMBAT_JET_FUEL_MAX;
+            u->jet_refill_acc = 0;
+        } else if (frame_ticks >= 4) {
+            /* GBL 0x27fd7 adds a quarter of the frame's whole ticks. */
+            u->jet_fuel += (float)(frame_ticks / 4);
+            u->jet_refill_acc = 0;
+        } else {
+            /* At native refresh rates above the original's usable range,
+             * carry short frames into a 30 Hz refill step. */
             u->jet_refill_acc += dt * 30.0f;
-            n = (int)u->jet_refill_acc;
-            u->jet_refill_acc -= (float)n;
-            while (n-- > 0) {
-                if (u->jet_fuel < COMBAT_JET_FUEL_MAX) u->jet_fuel += (float)((int)(COMBAT_TICKS_PER_S / 30.0f) >> 2);   /* 6 >> 2 = 1 (7 >> 2 too) */
-                else u->jet_fuel = COMBAT_JET_FUEL_MAX;
-            }
+            const int refill = (int)u->jet_refill_acc;
+            u->jet_refill_acc -= (float)refill;
+            u->jet_fuel = fminf(COMBAT_JET_FUEL_MAX, u->jet_fuel + (float)refill);
         }
     }
     jet = held && u->jet_fuel > 0;
     u->jet_on = jet;   /* 0x1001a180 (0x1001a679 / 0x1001a688): firing with fuel left clears object +0x80 bits 2 / 0 - the walk keys hold */
     if (jet) {
-        u->heat += ticks * (float)u->jets * 0.005859375f;           /* 3/512 per jet per tick */
-        if (u->no_heat) u->heat = 0;
+        u->heat_input += ticks * (float)u->jets * 0.005859375f;     /* 3/512 per jet per tick */
     }
     /* standing / walking (engine 0x10019310 -> 0x10019e28): the unit stands only with its feet at or under the ground
      * (asked at its centre height, 0x10010080: the highest surface within 10 m of the centre, else the highest below) -

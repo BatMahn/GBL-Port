@@ -43,7 +43,7 @@ void shim_heat_frame(combat_unit *u, shim_heat *h)
 {
     u->heat += (float)h->add16 / 65536.0f;
     u->override = h->override;
-    combat_tick(u, (float)h->ticks / COMBAT_TICKS_PER_S, h->ticks);
+    combat_tick(u, h->ticks);
     h->heat = u->heat;
     h->shutdown = u->shutdown; h->pending = u->shutdown_pending; h->override = u->override;
     h->latch = u->alarm_latch; h->warn_latch = u->warn_latch;
@@ -52,6 +52,17 @@ void shim_heat_frame(combat_unit *u, shim_heat *h)
     h->seq_ticks = u->seq_ticks;
 }
 void shim_set_seq(combat_unit *u, float t) { u->seq_ticks = t; }
+
+void shim_movement_heat(int throttle, int sink, int heat, int input, int ticks, int shutdown, int result[2])
+{
+    combat_unit unit = {.throttle_frac = (float)throttle / 1024.0f, .sink_per_tick = (float)sink / 65536.0f,
+                         .heat = (float)(heat + input) / 65536.0f, .heat_mark = (float)heat / 65536.0f,
+                         .shutdown = shutdown};
+    combat_tick(&unit, ticks);
+    result[0] = (int)lrintf(unit.heat * 65536.0f);
+    result[1] = (int)lrintf(unit.dhdt_net * 65536.0f);
+}
+
 void shim_set_planet(float g, int temp) { combat_planet p = {g, temp, 100000.0f, 0}; combat_set_planet(&p); }
 void shim_fall(int32_t velocity, int32_t gravity, int32_t ticks, int32_t *out)
 {
@@ -87,7 +98,15 @@ void shim_jet_burn(int fuel, int jets, int infinite, int ticks, int out[4])
     combat_jets(&unit, 1, dt, ticks, &unit.rng);
     out[1] = unit.jet_on;
     out[2] = (int)unit.jet_fuel;
-    out[3] = (int32_t)lrintf(unit.heat * 65536.0f);
+    out[3] = (int32_t)lrintf(unit.heat_input * 65536.0f);
+}
+
+int shim_jet_refill(int fuel, int ticks, int frames)
+{
+    combat_unit unit = {.jets = 2, .jet_fuel = (float)fuel};
+    const float dt = (float)ticks / COMBAT_TICKS_PER_S;
+    for (int i = 0; i < frames; i++) combat_jets(&unit, 0, dt, ticks, &unit.rng);
+    return (int)unit.jet_fuel;
 }
 
 float shim_sink_ai(int heat_sinking) { mek_def d; (void)d; return (float)heat_sinking *
@@ -111,15 +130,25 @@ int shim_override_frame(int ticks, unsigned seed, int invulnerable)
     u.human = 1; u.rng = (unsigned)seed; u.override = 1; u.shutdown_pending = 1;
     u.invulnerable = invulnerable;
     u.heat = u.heat_mark = 105.0f;
-    combat_tick(&u, (float)ticks / COMBAT_TICKS_PER_S, ticks);
+    combat_tick(&u, ticks);
     return u.destroyed || u.cook_msg;
 }
-int shim_volley_clock(int elapsed, int ticks, int ammo, float dt)
+int shim_volley_clock(int elapsed, int ticks, int ammo)
 {
     combat_unit unit = {.weapon_count = 1};
     unit.weapons[0] = (combat_weapon){.weapon = 32, .state = CW_FIRING, .shots = 2, .ammo = ammo, .t = (float)elapsed};
-    combat_tick(&unit, dt, ticks);
+    combat_tick(&unit, ticks);
     return combat_next_projectile(&unit) >= 0;
+}
+
+int shim_offline_weapon_latch(int status, int state, int latch, int single, int group, int *weapon_state)
+{
+    combat_unit unit = {.weapon_count = 1, .human = 1, .shutdown = status == 1, .offline = status == 2,
+                        .fire_latch = (unsigned)latch, .fire_held = (unsigned)single, .fire_group_held = group};
+    unit.weapons[0] = (combat_weapon){.weapon = 2, .state = state, .ammo = 20, .shots = 2};
+    combat_weapon_tick(&unit, 6);
+    *weapon_state = unit.weapons[0].state;
+    return unit.fire_latch;
 }
 
 void shim_missing_weapon_mount(int index, int ticks, int ammo, int result[5])
@@ -128,7 +157,7 @@ void shim_missing_weapon_mount(int index, int ticks, int ammo, int result[5])
     combat_weapon *weapon = &unit.weapons[0];
     *weapon = (combat_weapon){.weapon = index, .state = CW_READY, .ammo = ammo, .mount_slot = 2};
     combat_ai_trigger(&unit);
-    combat_tick(&unit, (float)ticks / COMBAT_TICKS_PER_S, ticks);
+    combat_tick(&unit, ticks);
     result[0] = weapon->state;
     result[1] = weapon->shots;
     result[2] = weapon->ammo;
@@ -143,7 +172,7 @@ void shim_pulse_repeat(int state, int elapsed, int count, int selected, int sing
                         .fire_group_held = group};
     combat_weapon *weapon = &unit.weapons[0];
     *weapon = (combat_weapon){.weapon = 26, .state = state, .shots = count, .ammo = -1, .t = (float)elapsed};
-    combat_tick(&unit, (float)ticks / COMBAT_TICKS_PER_S, ticks);
+    combat_tick(&unit, ticks);
     result[0] = weapon->state;
     result[1] = (int)weapon->t;
     result[2] = weapon->shots;
@@ -162,7 +191,7 @@ void shim_player_trigger(const int *frames, int frame_count, int initial_elapsed
         unit.fire_group_held = group;
         unit.lock_target = 12;
         combat_trigger_mask(&unit, 0.0f, unit.fire_held);
-        combat_tick(&unit, (float)ticks / COMBAT_TICKS_PER_S, ticks);
+        combat_tick(&unit, ticks);
         for (int slot = 0; slot < 2; slot++) {
             combat_weapon *weapon = &unit.weapons[slot];
             result[slot * 3] = weapon->state;
@@ -180,7 +209,7 @@ int shim_pulse_effects(const int *slots, int ticks, int result[3])
         unit.weapons[i] = (combat_weapon){.weapon = slots[0], .state = CW_FIRING, .t = (float)slots[1],
                                          .shots = slots[2], .ammo = slots[3]};
     }
-    combat_tick(&unit, (float)ticks / COMBAT_TICKS_PER_S, ticks);
+    combat_tick(&unit, ticks);
     int weapon, sound_count = 0;
     unsigned effects;
     result[0] = result[1] = result[2] = 0;
@@ -208,6 +237,6 @@ int shim_shutdown_blow(int invulnerable, int human, float heat, float since, int
     memset(&u, 0, sizeof u);
     u.human = human; u.invulnerable = invulnerable; u.rng = 1;
     u.shutdown = 1; u.shutdown_pending = 1; u.seq_ticks = since; u.heat = u.heat_mark = heat;
-    combat_tick(&u, (float)ticks / COMBAT_TICKS_PER_S, ticks);
+    combat_tick(&u, ticks);
     return u.destroyed || u.cook_msg;
 }

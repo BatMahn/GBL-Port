@@ -62,6 +62,8 @@ typedef struct {
     /* GBL: each pool object's geometry radius (fx_model_radius), per type and pool slot - the reach of a damaging effect
      * started on that slot (0x52670: *(object +0x6c) +0x40) */
     float   radius[FX_TYPES][32];
+    int32_t chunk_sphere[32][4];       /* local centre and truncated DOS radius for XPLO type 0x0b */
+    int     pool_order[FX_TYPES][32];  /* one-based XPLO index across all effects in the scene */
 } fx_defs;
 
 typedef struct {
@@ -72,9 +74,8 @@ typedef struct {
     int     has_rot;                  /* rot: the object's orientation (row-major, game coordinates) - a muzzle flash's or
                                        * jet flame's, its mount node's (0x10044a70); otherwise unrotated (0x10045c30) */
     float   rot[9];
-    int     follow;                   /* GBL: an effect that follows its object (fx_flags 1, the burning one): the unit it rides
-                                       * (-1 the player, an actor index; -2 none) - 0x52040 -> 0x1e870 hangs the effect object
-                                       * on the unit's at offset 0 */
+    int     follow;                   /* -1 player, actor index, or -2 for an unattached effect */
+    int     follow_node;              /* GBL 0x52040 attaches burning effects to the piece struck */
 } fx_live;
 
 typedef struct {

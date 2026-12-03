@@ -1,8 +1,17 @@
-/* Game-angle lookup tables shared by DOS rendering and simulation. */
+/* Fixed-point math shared by DOS rendering and simulation. */
 #ifndef GBL_DOS_TRIG_H
 #define GBL_DOS_TRIG_H
 
 #include <stdint.h>
+
+/* GBL 0x4a9d0 advances an integer servo with a signed 32-bit product. */
+static inline int32_t dos_servo_step(int32_t value, int32_t target, int32_t interval, int32_t ticks)
+{
+    const int32_t delta = (int32_t)((uint32_t)target - (uint32_t)value);
+    const int32_t step = (int32_t)((uint32_t)ticks * (uint32_t)delta) / interval;
+    if ((delta > 0 && step >= delta) || (delta < 0 && step <= delta)) return target;
+    return (int32_t)((uint32_t)value + (uint32_t)step);
+}
 
 static const int32_t DOS_SIN[257] = {
     0, 3294177, 6588231, 9882037, 13175471, 16468409, 19760727, 23052301,
@@ -54,6 +63,56 @@ static inline int32_t dos_sin(int32_t a)
     return (u3 & 0x2000000u) ? -v : v;
 }
 static inline int32_t dos_cos(int32_t a) { return dos_sin(a + 0x5a0000); }
+
+/* GBL 0x3bfb2 builds a 2.29 rotation from 16.16 pitch, yaw and roll. */
+static inline void dos_rotation(int32_t pitch, int32_t yaw, int32_t roll, int32_t matrix[9])
+{
+    for (int i = 0; i < 9; i++) matrix[i] = i % 4 == 0 ? 1 << 29 : 0;
+    if (pitch == 0 && yaw == 0) {
+        if (roll != 0) {
+            matrix[0] = matrix[4] = dos_cos(roll);
+            matrix[3] = dos_sin(roll);
+            matrix[1] = -matrix[3];
+        }
+    } else if (pitch == 0 && roll == 0) {
+        matrix[0] = matrix[8] = dos_cos(yaw);
+        matrix[2] = dos_sin(yaw);
+        matrix[6] = -matrix[2];
+    } else if (yaw == 0 && roll == 0) {
+        matrix[4] = matrix[8] = dos_cos(pitch);
+        matrix[7] = dos_sin(pitch);
+        matrix[5] = -matrix[7];
+    } else {
+        const int64_t cp = dos_cos(pitch), cy = dos_cos(yaw), cr = dos_cos(roll);
+        const int64_t sp = dos_sin(pitch), sy = dos_sin(yaw), sr = dos_sin(roll);
+        matrix[0] = (int32_t)(dos_r29(cr * cy) + dos_r29(dos_r29(sr * sp) * sy));
+        matrix[2] = (int32_t)dos_r29(cp * sy);
+        matrix[3] = (int32_t)dos_r29(cp * sr);
+        matrix[5] = (int32_t)-sp;
+        matrix[6] = (int32_t)(dos_r29(dos_r29(cy * sr) * sp) - dos_r29(cr * sy));
+        matrix[8] = (int32_t)dos_r29(cp * cy);
+        matrix[1] = (int32_t)dos_r29((int64_t)matrix[5] * matrix[6] - (int64_t)matrix[3] * matrix[8]);
+        matrix[4] = (int32_t)dos_r29((int64_t)matrix[8] * matrix[0] - (int64_t)matrix[6] * matrix[2]);
+        matrix[7] = (int32_t)dos_r29((int64_t)matrix[2] * matrix[3] - (int64_t)matrix[0] * matrix[5]);
+    }
+}
+
+/* GBL 0x3b347 inverts the sine table with a truncated interpolation. */
+static inline int32_t dos_asin(int32_t sine)
+{
+    const int64_t value = sine < 0 ? -(int64_t)sine : sine;
+    if (value >= (1 << 29)) return sine < 0 ? -0x5a0000 : 0x5a0000;
+    int low = 0, high = 256;
+    while (high - low > 1) {
+        const int mid = (low + high) / 2;
+        if (DOS_SIN[mid] <= value) low = mid;
+        else high = mid;
+    }
+    const int64_t fraction = (value - DOS_SIN[low]) * 65536 / (DOS_SIN[high] - DOS_SIN[low]);
+    const int32_t angle = (int32_t)(((low * 65536 + fraction) * 90) >> 8);
+    return sine < 0 ? -angle : angle;
+}
+
 /* MW2.EXE's arctangent (GBL 0x3b475 = DOS 0x3a9e5, the same code): its 257-entry table (built at start-up by GBL 0x3b522 =
  * DOS 0x3aa92: atan(i / 256) x 3754936.210460003 through the x87, chopped; entry 256 = 45 degrees) interpolated by the
  * quotient's low 16 bits */

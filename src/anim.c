@@ -110,6 +110,16 @@ int anim_loop_range(const anim_set *s, int first, int count, int *ls, int *le)
 }
 
 /* engine 0x1000e600: a key's time by the gait (object +0x8c): 1 walk r + r/2, 2 trot r, 3 run r - r/4, 0 (stopping) r */
+/* GBL 0x1f740 selects an animation from the advanced throttle servo. */
+int anim_walk_request(float throttle, int reverse, int current, int *gait)
+{
+    *gait = throttle <= 1.0f / 32.0f ? 0 : throttle < 0.25f ? 1 : throttle < 0.75f ? 2 : 3;
+    if (*gait == 0) return -1;
+    const int sequence = reverse ? 2 : *gait == 3 ? 1 : 0;
+    if (*gait == 3 && current == 2) *gait = 2;
+    return sequence;
+}
+
 int anim_key_time(int gait, int rate)
 {
     return gait == 1 ? rate + (rate >> 1) : gait == 3 ? rate - (rate >> 2) : rate;

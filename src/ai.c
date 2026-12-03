@@ -705,16 +705,17 @@ int ai_allows(const ai_library *lib, const ai_mind *m, int state) { return progr
  * off the target's heading (0x233f0: (bearing - heading + 360) % 360, / 90): +0x17e = ((q + 1) % 4) * 4; a 50 m probe
  * (0x2e230 + 0x1c640), one side at random then the other: clear -> manoeuvre 11 at once. Otherwise, if its manoeuvre
  * is 0 and its pilot level <= 3 (+0x19c bit 1), manoeuvre 4 (the jump). */
-void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx)
+void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx,
+                            unsigned (*roll)(void *ctx, unsigned limit), void *roll_ctx)
 {
     int side, k, q;
     float r;
-    if (m->man == 4 || m->state != AI_ATTACK) return;   /* +0x172 == 4; manoeuvres run in attack */
+    if (m->man == 4 || m->forced_man == 4 || m->state != AI_ATTACK) return;
     if (!jets_ok(v, 65.0f)) return;
-    if (ai_rand(m, 3) != 0) {
+    if (roll(roll_ctx, 3) != 0) {
         r = fmodf(shooter_rel + 360.0f, 360.0f);
         q = (int)(r / 90.0f) & 3;
-        side = ai_rand(m, 2) == 0 ? 1 : -1;
+        side = roll(roll_ctx, 2) == 0 ? 1 : -1;
         for (k = 0; k < 2; k++, side = -side)
             if (!side_free || side_free(ctx, side)) {
                 m->forced_man = 11;
@@ -723,6 +724,15 @@ void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int
             }
     }
     if ((m->man == 0 || m->man < 0) && m->forced_man == -1 && v->pilot_level <= 3) m->forced_man = 4;
+}
+
+/* GBL 0x2e600 runs after steering and obstacle probing. The jet input
+ * keeps its previous value while airborne or following an obstacle. */
+static int turn_jet_input(const ai_mind *m, const ai_view *v, int avoiding, float bearing)
+{
+    if (v->height > 0.0f || avoiding || v->pilot_level >= 4 || m->man == 10) return m->turn_jet;
+    if (fabsf(bearing) >= v->twist_limit) return m->turn_jet || jets_ok(v, 20.0f);
+    return m->jump_man && m->turn_jet;
 }
 
 int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_ticks, int32_t now_tick)
@@ -805,22 +815,6 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
             want = v->enemy_bearing; dist = v->enemy_dist;
             if (!attack_manoeuvre(m, v, ticks, now_tick, &R, &dist, &finish_manoeuvre)) return -1;
             active_manoeuvre = m->man;
-            /* GBL 0x2e600: skilled pilots (level <= 3, +0x19c bit 0) jump to turn when the target is outside the torso arc -
-             * called by the handlers of manoeuvres 0, 1, 2, 3, 7, 8 and 12 (0x2c550's table; 10 excluded inside). The jets
-             * input +0x1d is switched only with the unit standing (object +0x78): outside the arc, on with fuel >= 6 ticks,
-             * jets and heat < 20; back inside, off - so once in the air the jets stay on until it lands (or the manoeuvre
-             * ends, 0x2d1b0). The port had switched them on and off every tick wherever the unit was (short hops) and from
-             * manoeuvre 6 too */
-            if (v->pilot_level < 4 && m->man >= 0 && (m->man <= 3 || m->man == 7 || m->man == 8 || m->man == 12)) {
-                /* 0x2e600 measures the bearing to +0x148 (0x22b50): the target, but in 1, 7 and 12 the own point steered for */
-                float jb = (m->man == 1 || m->man == 7 || m->man == 12) ? atan2f(m->flank_x - v->self_x, m->flank_z - v->self_z) * 180.0f / 3.14159265f : v->enemy_bearing;
-                float off = fabsf(wrap180(jb - v->heading));
-                float lim = v->twist_limit > 0 ? v->twist_limit : 90.0f;
-                int standing = v->height <= 1.0f;
-                if (lim < 360.0f && off >= lim) { if (!m->turn_jet && jets_ok(v, 20.0f) && standing) m->turn_jet = 1; }
-                else if (standing) m->turn_jet = 0;
-            }
-            if (m->turn_jet) m->jet = 1;
             if (dist < 0) {   /* manoeuvres 1 / 7: steer to the slot point */
                 float fx = m->flank_x - v->self_x, fz = m->flank_z - v->self_z;
                 dist = sqrtf(fx * fx + fz * fz);
@@ -927,7 +921,16 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
          * 0x2d1c0 / 0x2d200: 0x66 = 102 / 1024) */
         if (m->state == AI_ATTACK && (m->man == 0 || m->man == 1) && thr <= 0 && fabsf(err) > 5.0f) thr = 102.0f / 1024.0f;
         if (m->state == AI_FLEE) thr = 1.0f;
+        const float throttle0 = m->throttle;
         m->throttle = thr;
+        if (active_manoeuvre >= 0 && (m->man <= 3 || m->man == 7 || m->man == 8 || m->man == 12)) {
+            int avoiding = v->avoiding;
+            if (v->attack_avoid && m->man != 8) avoiding = v->attack_avoid(v->avoid_context, m, want, turn0, throttle0);
+            const float jump_bearing = m->man == 1 && m->flank_face ?
+                atan2f(m->flank_x - v->self_x, m->flank_z - v->self_z) * 180.0f / 3.14159265f : want;
+            m->turn_jet = turn_jet_input(m, v, avoiding, wrap180(jump_bearing - v->heading));
+            if (m->turn_jet) m->jet = 1;
+        }
         /* GBL 0x2c590 completes the handler before ending the manoeuvre. */
         if (finish_manoeuvre) end_manoeuvre(m, v->flank_slots);
     }

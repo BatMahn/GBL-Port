@@ -100,6 +100,16 @@ int shim_attack_open(int32_t *inputs)
     return mind.man;
 }
 
+int shim_turn_jet(int held, int standing, int avoiding, int level, int manoeuvre, int jump_man,
+                  int fuel, int thrust, int32_t heat, int32_t bearing, int32_t limit)
+{
+    const ai_mind mind = {.turn_jet = held, .man = manoeuvre, .jump_man = jump_man};
+    const ai_view view = {.height = standing ? 0.0f : 1.0f, .pilot_level = level,
+                          .can_jump = fuel >= 6 && thrust != 0, .heat = (float)heat / 65536.0f,
+                          .twist_limit = (float)limit / 65536.0f};
+    return turn_jet_input(&mind, &view, avoiding, (float)bearing / 65536.0f);
+}
+
 void shim_attack_finish(int32_t now, int32_t deadline, int32_t distance,
                         int32_t bearing, int32_t turn, int32_t result[4])
 {

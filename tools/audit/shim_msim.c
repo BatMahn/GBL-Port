@@ -12,11 +12,118 @@ void shim_move_extension(const int32_t delta[3], int32_t height, int32_t radius,
 void shim_target_geometry(int32_t x, int32_t y, int32_t z, int32_t out[4]) { msim_target_geometry(x, y, z, out); }
 int shim_fire_sector(int32_t heading, int32_t twist, int32_t bearing) { return fire_sector_open(heading, twist, bearing); }
 
+void shim_scenery_fire_heat(const int32_t cards[2][5], const int32_t position[3], int32_t radius,
+                           int32_t ticks, int heat_enabled, int wrecked, int32_t result[2])
+{
+    mech3d_part parts[2] = {0};
+    const mech3d world = {.parts = parts, .part_count = 2};
+    world_actor actor = {0};
+    combat_unit unit = {.y = (float)position[1] + 1.0f};
+    int armed = 1;
+    float actor_radius = (float)radius, centre_height = 0.0f;
+    msim s = {.world = &world, .actor_count = 1, .actors = &actor, .units = &unit, .armed = &armed,
+              .radius = &actor_radius, .centre_h = &centre_height, .player_radius = (float)radius};
+    s.player[0] = (float)position[0];
+    s.player[2] = (float)position[2];
+    s.player_unit = (combat_unit){.y = (float)position[1], .no_heat = !heat_enabled, .destroyed = wrecked};
+    actor.mech.origin[0] = position[0];
+    actor.mech.origin[2] = position[2];
+    for (int i = 0; i < 2; i++) {
+        memcpy(parts[i].pos, cards[i], sizeof parts[i].pos);
+        parts[i].dos_sphere[3] = cards[i][3];
+        parts[i].objtype = cards[i][4];
+    }
+    scenery_fire_heat(&s, ticks);
+    result[0] = (int32_t)lrintf(s.player_unit.heat_input * 65536.0f);
+    result[1] = (int32_t)lrintf(unit.heat_input * 65536.0f);
+}
+
+void shim_wreck_move(int32_t y, const int32_t speed[3], int32_t ticks, int collision, int32_t result[7])
+{
+    world_actor actor = {.mech.origin = {935, 0, 1200}};
+    combat_unit unit = {.y = 70.0f + (float)y};
+    unsigned char scattered[2] = {0};
+    msim sim = {.actor_count = collision, .actors = &actor, .units = &unit,
+                .scattered = scattered, .player_radius = 50.0f, .player_centre_h = 620.0f};
+    mech3d mech = {.origin = {1000, y, 1200}};
+    sim.player_unit = (combat_unit){.destroyed = 1, .y = (float)y, .vy = (float)speed[1] / 65536.0f};
+    float velocity[2] = {(float)speed[0] * (182.0f / 65536.0f), (float)speed[2] * (182.0f / 65536.0f)};
+    combat_set_planet(&(combat_planet){.gravity_g = 1});
+    msim_wreck_move(&sim, -1, &mech, velocity, ticks);
+    result[0] = mech.origin[0];
+    result[1] = (int32_t)sim.player_unit.y + 620;
+    result[2] = mech.origin[2];
+    result[3] = (int32_t)lrintf(sim.player_unit.vy * 65536.0f);
+    result[4] = msim_wreck_scattered(&sim, -1);
+    result[5] = (int32_t)lrintf(velocity[0] * (65536.0f / 182.0f));
+    result[6] = (int32_t)lrintf(velocity[1] * (65536.0f / 182.0f));
+}
+
+void shim_flight_wreck(int32_t altitude, int32_t floor, const int32_t speed[3],
+                       int32_t ticks, int airborne, int32_t result[8])
+{
+    unsigned char scattered[2] = {0};
+    const float y = (float)altitude;
+    float flight_y = y;
+    combat_unit unit = {.destroyed = 1, .y = y, .ground = y, .vy = (float)speed[1] / 65536.0f};
+    ai_mind mind = {.flight_airborne = airborne};
+    world_actor actor = {.mech.origin = {1000, altitude, 1200}};
+    int index = 0, stamp = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    cobj_t ground = {.type = 0, .root = -1, .box = {-5000, 5000, (float)floor - 5000, (float)floor, -5000, 5000}};
+    terrain_t terrain = {.co = &ground, .nco = 1, .x0 = -5000, .z0 = -5000, .cs = 10000,
+                         .gw = 1, .gh = 1, .ccell = &cell, .stamp = &stamp, .nparts = 1};
+    msim sim = {.actor_count = 1, .actors = &actor, .units = &unit, .minds = &mind, .fly_y = &flight_y,
+                .scattered = scattered, .terrain = &terrain, .player_unit.destroyed = 1};
+    float velocity[2] = {(float)speed[0] * (182.0f / 65536.0f), (float)speed[2] * (182.0f / 65536.0f)};
+    combat_set_planet(&(combat_planet){.gravity_g = 1});
+    msim_wreck_move(&sim, 0, &actor.mech, velocity, ticks);
+    memcpy(result, actor.mech.origin, sizeof actor.mech.origin);
+    result[3] = (int32_t)lrintf(unit.vy * 65536.0f);
+    result[4] = msim_wreck_scattered(&sim, 0);
+    result[5] = (int32_t)lrintf(velocity[0] * (65536.0f / 182.0f));
+    result[6] = (int32_t)lrintf(velocity[1] * (65536.0f / 182.0f));
+    result[7] = mind.flight_airborne;
+}
+
+static void record_wreck_effect(void *data, int type, const float pos[3], int sound)
+{
+    (void)sound;
+    int32_t *result = data;
+    int32_t *entry = result + 1 + 4 * result[0]++;
+    entry[0] = type;
+    for (int axis = 0; axis < 3; axis++) entry[axis + 1] = (int32_t)pos[axis];
+}
+
+void shim_wreck_effects(const int32_t *ticks, int count, int turret, int32_t result[][10])
+{
+    world_actor actor = {.unit_class = 3, .mech.origin = {1000, 0, 1200}};
+    combat_unit unit = {.destroyed = 1, .y = 888.0f};
+    int32_t deadlines[2] = {0};
+    int armed = 1;
+    float centre = 312.0f;
+    msim s = {.actor_count = turret, .actors = &actor, .units = &unit, .armed = &armed, .centre_h = &centre,
+              .player = {1000.0f, 0.0f, 1200.0f}, .player_centre_h = centre,
+              .wreck_until = deadlines, .on_effect = record_wreck_effect};
+    if (!turret) s.player_unit = unit;
+    for (int i = 0; i < count; i++) {
+        s.now = (int32_t)(((int64_t)ticks[i] * 1000 + 181) / 182);
+        s.shot_user = result[i];
+        s.debris_count = 0;
+        s.area_count = 0;
+        wrecks(&s);
+        const int32_t *last = result[i] + 1 + 4 * (result[i][0] ? result[i][0] - 1 : 0);
+        if (s.debris_count > 0 && last[0] != 3)
+            record_wreck_effect(result[i], 0x10b, s.debris[0].p, 0);
+        result[i][9] = deadlines[0];
+    }
+}
+
 int32_t shim_debris_damage(const int32_t position[3], const int32_t blast[3], int32_t part_radius,
                            int32_t blast_radius, int32_t hp, int32_t damage, int direct)
 {
     msim sim = {.debris_count = 1, .debris = {{
-        .kind = 2, .hp = hp, .sphere = {0, 0, 0, part_radius}, .basis = {1, 0, 0, 0, 1, 0, 0, 0, 1}}}};
+        .kind = 2, .hp = hp, .sphere = {0, 0, 0, part_radius}}}};
     const float centre[3] = {(float)blast[0], (float)blast[1], (float)blast[2]};
     for (int axis = 0; axis < 3; axis++) sim.debris[0].p[axis] = (float)position[axis];
     if (direct) debris_damage(&sim, 0, damage);
@@ -24,11 +131,45 @@ int32_t shim_debris_damage(const int32_t position[3], const int32_t blast[3], in
     return sim.debris_count ? sim.debris[0].hp : -1;
 }
 
+void shim_debris_launch(int32_t gravity, int count, int32_t result[][6])
+{
+    msim s = {.planet.gravity_g = (float)gravity / 1940.0f};
+    for (int i = 0; i < count; i++) {
+        msim_debris d = {0};
+        launch_debris(&s, &d, 1820);
+        for (int axis = 0; axis < 3; axis++) {
+            result[i][axis] = (int32_t)lrintf(d.v[axis] * 65536.0f);
+            result[i][axis + 3] = (int32_t)lrintf(d.spin[axis] * 65536.0f);
+        }
+    }
+}
+
+void shim_debris_motion(int32_t y, int32_t radius, const int32_t movement[6], int32_t ticks, int32_t gravity,
+                        uint32_t seed, int32_t result[16])
+{
+    msim s = {.planet.gravity_g = (float)gravity / 1940.0f, .dos_rng = seed, .debris_count = 1,
+              .debris = {{.kind = 2, .p = {0, (float)y, 0}, .sphere = {0, 0, 0, radius},
+                          .rotation = {0, 0, 1 << 29, 0, 1 << 29, 0, -(1 << 29), 0, 0},
+                          .until = 1820, .moving = 1}}};
+    msim_debris *d = &s.debris[0];
+    for (int axis = 0; axis < 3; axis++) {
+        d->v[axis] = (float)movement[axis] / 65536.0f;
+        d->spin[axis] = (float)movement[axis + 3] / 65536.0f;
+    }
+    debris_step(&s, ticks);
+    for (int axis = 0; axis < 3; axis++) {
+        result[axis] = (int32_t)d->p[axis] - (axis == 1 ? y : 0);
+        result[axis + 12] = (int32_t)lrintf(d->v[axis] * 65536.0f);
+    }
+    memcpy(result + 3, d->rotation, sizeof d->rotation);
+    result[15] = d->moving;
+}
+
 int shim_debris_contact(const int32_t start[3], const int32_t delta[3],
                         const int32_t centre[3], int32_t radius, int32_t out[3])
 {
     msim sim = {.debris_count = 1, .debris = {{
-        .kind = 2, .sphere = {0, 0, 0, radius}, .basis = {1, 0, 0, 0, 1, 0, 0, 0, 1}}}};
+        .kind = 2, .sphere = {0, 0, 0, radius}}}};
     float origin[3], move[3], contact[3], nearest = INFINITY;
     for (int axis = 0; axis < 3; axis++) {
         origin[axis] = (float)start[axis];
@@ -44,8 +185,7 @@ int shim_debris_contact(const int32_t start[3], const int32_t delta[3],
 void shim_debris_projectile(int32_t hit_points, int32_t out[3])
 {
     msim sim = {.debris_count = 1, .debris = {{
-        .kind = 2, .hp = hit_points, .p = {0, 100, 100}, .sphere = {0, 0, 0, 60},
-        .basis = {1, 0, 0, 0, 1, 0, 0, 0, 1}}}, .shot_count = 1,
+        .kind = 2, .hp = hit_points, .p = {0, 100, 100}, .sphere = {0, 0, 0, 60}}}, .shot_count = 1,
         .shots = {{.y = 100, .vz = 200, .weapon = 11, .owner = -1, .homing = -2, .life = 20}}};
     projectile_step(&sim, 1);
     out[0] = sim.shot_count;
@@ -120,8 +260,8 @@ void shim_flight_drive(int32_t heading, int32_t speed, int32_t input, int ticks,
 {
     out[0] = velocity[0];
     out[1] = velocity[1];
-    msim_dos_horizontal_motion(heading, speed, ticks, grounded, out, out + 2);
-    out[4] = actor_leg_demand(input, speed);
+    msim_dos_horizontal_motion(heading, speed, ticks, grounded, 0, out, out + 2);
+    out[4] = ground_leg_demand(input, speed, 0);
 }
 
 int shim_reciprocal_flight_contact(int partner, const int32_t attempted_velocity[3], int32_t velocity[3])
@@ -162,8 +302,7 @@ int shim_fire_line_debris(int32_t z, int32_t out[2])
     combat_unit units[1] = {{0}};
     float heights[1] = {0};
     msim sim = {.actor_count = 1, .actors = actors, .units = units, .centre_h = heights,
-                .debris_count = 1, .debris = {{.kind = 2, .sphere = {0, 0, 0, 200},
-                                               .basis = {1, 0, 0, 0, 1, 0, 0, 0, 1}}}};
+                .debris_count = 1, .debris = {{.kind = 2, .sphere = {0, 0, 0, 200}}}};
     const float origin[3] = {0.0f, 0.0f, 0.0f}, target[3] = {0.0f, 0.0f, 20000.0f};
     float x, y;
     int climb;
@@ -181,11 +320,12 @@ void shim_boot_rolls(const unsigned *limits, unsigned *rolls, int count)
 
 int shim_masc_check(int tick, int checked, int offline, int invulnerable, int heat, unsigned seed, int32_t *state)
 {
-    msim sim = {.masc_checked_at = checked, .boot_rng = seed,
-                .player_unit = {.invulnerable = invulnerable, .heat = (float)heat / 65536.0f}};
-    const int malfunction = msim_player_masc_check(&sim, tick, offline);
+    msim sim = {.masc_checked_at = checked, .dos_rng = seed,
+                .player_unit = {.invulnerable = invulnerable, .heat = (float)heat / 65536.0f,
+                                .heat_mark = (float)heat / 65536.0f}};
+    const int malfunction = masc_check(&sim, &sim.player_unit, tick, offline);
     state[0] = sim.masc_checked_at;
-    state[1] = (int32_t)sim.boot_rng_index;
+    state[1] = (int32_t)sim.dos_rng_index;
     state[2] = (int32_t)(sim.player_unit.heat * 65536.0f);
     return malfunction;
 }
@@ -276,9 +416,24 @@ unsigned shim_volley_warning_roll(int level, int weapon, int target, int started
     combat_unit units[2] = {{.weapon_count = 1, .weapons = {{.weapon = weapon}}}};
     int armed[2] = {1, 1};
     msim sim = {.actors = actors, .actor_count = 2, .minds = minds, .ai_ok = 1,
-                .units = units, .armed = armed, .rng = seed};
+                .units = units, .armed = armed, .dos_rng = seed};
     ai_volley_warnings(&sim, 0, started ? 1 : 0);
-    return sim.rng;
+    return sim.dos_rng;
+}
+
+unsigned shim_group_volley_warning(int selection, unsigned seed, int *maneuver)
+{
+    world_actor actors[2] = {{.ai_level = 2, .alliance = 1}, {.ai_level = 3, .alliance = 0}};
+    ai_mind minds[2] = {{.tgt = 1}, {.state = AI_ATTACK, .man = 0, .forced_man = -1}};
+    combat_unit units[2] = {{.weapon_count = 3, .group_fire = 1, .ai_sel = selection, .ai_trigger = 1,
+        .weapons = {{.weapon = 0, .state = CW_READY}, {.weapon = 22, .state = CW_READY}, {.weapon = 21, .state = CW_READY}}},
+        {.jets = 1, .jet_fuel = 100}};
+    int armed[2] = {1, 1};
+    msim sim = {.actors = actors, .actor_count = 2, .minds = minds, .ai_ok = 1,
+                .units = units, .armed = armed, .dos_rng = seed};
+    ai_volley_warnings(&sim, 0, combat_ai_trigger(&units[0]));
+    *maneuver = minds[1].forced_man < 0 ? minds[1].man : minds[1].forced_man;
+    return sim.dos_rng;
 }
 
 void shim_avoid_deadline(int now_ms, int reverse, int immobile, int32_t *deadline, int *side, int32_t controls[2])
@@ -417,6 +572,66 @@ int shim_blast_expiry(void)
     return s.area_count == 0 ? structure.hp : -1;
 }
 
+static void record_blast_order(void *user, const char *message)
+{
+    int *order = user;
+    int building;
+    if (sscanf(message, "%*fs %d", &building) == 1) order[++order[0]] = building;
+}
+
+void shim_blast_order(const int pool_order[3], int result[4])
+{
+    static const int types[3] = {3, 4, 12};
+    fx_defs defs = {0};
+    fx_world effects = {0};
+    mech3d_part parts[3] = {0};
+    mech3d world = {.parts = parts, .part_count = 3};
+    struct msim_building buildings[3] = {0};
+    msim sim = {.world = &world, .bld = buildings, .bld_count = 3,
+                .fxd = &defs, .fxw = &effects, .fx_follow = -2,
+                .log = record_blast_order, .log_user = result};
+    result[0] = 0;
+    for (int i = 0; i < 3; i++) {
+        parts[i].pos[0] = i * 2000;
+        parts[i].parent_obj = -1;
+        buildings[i].intact = i;
+        buildings[i].destroyed = -1;
+        buildings[i].type = 0xb0;
+        buildings[i].hp = 1;
+        snprintf(buildings[i].name, sizeof buildings[i].name, "%d", i);
+        defs.slots[types[i]] = 1;
+        defs.radius[types[i]][0] = 50;
+        defs.pool_order[types[i]][0] = pool_order[i] + 1;
+        const float position[3] = {(float)parts[i].pos[0], 0, 0};
+        effect(&sim, types[i], position, 0);
+    }
+    gbl_area_damage(&sim, 6);
+}
+
+void shim_blast_chain(int initial_slot, int chain_slot, int32_t result[3])
+{
+    fx_defs defs = {0};
+    fx_world pool = {0};
+    mech3d_part parts[2] = {{.parent_obj = -1}, {.parent_obj = -1, .pos = {600, 0, 0}}};
+    mech3d world = {.parts = parts, .part_count = 2};
+    struct msim_building buildings[2] = {{.hp = 1, .intact = 0, .destroyed = -1, .type = 0xb0},
+                                         {.hp = 1, .intact = 1, .destroyed = -1, .type = 0xb0}};
+    msim sim = {.world = &world, .bld = buildings, .bld_count = 2, .fxd = &defs, .fxw = &pool,
+                .fx_follow = -2, .fx_frame_ticks = 6, .now = 550};
+    defs.slots[3] = defs.slots[0x0d] = 1;
+    defs.radius[3][0] = 50;
+    defs.radius[0x0d][0] = 1000;
+    defs.pool_order[3][0] = initial_slot + 1;
+    defs.pool_order[0x0d][0] = chain_slot + 1;
+    effect(&sim, 3, (const float[]){0, 0, 0}, 0);
+    gbl_area_damage(&sim, 6);
+    result[0] = buildings[0].hp + buildings[1].hp;
+    result[1] = pool.e[chain_slot].end - sim_ticks(&sim);
+    sim.now += 33;
+    gbl_area_damage(&sim, 6);
+    result[2] = buildings[0].hp + buildings[1].hp;
+}
+
 int shim_headless_unit_impact(void)
 {
     msim s = {0};
@@ -436,8 +651,8 @@ int shim_headless_unit_impact(void)
     s.fx_frame_ticks = 6;
     s.shot_count = 1;
     s.shots[0] = (msim_shot){.weapon = 34, .owner = 0, .homing = -1, .prox = 1, .life = 10};
-    combat_step(&s, 0.033f);
-    return s.hits == 1 && s.area_count == 1 && s.area[0].age == 0;
+    combat_step(&s, s.now);
+    return s.hits == 1 && fx.e[0].alive && fx.e[0].type == 0x23 && fx.e[0].end - sim_ticks(&s) == fx_duration(0x23);
 }
 
 int shim_effect_lifetime(int ticks, int after_pass)
@@ -469,7 +684,7 @@ int shim_effect_expiry_order(void)
 
 int shim_effect_sound(int type, unsigned seed)
 {
-    msim sim = {.boot_rng = seed};
+    msim sim = {.dos_rng = seed};
     return effect_sound(&sim, type);
 }
 
@@ -518,6 +733,14 @@ int shim_player_lock(int target, int beacon, const int32_t offset[3], float yaw,
     player_missile_lock(&s, ticks);
     *timer = (int)s.player_lock_ticks;
     return s.player_lock;
+}
+
+int shim_ai_selected_missile_lock(int weapon, int skill, uint32_t *rng)
+{
+    msim sim = {.dos_rng = *rng};
+    const int locked = ai_selected_missile_lock(&sim, weapon, skill);
+    *rng = sim.dos_rng;
+    return locked;
 }
 
 int shim_ai_missile_lock(const int32_t offset[3], int32_t yaw, int32_t pitch, int frame_ticks, int32_t *timer)
@@ -648,10 +871,11 @@ int shim_contact_retry(const int32_t *before, const int32_t *after, int scenery,
     world_actor actors[2] = {{0}, {0}};
     combat_unit units[2] = {{0}, {.y = 25000.0f}};
     float radii[2] = {2500.0f, 15000.0f}, heights[2] = {0};
-    mech3d_part part = {0};
+    mech3d_part part = {.dos_sphere = {4437, 7500, 90977, 1000}};
     mech3d world = {.parts = &part, .part_count = 1};
     cobj_t entry = {.type = 6, .sph = {4437, 7500, 90977, 1000}};
-    terrain_t terrain = {.co = &entry, .nco = 1};
+    int stamp = 0;
+    terrain_t terrain = {.co = &entry, .nco = 1, .nparts = 1, .stamp = &stamp};
     msim sim = {.actors = actors, .units = units, .radius = radii, .actor_count = 2,
                 .centre_h = heights, .world = &world, .terrain = scenery ? &terrain : NULL,
                 .player_unit = {.destroyed = 1}};
@@ -696,12 +920,41 @@ int shim_contact_partner(const int32_t *centres, const int32_t *after, const int
 uint32_t shim_launch_state(int weapon, int age, int32_t *state)
 {
     const float from[3] = {0, 0, 0}, to[3] = {0, 0, 10000};
-    msim s = {.rng = 1};
+    msim s = {.dos_rng = 1};
     s.gbl_pool[combat_weapon_kind(weapon)] = 1;
     spawn_shot_h(&s, weapon, -1, from, to, (float)age, -2);
     state[0] = (int32_t)s.shots[0].age;
     state[1] = (int32_t)s.shots[0].life;
-    return s.rng;
+    return s.dos_rng;
+}
+
+int shim_damage_rolls(int cursor, int location, int32_t armor, int32_t damage, int32_t state[16])
+{
+    msim s = {0};
+    combat_unit unit = {.roll = dos_roll, .context = &s};
+    for (int i = 0; i < cursor; i++) (void)dos_roll(&s, 1);
+    for (int i = 0; i < 8; i++) {
+        unit.armor[i] = (float)armor / 65536.0f;
+        unit.internal[i] = 30.0f;
+    }
+    combat_damage_at(&unit, (float)damage / 65536.0f, location, &s.rng);
+    for (int i = 0; i < 8; i++) {
+        state[2 * i] = (int32_t)lrintf(unit.armor[i] * 65536.0f);
+        state[2 * i + 1] = (int32_t)lrintf(unit.internal[i] * 65536.0f);
+    }
+    return (int)s.dos_rng_index;
+}
+
+int32_t shim_arm_pitch(int32_t yaw, int32_t pitch, const int32_t eye[3], const int32_t pivot[3], int32_t range)
+{
+    mech3d mech = {.eye_ok = 1, .gun_pivot_ok = 1};
+    for (int i = 0; i < 3; i++) {
+        mech.eye_pos[i] = (float)eye[i];
+        mech.gun_pivot[i] = (float)pivot[i];
+    }
+    mech.eye_rot[2] = (float)dos_sin(yaw) / (1 << 29);
+    mech.eye_rot[8] = (float)dos_cos(yaw) / (1 << 29);
+    return (int32_t)lrintf(msim_arm_pitch(&mech, (float)pitch / 65536.0f, range) * 65536.0f);
 }
 
 int shim_outer_hull(int distance, int torpedo, float *entry)
@@ -719,7 +972,7 @@ int shim_outer_hull(int distance, int torpedo, float *entry)
     hull.model.object_count = 1;
     hull.pos[0] = distance;
     *entry = 2.0f;
-    shot_units(&s, -1, start, step, entry, &unit_hit, &group, torpedo ? point : NULL);
+    shot_units(&s, -1, start, step, entry, &unit_hit, &group, NULL, torpedo ? point : NULL);
     return unit_hit == 0 ? group : 0;
 }
 
@@ -734,6 +987,50 @@ void shim_model_sphere(const int32_t *positions, int count, int32_t *out)
     }
     const wtb_object model = {.verts = vertices, .vert_count = count};
     mech3d_dos_model_sphere(&model, out);
+}
+
+int shim_scenery_sphere_contact(const int32_t destination[3], int32_t mover_radius,
+                               const int32_t sphere[4], int32_t result[6])
+{
+    mech3d_part part = {.dos_sphere = {sphere[0], sphere[1], sphere[2], sphere[3]}};
+    mech3d world = {.parts = &part, .part_count = 1};
+    cobj_t object = {.type = 6};
+    terrain_t terrain = {.co = &object, .nco = 1};
+    msim scene = {.world = &world, .terrain = &terrain};
+    const float end[3] = {(float)destination[0], (float)destination[1], (float)destination[2]};
+    float projected[3], normal[3];
+    int hit;
+    if (!sphere_push(&scene, end, (float)mover_radius, projected, normal, &hit)) return 0;
+    for (int axis = 0; axis < 3; axis++) {
+        result[axis] = (int32_t)projected[axis];
+        result[axis + 3] = (int32_t)(normal[axis] * 65536.0f);
+    }
+    return 1;
+}
+
+void shim_scenery_wall_contact(const int32_t start[2], const int32_t move[2],
+                              const int32_t velocity[2], int32_t result[4])
+{
+    /* The MAROSCN1 face crossed in the directional jet replay. */
+    const float wall_z = -29568;
+    cpoly_t face = {.n = 4, .nrm = {0, 0, -1}, .dn = {0, 0, -65709 * 8192},
+                    .v = {{30000, -1000, wall_z}, {45000, -1000, wall_z},
+                          {45000, 2000, wall_z}, {30000, 2000, wall_z}}};
+    cobj_t object = {.type = 7, .np = 1, .sph = {37500, 500, wall_z, 8000}};
+    int stamp = 0, index = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    terrain_t terrain = {.co = &object, .nco = 1, .cp = &face, .ccell = &cell, .nparts = 1,
+                         .stamp = &stamp, .x0 = 30000, .z0 = -40000, .cs = 20000, .gw = 1, .gh = 1};
+    mech3d_part part = {0};
+    mech3d world = {.parts = &part, .part_count = 1};
+    msim scene = {.world = &world, .terrain = &terrain};
+    float x = (float)(start[0] + move[0]), z = (float)(start[1] + move[1]), dy = 0, vy = 0;
+    float speed = (float)velocity[1] * (182.0f / 65536.0f), across = (float)velocity[0] * (182.0f / 65536.0f);
+    msim_world_impact3(&scene, (float)start[0], (float)start[1], &x, &z, 0, &dy, 675, 600, 0, &speed, &across, &vy);
+    result[0] = (int32_t)lrintf(x);
+    result[1] = (int32_t)lrintf(z);
+    result[2] = (int32_t)lrintf(across * (65536.0f / 182.0f));
+    result[3] = (int32_t)lrintf(speed * (65536.0f / 182.0f));
 }
 
 int32_t shim_projectile_sphere(const int32_t *start, const int32_t *delta,
@@ -762,7 +1059,7 @@ int shim_projectile_unit_contact(const int32_t start[3], const int32_t delta[3],
     }
     unit = -2;
     group = 0;
-    shot_units(&sim, -1, from, move, &first, &unit, &group, impact);
+    shot_units(&sim, -1, from, move, &first, &unit, &group, NULL, impact);
     if (unit != 0) return 0;
     for (int axis = 0; axis < 3; axis++) point[axis] = (int32_t)lrintf(impact[axis]);
     return group;
@@ -843,7 +1140,7 @@ uint32_t shim_ams(const int32_t *centre, const int32_t *velocity, int threshold,
     float centre_h[2] = {0, class_ == 3 ? 0.0f : 1200.0f};
     float fly_y[2] = {NAN, class_ == 2 ? (float)centre[1] : NAN};
     msim sim = {.actors = actors, .actor_count = 2, .units = units, .centre_h = centre_h,
-                .fly_y = fly_y, .player_centre_h = 550.0f};
+                .fly_y = fly_y, .player_centre_h = 550.0f, .dos_rng = seed};
     msim_shot shot = {.weapon = 32, .owner = 0, .life = 1, .ams_d = threshold,
                       .vx = (float)velocity[0] / 65536, .vy = (float)velocity[1] / 65536,
                       .vz = (float)velocity[2] / 65536};
@@ -858,11 +1155,11 @@ uint32_t shim_ams(const int32_t *centre, const int32_t *velocity, int threshold,
     unit_centre(&sim, defender, point);
     int32_t distance;
     const int threat = ams_threat(&sim, defender, point, &shot, &distance);
-    if (threat) ams_mark_intercept(&shot, distance, threat == 2, &seed);
+    if (threat) ams_mark_intercept(&sim, &shot, distance, threat == 2);
     out[0] = threat == 2;
     out[1] = shot.ams_d;
     out[2] = shot.prox;
-    return seed;
+    return sim.dos_rng;
 }
 
 void shim_projectile_launch(const float *from, const float *to, int speed, int radius, int offset, int32_t *state)

@@ -21,7 +21,8 @@ void sfx_test_clock(sfx *s, double t);
 /* Play SNDS record `index` (1-based PRJ index). volume 0..1, pan -1 (left) .. 1 (right). */
 void sfx_play(sfx *s, int index, float volume, float pan);
 /* Play a non-positional one-shot with the 0x41840 playback-rate selection. */
-void sfx_play_varied(sfx *s, int index, float volume, float pan);
+/* Pass zero rate to draw the playback pitch from the audio generator. */
+void sfx_play_varied(sfx *s, int index, float volume, float pan, int rate);
 /* Engine levels. Every sound, positional or not, reaches the mixer as an AIL volume 0..127 (0x100328e0 / DOS 0x409b0:
  * +0x468 = volume x the effects level 0x10000 >> 16) and pan 0..127 (+0x428; -1 = positional, 0x10032c10). The DOS
  * mixer (MW2.EXE's AIL, 0x79110) scales a channel by (volume + 1) / 128 and the pan by table 0xa42e0 T[i] = 2i (i <= 62)
@@ -57,7 +58,7 @@ void sfx_play_at_h(sfx *s, int index, float dx, float dz, float listener_yaw, in
  * their pan is mirrored (DOSBox: an LRM explosion straight ahead with the view glanced right is heard on the right).
  * Volume and delay by the 3D distance */
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half);
-void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks);
+void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks, int rate);
 /* GBL 0x41840 selects the playback rate of a positional sound from 0xa7a10. */
 static inline int sfx_pitch_rate(unsigned roll)
 {
@@ -121,8 +122,8 @@ void sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, float volume)
 void sfx_stop_pcm(sfx *s, const unsigned char *pcm);
 /* set the volume (EFFECTS-scaled) and pan of every voice playing this buffer (a positional loop) */
 void sfx_pcm_level(sfx *s, const unsigned char *pcm, float volume, float pan);
-/* set the playback rate (Hz) of every voice playing this buffer (AIL_set_sample_playback_rate) */
-void sfx_pcm_rate(sfx *s, const unsigned char *pcm, int rate);
+/* Update an ambient loop's DOS volume (0..100), pan, and playback rate. */
+void sfx_update_objloop(sfx *s, const unsigned char *pcm, int level, float pan, int rate);
 /* Music: called from the audio thread to add `frames` stereo float frames into out. */
 typedef void (*sfx_music_fn)(void *user, float *out, int frames);
 void sfx_set_music(sfx *s, sfx_music_fn fn, void *user);

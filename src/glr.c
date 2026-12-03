@@ -1643,26 +1643,10 @@ int32_t glr_dos_cos(int32_t a) { return dos_cos(a); }
 int32_t glr_dos_atan2(int32_t a, int32_t b) { return dos_atan2(a, b); }
 static void dos_cam_rows(float yaw_deg, float pitch_deg, float roll_deg, int64_t rows[3][3])
 {
-    int32_t a = (int32_t)lrint(-(double)pitch_deg * 65536.0), b = (int32_t)lrint((double)yaw_deg * 65536.0), cr = (int32_t)lrint((double)roll_deg * 65536.0), m[9];
-    int i;
-    for (i = 0; i < 9; i++) m[i] = (i % 4 == 0) ? 0x20000000 : 0;   /* 0x3b4c1 */
-    /* (GBL 0x3bfb2: a lone angle as a plain rotation, else the mode-0 products) */
-    if (a == 0 && b == 0) { if (cr != 0) { m[4] = m[0] = dos_cos(cr); m[3] = dos_sin(cr); m[1] = -m[3]; } }
-    else if (a == 0 && cr == 0) { m[8] = m[0] = dos_cos(b); m[2] = dos_sin(b); m[6] = -m[2]; }
-    else if (b == 0 && cr == 0) { m[8] = m[4] = dos_cos(a); m[7] = dos_sin(a); m[5] = -m[7]; }
-    else {   /* mode 0 */
-        int64_t cA = dos_cos(a), cB = dos_cos(b), cC = dos_cos(cr), sA = dos_sin(a), sB = dos_sin(b), sC = dos_sin(cr);
-        m[0] = (int32_t)(dos_r29(cC * cB) + dos_r29(dos_r29(sC * sA) * sB));
-        m[3] = (int32_t)dos_r29(cA * sC);
-        m[6] = (int32_t)(dos_r29(dos_r29(cB * sC) * sA) - dos_r29(cC * sB));
-        m[2] = (int32_t)dos_r29(cA * sB);
-        m[5] = (int32_t)-sA;
-        m[8] = (int32_t)dos_r29(cA * cB);
-        m[1] = (int32_t)dos_r29((int64_t)m[5] * m[6] - (int64_t)m[3] * m[8]);   /* 0x3b078(m, 1) */
-        m[4] = (int32_t)dos_r29((int64_t)m[8] * m[0] - (int64_t)m[6] * m[2]);
-        m[7] = (int32_t)dos_r29((int64_t)m[2] * m[3] - (int64_t)m[0] * m[5]);
-    }
-    for (i = 0; i < 3; i++) { rows[i][0] = m[i]; rows[i][1] = m[3 + i]; rows[i][2] = m[6 + i]; }   /* the transpose */
+    int32_t m[9];
+    dos_rotation((int32_t)lrint(-(double)pitch_deg * 65536.0), (int32_t)lrint((double)yaw_deg * 65536.0),
+                 (int32_t)lrint((double)roll_deg * 65536.0), m);
+    for (int i = 0; i < 3; i++) { rows[i][0] = m[i]; rows[i][1] = m[3 + i]; rows[i][2] = m[6 + i]; }
 }
 void glr_dos_cam_rows(float yaw_deg, float pitch_deg, float roll_deg, int64_t rows[3][3]) { dos_cam_rows(yaw_deg, pitch_deg, roll_deg, rows); }
 void glr_dos_vertex(const mech3d_part *p, const wtb_vertex *v, int32_t out[3]) { dl_vertex(p, v, out); }
@@ -2062,6 +2046,13 @@ static void glr_dos_records(glr *r, int li)
     }
 }
 
+static int glr_dos_split(const glr *r)
+{
+    static int split = -1;
+    if (split < 0) split = getenv("MW2_DOS_SPLIT") ? atoi(getenv("MW2_DOS_SPLIT")) != 0 : 1;
+    return split && r->F.u_dos != 0 && r->prog == RB_PROG_WORLD_DOSCLIP && rb_backend() != RB_GPU_OPENGL;
+}
+
 /* the list for this frame and each listed polygon's depth (L->drank: GL NDC z; 3 for a polygon not listed) */
 static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3], const float eye_gl[3], int w, int h,
                          const int sh[2], uint32_t zoom_raw, uint32_t zoom, int near4, float far_cm, const float *mvp, const float *view)
@@ -2215,11 +2206,12 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
             }
         }
     }
+    const int build_spans = glr_dos_split(r);
     for (li = 0; li < GLR_LAYERS; li++) {
         glr_layer *L = &r->layer[li];
         L->drank_n = L->dl_pn;
         L->dl_up = 1;
-        if (rb_backend() != RB_GPU_OPENGL) glr_dos_records(r, li);   /* (the OpenGL 1.2 build fills on the CPU: none) */
+        if (build_spans) glr_dos_records(r, li);
         else { for (k = 0; k < L->dl_pn + GLR_PIT_MAX; k++) L->drank[L->dl_pn + k] = -1.0f; L->drec_n = 0; }
         rb_buf_data(L->drank_buf, L->drank, (size_t)(2 * L->dl_pn + GLR_PIT_MAX) * sizeof *L->drank);
         if (L->drec_n > 0) rb_buf_data(L->drec_buf, L->drec, (size_t)L->drec_n * 4 * sizeof *L->drec);
@@ -2663,11 +2655,9 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
          * records cannot reproduce, anything not listed - with the per-pixel fill (RB_PROG_WORLD_DOSCLIP). The same pixels;
          * 1.0.0 - 1.0.6 worked every polygon out again for every pixel (an M4 Pro at 3600 x 2260: 7 fps). The OpenGL 1.2
          * build fills on the CPU: one pass */
-        static int split = -1;
         const int keep = r->prog;
-        int pass, two;
-        if (split < 0) split = getenv("MW2_DOS_SPLIT") ? atoi(getenv("MW2_DOS_SPLIT")) != 0 : 1;   /* (0: testing, one pass) */
-        two = split && keep == RB_PROG_WORLD_DOSCLIP && L->dl_up && rb_backend() != RB_GPU_OPENGL;
+        const int two = L->dl_up && glr_dos_split(r);
+        int pass;
         for (pass = two ? 1 : 0; pass <= (two ? 2 : 0); pass++) {
             r->D.u_clip_pass = pass;
             r->prog = pass == 1 ? RB_PROG_WORLD_DOS : keep;

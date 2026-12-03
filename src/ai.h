@@ -70,6 +70,8 @@ enum { AIP_DEFLT, AIP_FDEFEND, AIP_FDESTROY, AIP_FLEAVE, AIP_FRECON, AIP_LDEFEND
 int  ai_load(ai_library *lib, prj_archive *a);
 const char *ai_state_name(int s);
 
+struct ai_mind;
+
 /* The world as one AI mech sees it. Distances in cm, angles in degrees (game yaw). */
 typedef struct {
     int   has_enemy;         /* an enemy (the player) exists and is alive */
@@ -98,6 +100,9 @@ typedef struct {
     float jet_fuel;          /* jet fuel, ticks (controller +0xc0; manoeuvre 5 ends under 1, 0x1001ea40) */
     float enemy_height;      /* target's height, cm (for "target above me", 0x10020090) */
     int   pilot_level;       /* GPS 1-4 (engine +0x159); < 4 enables jump-to-turn (0x10020950) */
+    int   avoiding;          /* an obstacle turn is active (GBL unit +0x18e) */
+    int (*attack_avoid)(void *context, struct ai_mind *mind, float bearing, float turn, float throttle);
+    void *avoid_context;
     /* condition references (engine 0x10011d20 -> 0x10013400 / 0x10013a50: the rule's cond_ref is an iterator) */
     int   commanded;         /* +0x152 & 3: a commanded mate - condition 7 returns 0 (0x10012fd0) */
     int   c7_ok;             /* condition 7 (0x10012fd0 -> 0x10012de0): a pick exists (nearest enemy not already attacked
@@ -115,7 +120,7 @@ typedef struct {
     int   moving;            /* controller +0x88 != 0 (0x1001ea40's out-of-weapons test) */
 } ai_view;
 
-typedef struct {
+typedef struct ai_mind {
     int   state, prev_state;
     int   target;            /* 1 = engaged with the enemy, 0 = none */
     int   counter;           /* saved state depth (GBL unit +0x13c) */
@@ -158,6 +163,7 @@ typedef struct {
     float thr_servo;         /* current throttle c[0x13] as a fraction of full (servo +0x44, T 36.2 ticks) */
     float spd_servo;         /* servoed drive speed c[0xb], cm/s (servo +0x24 toward c[10]) */
     float leg_srv;           /* the leg turn servo's value c[0xf], deg/s (GBL +0x34, T 0.3 s = 54 ticks, toward the demand c[0xe]) */
+    float throttle_demand;    /* throttle after the controller applies drive damage */
     int32_t speed_demand, leg_demand;   /* controller outputs for the next movement pass, 16.16 */
     int gait_events;             /* animation events pending the unit controller */
     float flight_attempt[3];    /* class 2 velocity for other units' contact tests, cm/tick */
@@ -225,7 +231,8 @@ void ai_save_assignment(ai_mind *m);
 void ai_leave_attack(ai_mind *m, int *flank_slots);
 /* The target reacts to a launch warning at GBL 0x2e7ed. The relative bearing
  * is in degrees, and side_free tests a 50 m sidestep (-1 left, +1 right). */
-void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx);
+void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx,
+                            unsigned (*roll)(void *ctx, unsigned limit), void *roll_ctx);
 /* The nav steering (GBL 0x22ce0, the AI's and the player's autopilot): err = bearing - heading in degrees (-180..180)
  * -> the leg input +0xc (819.2 = full), in whole degrees as DOS does */
 float ai_nav_turn(float err);

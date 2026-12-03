@@ -67,6 +67,7 @@ typedef struct {
 #define ANIM_EV_STEP 1   /* entered a key flagged 0x800 (a foot coming down: +0x80 bit 3) */
 #define ANIM_EV_SLOW 2   /* entered a key flagged 0x10 (+0x80 bit 1) */
 int   anim_key_time(int gait, int rate);
+int   anim_walk_request(float throttle, int reverse, int current, int *gait);
 void  anim_player_init(anim_player *p, int rate);
 /* airborne (engine 0x10019310 0x10019df2: the feet more than the centre height c[0x33] over the ground) or the jets firing
  * with fuel (0x1001a180 0x1001a688) clears object +0x80 bit 0 every frame: call before anim_player_step, which then only
