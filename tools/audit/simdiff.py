@@ -44,6 +44,45 @@ class ShimHeat(ctypes.Structure):
                [('seq_ticks', ctypes.c_float), ('heat', ctypes.c_float)]
 
 @test
+def masc_check(rep, rnd, n):
+    """GBL rolls only after 182 elapsed ticks and adds a quarter of current heat on failure."""
+    e = gblemu.Emu()
+    unit, control, difficulty = e.alloc(0x100), e.alloc(0x140), e.alloc(8)
+    frame = e.alloc(0x80) + 0x50
+    e.w32(control, unit)
+    e.w8(unit + 0x80, 2)
+    e.w32(DIFPTR, difficulty)
+    e.stub(0x5a8ce)
+    e.stub(0x11020)
+    e.stub(0x41740, pops=4)
+    check = lib('msim').shim_masc_check
+    I3 = ctypes.c_int32 * 3
+    check.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint32, I3)
+    for elapsed in (0, 181, 182, 183, 184, 365):
+        for offline, invulnerable in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            for roll in (11, 12, 59):
+                checked = rnd.randint(0, 3000)
+                tick = checked + elapsed
+                heat = rnd.randint(0, 80 * 65536)
+                draws = []
+                e.stub(0x4af60, lambda em: draws.append(em.reg('eax')) or roll)
+                e.w32(NOW, tick)
+                e.w32(0xa66a8, checked)
+                e.w32(0xa6688, 1)
+                e.w32(control + 0xa4, 1 if offline else 2)
+                e.w32(control + 0x9c, heat)
+                e.w8(difficulty + 1, invulnerable)
+                e.run(0x28298, 0x28389, esi=control, ebp=frame)
+                want = (e.r32(0xa6688) == 0, e.r32(0xa66a8), len(draws), e.r32(control + 0x9c))
+                seed = ((roll << 16) - 12345) * pow(1103515245, -1, 1 << 32) % (1 << 32)
+                state = I3()
+                malfunction = bool(check(tick, checked, offline, invulnerable, heat, seed, state))
+                actual = (malfunction, *state)
+                rep.check(actual == want and draws in ([], [60]),
+                          f'elapsed {elapsed}, roll {roll}, offline {offline}, invulnerable {invulnerable}: DOS {want}, port {actual}')
+
+
+@test
 def heat_state(rep, rnd, n):
     """GBL 0x252b0 (the per-frame heat: sinking, warning, shutdown sequence, shutdown, restart) vs combat_tick, for the
     player, with the override path's roll kept out (heat_override_roll checks it): random frames of 1-20 whole ticks and
@@ -255,13 +294,15 @@ def servo_step(rep, rnd, n):
     (T / ticks units of 1/65536 a frame)"""
     e = gblemu.Emu(); L = lib('msim')
     L.shim_servo.restype = ctypes.c_float; L.shim_servo.argtypes = [ctypes.c_float] * 4
+    L.shim_angle_servo.restype = ctypes.c_float
+    L.shim_angle_servo.argtypes = (ctypes.c_float, ctypes.c_float, ctypes.c_int32, ctypes.c_int32)
     for case in range(n * 4):
         T = rnd.choice([36, 54, 91, 109])
         sv = e.alloc(16); now = 1000
         v0 = rnd.randint(-0x5a0000, 0x5a0000)
         e.w32(sv, now); e.w32(sv + 8, v0); e.w32(sv + 12, T)
-        pv = v0 / 65536.0
-        worst = 0
+        pv = exact = v0 / 65536.0
+        worst = worst_exact = 0
         for f in range(60):
             if f % 15 == 0: tgt = rnd.randint(-0x5a0000, 0x5a0000); e.w32(sv + 4, tgt)
             t = rnd.choice([1, 3, 4, 6, 9, 14, 20])
@@ -269,8 +310,11 @@ def servo_step(rep, rnd, n):
             e.call(0x4a9d0, eax=sv)
             dv = e.rs32(sv + 8) / 65536.0
             pv = L.shim_servo(pv, tgt / 65536.0, float(T), float(t))
+            exact = L.shim_angle_servo(exact, tgt / 65536.0, T, t)
             worst = max(worst, abs(dv - pv))
+            worst_exact = max(worst_exact, abs(dv - exact))
         rep.check(worst < 0.01, 'T %d: worst |dos - port| %.5f (16.16 units %.0f)' % (T, worst, worst * 65536))
+        rep.check(worst_exact == 0, f'T {T}: 16.16 angle servo differed by {worst_exact:.7f} degrees')
         e.reset_data()
 
 @test
@@ -510,6 +554,189 @@ def ordnance_and_effects(rep, rnd, n):
                           f'weapon {weapon}, flags {flags:#x}, slots {slots}: got {got} with life {lifetime.value}')
     rep.check(L.shim_blast_expiry() == 9, 'the final blast frame must damage the structure before expiry')
     rep.check(L.shim_headless_unit_impact() == 1, 'headless unit impact must start and age its explosion')
+    rep.check(L.shim_effect_expiry_order() == 1, 'impacts see the old slot until the effect pass')
+    frame, slot = e.alloc(0x80) + 0x40, e.alloc(0x28)
+    spec = 0xb0d04 + 0xe * 0x2c
+    for ticks in (1, 3, 6, 22, 36):
+        for after_pass in (0, 1):
+            e.w32(TICKS, ticks)
+            e.run(0x523a1, 0x523b5, ebp=frame, eax=spec, edi=slot)
+            if not after_pass:
+                e.run(0x527b3, 0x527c0, esi=slot)
+            expected = e.r32(slot + 0x14)
+            actual = L.shim_effect_lifetime(ticks, after_pass)
+            rep.check(actual == expected, (ticks, after_pass, expected, actual))
+    impact = L.shim_structure_damage
+    impact.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int))
+    entry, obj = e.alloc(0x60), e.alloc(0x60)
+    thing = 0x106410
+    e.stub(0x371e0, ret=obj)
+    e.stub(0x52c00)
+    for type_ in (0xa0, 0xb0, 0xb6):
+        e.w16(obj + 2, type_)
+        for hp in (0, 1, 40):
+            for damage in (0, 1, 39, 40, 255):
+                effects = []
+                e.stub(0x52040, lambda em: effects.append(em.reg('edx')) or 0, pops=28)
+                e.w16(thing, 0)
+                e.w32(thing + 8, hp)
+                e.call(0x52cd0, eax=entry, edx=damage, stack=(0,))
+                want = (e.rs32(thing + 8), effects[0] if effects else -1)
+                effect_type = ctypes.c_int()
+                actual = (impact(hp, type_, damage, ctypes.byref(effect_type)), effect_type.value)
+                rep.check(actual == want, f'structure {type_:#x} hp {hp}, damage {damage}: DOS {want}, port {actual}')
+
+@test
+def aim_convergence(rep, rnd, n):
+    """The eye's yaw and controller pitch form a fixed-point convergence ray."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    unit, control, eye, ray = (e.alloc(size) for size in (0x200, 0x200, 0x200, 0x40))
+    e.w32(unit + 0x20, control)
+    e.w32(unit + 0x44, eye)
+    def rotation(em):
+        em.w32(em.reg('edx'), eye_pitch)
+        em.w32(em.reg('ebx'), yaw)
+        em.w32(em.reg('ecx'), roll)
+        return 0
+    def position(em):
+        for reg, value in zip(('edx', 'ebx', 'ecx'), origin):
+            em.w32(em.reg(reg), value)
+        return 0
+    e.stub(0x1e190, rotation)
+    e.stub(0x1e1b0, position)
+    I3, I6 = ctypes.c_int32 * 3, ctypes.c_int32 * 6
+    point = lib('msim').shim_aim_point
+    point.argtypes = (ctypes.c_int32, ctypes.c_int32, I3, ctypes.c_int32, I6)
+    angles = [(0, 0), (45 << 16, -30 << 16), (-30 << 16, 15 << 16), (90 << 16, 0)]
+    angles += [(rnd.randint(-46080, 46080) * 256, rnd.randint(-15360, 15360) * 256) for _ in range(n)]
+    for yaw, pitch in angles:
+        origin = tuple(rnd.randint(-200000, 200000) for axis in range(3))
+        eye_pitch, roll = (rnd.randint(-60, 60) << 16 for _ in range(2))
+        distance = rnd.randint(2000, 150000)
+        e.w32(control + 0x1c, -pitch)
+        e.call(0x545e0, eax=unit, edx=ray)
+        e.call(0x1dcf0, eax=ray, edx=distance)
+        expected = tuple(e.rs32(ray + offset) for offset in (36, 40, 44, 12, 16, 20))
+        actual = I6()
+        point(yaw, pitch, I3(*origin), distance, actual)
+        rep.check(tuple(actual) == expected, (yaw, pitch, origin, distance, expected, tuple(actual)))
+
+
+@test
+def aim_hull(rep, rnd, n):
+    """The full DOS ray reports its integer contact range against a unit piece."""
+    e = gblemu.Emu()
+    root, piece, ray, found = (e.alloc(0x80) for _ in range(4))
+    e.w32(0xa5f6c, root)
+    e.w32(root + 0x10, piece)
+    e.w16(piece + 2, 0x100)
+    e.w16(piece + 0x14, 1)
+    e.w8(piece + 0x24, 6)
+    I3, I4 = ctypes.c_int32 * 3, ctypes.c_int32 * 4
+    hull = lib('msim').shim_aim_sphere
+    hull.argtypes = (I3, I3, I4)
+    cases = [((0, 0, 65536), (0, 0, z, 400)) for z in (-400, 0, 399, 400, 401, 9000, 150300, 150400)]
+    for _ in range(n):
+        angle = rnd.uniform(-math.pi, math.pi)
+        pitch = rnd.uniform(-1.0, 1.0)
+        direction = tuple(round(x * 65536) for x in (math.sin(angle) * math.cos(pitch), math.sin(pitch), math.cos(angle) * math.cos(pitch)))
+        along = rnd.randint(250, 150200)
+        centre = tuple(round(x * along / 65536) + rnd.randint(-5000, 5000) for x in direction)
+        cases.append((direction, (*centre, rnd.randint(300, 6500))))
+    for direction, model in cases:
+        eye = tuple(rnd.randint(-50000, 50000) for _ in range(3))
+        sphere = tuple(eye[i] + model[i] for i in range(3)) + (model[3],)
+        for axis, component in enumerate(sphere):
+            e.w32(piece + 0x34 + 4 * axis, component)
+        e.call(0x1daf0, eax=ray, edx=eye[0], ebx=eye[1], ecx=eye[2], stack=(*direction, 150000))
+        hit = e.call(0x1c640, eax=ray, edx=found, ebx=0)
+        expected = e.call(0x1db90, eax=ray) if hit else -1
+        actual = hull(I3(*eye), I3(*direction), I4(*sphere))
+        rep.check(actual == expected, (eye, direction, sphere, expected, actual))
+
+
+@test
+def flight_drive(rep, rnd, n):
+    """Class 2 drive acceleration and steering use the DOS fixed-point values."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    frame, control, unit, inputs = (e.alloc(0x200) for _ in range(4))
+    frame += 0x80
+    e.w32(frame + 0x7e, control)
+    e.w32(control, unit)
+    e.w32(unit + 0x4c, inputs)
+    I2, I5 = ctypes.c_int32 * 2, ctypes.c_int32 * 5
+    drive = lib('msim').shim_flight_drive
+    drive.argtypes = (ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, I2, I5)
+    drive.restype = None
+    cases = [(10485763, 169400, 53687088, 24, (0, 0))]
+    cases += [(0, speed, -53687091, ticks, (4095, -4096))
+              for speed in (-10000, -32, -31, 31, 32, 9999, 10000, 900000) for ticks in (0, 6, 44, 45, 81)]
+    cases += [(rnd.randint(-180 << 16, 180 << 16), rnd.randint(-900000, 900000),
+               rnd.randint(-819 << 16, 819 << 16), rnd.randint(1, 80),
+               (rnd.randint(-900000, 900000), rnd.randint(-900000, 900000))) for _ in range(n)]
+    for yaw, speed, turn, ticks, velocity in cases:
+        e.w32(TICKS, ticks)
+        e.w32(control + 0x2c, speed)
+        e.w32(inputs + 0xc, turn)
+        sine = e.call(0x3b2c8, eax=yaw)
+        cosine = e.call(0x3b338, eax=yaw)
+        e.w32(unit + 0xbc, sine >> 13)
+        e.w32(unit + 0xb8, cosine >> 13)
+        for grounded in (0, 1):
+            e.w32(unit + 0x78, grounded)
+            e.w32(frame + 0x76, 0)
+            for axis, ctl_off, pos_off, velocity_off in ((0, 0xf8, 0x1a, 0x2e), (1, 0x100, 0x4a, 0x36)):
+                e.w32(control + ctl_off, velocity[axis])
+                e.w32(frame + pos_off, 0)
+                e.w32(frame + velocity_off, velocity[axis])
+            e.run(0x26e17, 0x27054, ebp=frame, eax=unit, esi=0)
+            e.run(0x272fa, 0x2738c, ebp=frame, esi=e.reg('esi'))
+            e.run(0x28063, 0x280f0, ebp=frame, esi=control)
+            expected = tuple(e.rs32(frame + offset) for offset in (0x2e, 0x36, 0x1a, 0x4a)) + (e.rs32(control + 0x38),)
+            actual = I5()
+            drive(yaw, speed, turn, ticks, grounded, I2(*velocity), actual)
+            rep.check(tuple(actual) == expected, (yaw, speed, turn, ticks, grounded, velocity, expected, tuple(actual)))
+
+
+@test
+def effect_audio(rep, rnd, n):
+    """Ground-impact sound is probabilistic and the jet cue replaces the normal sound on one burn frame."""
+    e = gblemu.Emu()
+    frame, unit, control = e.alloc(0x80) + 0x40, e.alloc(0x200), e.alloc(0x200)
+    sounds = []
+    e.stub(0x39ec0)
+    e.stub(0x417e0, lambda em: sounds.append(em.reg('ecx')) or 0, pops=4)
+    e.stub(0x41740, lambda em: sounds.append(em.reg('eax')) or 0, pops=4)
+    sound = lib('msim').shim_effect_sound
+    sound.argtypes = (ctypes.c_int, ctypes.c_uint32)
+    for type_ in list(range(36)) + [9] * n:
+        seed = rnd.getrandbits(32)
+        roll = (((seed * 1103515245 + 12345) >> 16) & 0x7fff) % 100
+        e.stub(0x4af60, ret=roll)
+        e.w32(frame - 4, 0xb0d04 + type_ * 0x2c)
+        sounds.clear()
+        e.run(0x5260d, 0x5265b, ebp=frame)
+        expected = sounds[0] if sounds else -1
+        actual = sound(type_, seed)
+        rep.check(actual == expected, (type_, roll, expected, actual))
+    e.w32(control, unit)
+    e.w32(PLAYER, 0)
+    for who in (0, 1):
+        e.w32(unit + 4, who)
+        for ticks in (1, 6, 22, 36):
+            for fuel in (400, 455 - ticks - 1, 455 - ticks, 455 - ticks + 1, 454, 455, 456):
+                sounds.clear()
+                e.w32(control + 0xc4, fuel)
+                e.w32(TICKS, ticks)
+                e.run(0x28ef9, 0x28f57, ebp=frame, esi=control)
+                actual = lib('msim').shim_jet_sound(int(who == 0), fuel, ticks)
+                rep.check(sounds == [actual], (who, fuel, ticks, sounds, actual))
+    state = (ctypes.c_int32 * 2)()
+    lib('msim').shim_idle_jet_sound(state)
+    rep.check(tuple(state) == (0xdf, 1400), ('AI burning jets between shots', tuple(state)))
+
 
 @test
 def player_missile_lock(rep, rnd, n):
@@ -682,11 +909,16 @@ def projectile_step(rep, rnd, n):
     step.restype = ctypes.c_float
     frame = e.alloc(0x88)
     shot = e.alloc(0x58)
+    I3 = ctypes.c_int32 * 3
+    shot_frame = lib('msim').shim_shot_frame
+    shot_frame.argtypes = (ctypes.c_int, ctypes.c_int, I3, I3, I3)
+    shot_frame.restype = None
     pos_offsets = (0x46, 0x4a, 0x4e)
     vel_offsets = (0x3a, 0x5a, 0x42)
     e.w32(frame + 0x7e, shot)
     # Slow forward motion with small corrections in opposite directions.
     cases = [(ticks, (10 << 16, -1, 1), (-23, -1, 1)) for ticks in (0, 1, 5, 17, 36)]
+    cases += [(ticks, (560201, -145, 224585), (0, 0, 0)) for ticks in (37, 53, 143)]
     # Live PETE frames from DOSBox, with the torpedo initially unguided and then under guidance.
     cases += [(35, (-28880, 8410, 646150), (0, 0, 0)),
               (34, (-7570, 2200, 652940), (-520, 406, -231))]
@@ -696,7 +928,7 @@ def projectile_step(rep, rnd, n):
         cases.append((rnd.randint(1, 48), velocities, accelerations))
     for ticks, velocities, accelerations in cases:
         e.w32(frame + 0x56, ticks)
-        positions = tuple(rnd.randint(-200000, 200000) for _ in range(3))
+        positions = (2000, 10000, -3000) if not any(accelerations) else tuple(rnd.randint(-200000, 200000) for _ in range(3))
         for axis in range(3):
             e.w32(frame + pos_offsets[axis], positions[axis])
             e.w32(frame + vel_offsets[axis], velocities[axis])
@@ -708,43 +940,108 @@ def projectile_step(rep, rnd, n):
             want = (e.rs32(frame + pos_offsets[axis]) - positions[axis], e.rs32(frame + vel_offsets[axis]) / 65536)
             got = (delta, next_velocity.value)
             rep.check(got == want, 'ticks %d axis %d: dos %s port %s' % (ticks, axis, want, got))
+        if not any(accelerations):
+            end = I3()
+            shot_frame(22, ticks, I3(*positions), I3(*velocities), end)
+            expected = tuple(e.rs32(frame + offset) for offset in pos_offsets)
+            rep.check(tuple(end) == expected, f'{ticks}-tick laser step: DOS {expected}, port {tuple(end)}')
+
+    # MARO's large laser projectiles before and after the DOS frame.
+    for ticks, start, velocity, expected in (
+        (21, (40446, 507, -32448), (-18141480, 358120, 479360), (34632, 621, -32295)),
+        (22, (40444, 504, -32451), (-18164440, 318920, 426720), (34346, 611, -32308)),
+        (21, (40443, 502, -32454), (-18181800, 288680, 386120), (34616, 594, -32331)),
+    ):
+        end = I3()
+        shot_frame(22, ticks, I3(*start), I3(*velocity), end)
+        rep.check(tuple(end) == expected, f'large laser at {start}: DOS {expected}, port {tuple(end)}')
 
 
 @test
-def torpedo_guidance(rep, rnd, n):
-    """GBL 0x51cd0 torpedo steering, including distances at the 100 cm proximity threshold."""
+def projectile_pool_order(rep, rnd, n):
+    """GBL visits active projectiles in the mission pool's global slot order."""
+    e = gblemu.Emu()
+    visits = []
+    table = 0x1657a8
+    slots = (191, 32, 33)
+    for index in slots:
+        e.w32(table + index * 0x58 + 0x30, 1)
+        e.w32(table + index * 0x58 + 0x3c, 1)
+    e.w32(TICKS, 1)
+
+    def visit(em):
+        index = em.reg('eax')
+        visits.append(index)
+        if index == 32:
+            em.w32(table + index * 0x58 + 0x3c, 0)
+
+    e.stub(0x516b0, visit)
+    e.call(0x51660)
+    e.call(0x51660)
+    I5 = ctypes.c_int32 * 5
+    order = lib('msim').shim_projectile_pool_order
+    order.argtypes = (I5,)
+    actual = I5()
+    order(actual)
+    rep.check(list(actual) == visits, f'DOS {visits}, port {list(actual)}')
+
+    e.reset_data()
+    player, friendly, slot, weapon = (e.alloc(0x200) for _ in range(4))
+    e.w32(PLAYER, 0)
+    e.w32(0x10a390, player)
+    e.w32(0x10a394, friendly)
+    e.w32(player + 4, 0)
+    e.w32(friendly + 4, 1)
+    e.w32(player + 0x48, 1)
+    e.w32(friendly + 0x48, 1)
+    e.w32(slot + 0x20, 0xffffffff)
+    e.w32(weapon + 0x10, 0x7fffffff)
+    e.w32(weapon + 0x24, 1)
+    for unit in (player, friendly):
+        rep.check(e.call(0x53820, eax=unit, edx=weapon, ebx=slot) == 1,
+                  'a full pool still completes the weapon release')
+    full = (ctypes.c_int32 * 4)()
+    lib('msim').shim_full_projectile_pool(full)
+    expected = (0, 0, e.r16(0xb6f93), e.r16(0xb6faa))
+    rep.check(tuple(full) == expected, f'full pool counters: DOS {expected}, port {tuple(full)}')
+
+
+@test
+def missile_guidance(rep, rnd, n):
+    """GBL 0x51cd0 missile and torpedo steering at and beyond the proximity threshold."""
     e = gblemu.Emu()
     e.stub(0x1e350, ret=0, pops=4)
     e.stub(0x3b475, ret=0)
     e.stub(0x3b347, ret=0)
-    guidance = lib('msim').shim_torpedo_guidance
+    guidance = lib('msim').shim_missile_guidance
     F3 = ctypes.c_float * 3
-    guidance.argtypes = (F3, F3, F3, F3, ctypes.c_int)
+    guidance.argtypes = (F3, F3, F3, F3, ctypes.c_int, ctypes.c_int)
     slot, target = e.alloc(0x58), e.alloc(0x5c)
     e.w32(0x10a390 + 4 * 4, target)
     e.w32(slot + 0x34, 4)
     e.w32(slot + 0x38, 0x200)
-    e.w32(slot + 4, 0x10)
     cases = [(99, 3, 4), (99, 4, 4), (100, 0, 3), (100, -4, 3), (101, 0, 0)]
     cases += [tuple(rnd.randint(-20000, 20000) for _ in range(3)) for _ in range(n)]
     for i, offset in enumerate(cases):
         ticks = (0, 1, 6, 18, 37, 45)[i % 6]
         e.w32(TICKS, ticks)
-        e.w32(slot + 0x3c, 0)
         origin = tuple(rnd.randint(-100000, 100000) for _ in range(3))
         centre = tuple(o + d for o, d in zip(origin, offset))
         velocity = [0, 0, 0] if i % 8 == 0 else [rnd.randint(-40 << 16, 40 << 16) for _ in range(3)]
         accel = [rnd.randint(-65536, 65536) for _ in range(3)]
-        for j in range(3):
-            e.w32(slot + 0x0c + 4 * j, velocity[j])
-            e.w32(slot + 0x18 + 4 * j, accel[j])
-            e.w32(target + 0x50 + 4 * j, centre[j])
-        e.call(0x51cd0, eax=slot, edx=origin[0], ebx=origin[1], ecx=origin[2])
-        want = (int(bool(e.r8(slot + 0x3d) & 0x80)), tuple(e.rs32(slot + 0x18 + 4 * j) for j in range(3)))
-        out = F3(*(a / 65536 for a in accel))
-        prox = guidance(F3(*origin), F3(*centre), F3(*(v / 65536 for v in velocity)), out, ticks)
-        got = (prox, tuple(int(a * 65536) for a in out))
-        rep.check(got == want, 'ticks %d offset %s: dos %s port %s' % (ticks, offset, want, got))
+        for torpedo in (0, 1):
+            e.w32(slot + 4, torpedo * 0x10)
+            e.w32(slot + 0x3c, 0)
+            for j in range(3):
+                e.w32(slot + 0x0c + 4 * j, velocity[j])
+                e.w32(slot + 0x18 + 4 * j, accel[j])
+                e.w32(target + 0x50 + 4 * j, centre[j])
+            e.call(0x51cd0, eax=slot, edx=origin[0], ebx=origin[1], ecx=origin[2])
+            want = (int(bool(e.r8(slot + 0x3d) & 0x80)), tuple(e.rs32(slot + 0x18 + 4 * j) for j in range(3)))
+            out = F3(*(a / 65536 for a in accel))
+            prox = guidance(F3(*origin), F3(*centre), F3(*(v / 65536 for v in velocity)), out, ticks, torpedo)
+            got = (prox, tuple(int(a * 65536) for a in out))
+            rep.check(got == want, f'torpedo {torpedo}, ticks {ticks}, offset {offset}: DOS {want}, port {got}')
 
 
 @test
@@ -840,6 +1137,29 @@ def class2_contact(rep, rnd, n):
         port_state = tuple(state) if hit else ()
         rep.check((hit, port_state) == (dos_hit, dos_state),
                   'destination %s: dos %s/%s port %s/%s' % (after, dos_hit, dos_state, hit, port_state))
+
+    # Move the other unit first and end exactly on the shared contact surface.
+    e.w32(0x10a390, other)
+    e.w32(0x10a394, own)
+    e.w32(own + 4, 1)
+    e.w32(other + 4, 0)
+    e.w32(own_ctl + 0xec, 5000)
+    e.w32(other_ctl + 0xec, 5000)
+    reciprocal = lib('msim').shim_reciprocal_flight_contact
+    reciprocal.argtypes = (ctypes.c_int, I3, I3)
+    other_v = (22461, 14004, -148320)
+    for partner in (-1, 1):
+        e.w32(other + 0x7c, partner)
+        for axis, value in enumerate((0, 15000, 0)):
+            e.w32(other + 0x50 + 4 * axis, value)
+            e.w32(other_ctl + 0x104 + 4 * axis, other_v[axis])
+            e.w32(own_ctl + 0x104 + 4 * axis, 0)
+            e.w32(dest + 4 * axis, (0, 25000, 0)[axis])
+        dos_hit = e.call(0x20320, eax=own_ctl, edx=dest, ebx=dest + 4, ecx=dest + 8, stack=(found,))
+        actual = I3()
+        port_hit = reciprocal(partner, I3(*other_v), actual) >= 0
+        rep.check(port_hit == bool(dos_hit) and (not dos_hit or tuple(actual) == other_v),
+                  ('reciprocal contact', partner, dos_hit, port_hit, tuple(actual)))
 
 
 def load_target_geometry_tables(e):
@@ -971,6 +1291,172 @@ def ai_fire_deadline(rep, rnd, n):
 
 
 @test
+def ai_aim_inputs(rep, rnd, n):
+    """The firing controller writes quantized yaw and pitch angles."""
+    e = gblemu.Emu()
+    unit, inputs = e.alloc(0x200), e.alloc(0x50)
+    e.w32(unit + 0x4c, inputs)
+    e.w32(unit + 0x156, 2)
+    e.w32(NOW, 1)
+    I2 = ctypes.c_int32 * 2
+    aim = lib('ai').shim_ai_aim
+    aim.argtypes = (ctypes.c_int32, ctypes.c_int32, I2)
+    aim.restype = None
+    cases = [(yaw, pitch) for yaw in (-0xb40000, -0x2d00, -1, 0, 1, 0x2d00, 0xb40000)
+             for pitch in (-0x400000, -0xf00, -1, 0, 1, 0xf00, 0x400000)]
+    cases.extend((rnd.randint(-0xb40000, 0xb40000), rnd.randint(-0x5a0000, 0x5a0000)) for _ in range(n))
+    for yaw, pitch in cases:
+        e.w32(unit + 0xd8, pitch)
+        e.call(0x2eb60, eax=unit, edx=yaw)
+        expected = (e.rs32(inputs + 4), -e.rs32(inputs))
+        out = I2()
+        aim(yaw, pitch, out)
+        rep.check(tuple(out) == expected, f'angles {(yaw, pitch)}: DOS {expected}, port {tuple(out)}')
+
+
+@test
+def attack_open(rep, rnd, n):
+    """GBL enters the opening manoeuvre before it changes controls or requests fire."""
+    e = gblemu.Emu()
+    unit, inputs, control = e.alloc(0x200), e.alloc(0x60), e.alloc(0x100)
+    e.w32(unit + 0x20, control)
+    e.w32(unit + 0x4c, inputs)
+    e.w8(unit + 0x170, 0xff)
+    e.w32(inputs + 8, 512)
+    e.w32(inputs + 12, 100 * 65536)
+    calls = []
+    for address in (0x2cb80, 0x2ced0, 0x2d4e0, 0x2eb60):
+        e.stub(address, lambda em, addr=address: calls.append(addr) or 0)
+    e.call(0x2c590, eax=unit)
+    I3 = ctypes.c_int32 * 3
+    open_attack = lib('ai').shim_attack_open
+    open_attack.argtypes = (I3,)
+    out = I3()
+    actual = (open_attack(out), *out)
+    expected = (e.r8(unit + 0x170), e.r32(inputs + 8), e.r32(inputs + 12), e.r8(inputs + 0x25))
+    rep.check(actual == expected and calls == [0x2cb80, 0x2ced0],
+              f'DOS {expected}, calls {calls}, port {actual}')
+
+    e.stubs.pop(0x2ced0, None)
+    e.stub(0x22b50)
+    e.stub(0x23420)
+    e.stub(0x236d0)
+    I8 = ctypes.c_int32 * 8
+    attack_exit = lib('ai').shim_attack_exit
+    attack_exit.argtypes = (ctypes.c_int, I8)
+    for manoeuvre in (0, 1, 4, 5, 7, 8, 10, 11, 12):
+        e.w16(unit + 0x146, 3)
+        e.w8(unit + 0x170, manoeuvre)
+        e.w8(unit + 0x171, 0xff)
+        e.w32(inputs, 12 << 16)
+        e.w32(inputs + 4, 30 << 16)
+        e.w32(inputs + 12, 100 << 16)
+        e.w8(inputs + 0x1d, 1)
+        e.w8(inputs + 0x25, 1)
+        e.w8(inputs + 0x2f, int(manoeuvre in (8, 10)))
+        e.call(0x22d90, eax=unit)
+        expected = (e.r8(unit + 0x170), e.r8(unit + 0x171),
+                    e.rs32(inputs + 12), e.r8(inputs + 0x25),
+                    e.rs32(inputs + 4), e.rs32(inputs), e.r8(inputs + 0x1d),
+                    e.r8(inputs + 0x2f))
+        out = I8()
+        attack_exit(manoeuvre, out)
+        rep.check(tuple(out) == expected, f'exit from manoeuvre {manoeuvre}: DOS {expected}, port {tuple(out)}')
+
+
+@test
+def attack_finish(rep, rnd, n):
+    """The approach handler issues its controls before the absolute deadline ends it."""
+    e = gblemu.Emu()
+    unit, inputs, control = e.alloc(0x200), e.alloc(0x60), e.alloc(0x100)
+    e.w32(unit + 0x20, control)
+    e.w32(unit + 0x4c, inputs)
+    e.w32(unit + 0x1a8, 15000)
+    for address in (0x2ddc0, 0x22b50, 0x2de80, 0x2eb60, 0x2e600):
+        e.stub(address)
+    I4 = ctypes.c_int32 * 4
+    finish = lib('ai').shim_attack_finish
+    finish.argtypes = (ctypes.c_int32,) * 5 + (I4,)
+    for deadline in (0, 799, 800, 801):
+        for distance in (4000, 10000, 17000, 50000):
+            for degrees in (-63, -24, 0, 18, 80):
+                now, bearing, turn = 800, degrees << 16, -230 << 16
+                e.w32(0xa5c44, now)
+                e.w8(unit + 0x170, 0)
+                e.w32(unit + 0x172, 0)
+                e.w32(unit + 0x176, deadline)
+                e.w32(unit + 0xc0, distance)
+                e.w32(unit + 0xd4, bearing)
+                e.w32(inputs + 8, 256)
+                e.w32(inputs + 12, turn)
+                e.call(0x2c590, eax=unit)
+                expected = (0, e.r8(unit + 0x170), e.r32(inputs + 8), e.rs32(inputs + 12))
+                result = I4()
+                finish(now, deadline, distance, bearing, turn, result)
+                rep.check(tuple(result)[:3] == expected[:3] and abs(result[3] - expected[3]) <= 8,
+                          f'deadline {deadline}, distance {distance}, bearing {degrees}: DOS {expected}, port {tuple(result)}')
+
+
+@test
+def ai_rule_stack(rep, rnd, n):
+    """An accepted rule transition clears the saved state before the next mission order."""
+    e = gblemu.Emu()
+    unit = e.alloc(0x200)
+    e.stub(0x23580, lambda em: int(em.reg('edx') in (2, 3)))
+    e.stub(0x22d90)
+    e.stub(0x22080)
+    e.stub(0x22ef0, lambda em: em.w16(unit + 0x146, em.reg('edx')))
+    e.stub(0x21ce0)
+    step = lib('ai').shim_ai_rule_stack
+    step.argtypes = (ctypes.c_int,) * 3
+    for depth in (0, 1):
+        for action, entry in enumerate((0x229b0, 0x229c0, 0x229e0)):
+            for next_state in (2, 3, 7):
+                e.w16(unit + 0x13c, depth)
+                e.w16(unit + 0x146, 2)
+                e.call(entry, eax=unit)
+                e.call(0x235e0, eax=unit, edx=next_state, ecx=0)
+                expected = e.r16(unit + 0x146) << 8 | e.r16(unit + 0x13c)
+                actual = step(depth, action, next_state)
+                rep.check(actual == expected, f'depth {depth}, action {action}, next {next_state}: DOS {expected:#x}, port {actual:#x}')
+
+    def enter(em):
+        em.w16(unit + 0x146, em.reg('edx'))
+        em.w16(unit + 0x14a, em.reg('ebx'))
+
+    e.stub(0x22ef0, enter)
+    A5, A6 = ctypes.c_int32 * 5, ctypes.c_int32 * 6
+    pop = lib('ai').shim_ai_pop
+    pop.argtypes = (A5, A5, ctypes.c_int, A6)
+    orders = ((2, 0x200, (2, -1, 0, 1, 0)),
+              (3, 0x202, (3, 1, 0, 1, 0)),
+              (7, 0x412, (7, -2, 0x40012, 0, 0)),
+              (8, 0x108, (8, -2, 0x10008, 0, 1)))
+    e.stub(0x23580, ret=1)
+    for index, (state, target, first) in enumerate(orders):
+        state2, target2, second = orders[(index + 1) % len(orders)]
+        for push_twice in (False, True):
+            e.w16(unit + 0x13c, 0)
+            e.w16(unit + 0x146, state)
+            e.w16(unit + 0x14a, target)
+            e.call(0x229e0, eax=unit)
+            if push_twice:
+                e.w16(unit + 0x146, state2)
+                e.w16(unit + 0x14a, target2)
+                e.call(0x229e0, eax=unit)
+            e.w16(unit + 0x146, 3)
+            e.w16(unit + 0x14a, 0x233)
+            dos = e.call(0x22a40, eax=unit)
+            saved_state, saved_target, restored = orders[(index + int(push_twice)) % len(orders)]
+            expected = (saved_state, saved_target, 0)
+            actual = (e.r16(unit + 0x146), e.r16(unit + 0x14a), e.r16(unit + 0x13c))
+            out = A6()
+            result = pop(A5(*first), A5(*second), push_twice, out)
+            rep.check(actual == expected and result == dos and tuple(out) == (*restored, 0),
+                      f'pop after {index} and optional second push {push_twice}: DOS {actual}, port {tuple(out)}')
+
+
+@test
 def startup_random_table(rep, rnd, n):
     """The DOS startup calls share the seeded 127-entry table and wrap its cursor."""
     e = gblemu.Emu()
@@ -990,12 +1476,115 @@ def startup_random_table(rep, rnd, n):
 
 @test
 def ordered_target(rep, rnd, n):
-    """A lancemate's attack order takes precedence over its earlier focus."""
+    """Player and mission assignments take precedence over nearby alternatives."""
     select = lib('msim').shim_ordered_target
     select.argtypes = (ctypes.c_int,) * 3
     for order, target, destroyed, expected in ((0, -1, 0, 1), (2, 2, 0, 2), (2, 2, 1, -2), (2, -1, 0, -2), (2, 3, 0, -2)):
         actual = select(order, target, destroyed)
         rep.check(actual == expected, f'order {order}, target {target}, destroyed {destroyed}: expected {expected}, port {actual}')
+    for destroyed, expected in ((0, 2), (1, -2)):
+        actual = select(-1, 2, destroyed)
+        rep.check(actual == expected, f'mission assignment, destroyed {destroyed}: expected {expected}, port {actual}')
+
+
+@test
+def ai_sighting(rep, rnd, n):
+    """Condition 7 can select BRAN's invisible turret root, including while it is held."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    units = [e.alloc(0x200) for _ in range(4)]
+    root = e.alloc(0x90)
+    for slot, (unit, group, alliance, x, z) in enumerate(zip(units, (0, 1, 2, 1), (0, 1, 0, 1),
+                                                           (-26045, -22261, -17000, 0), (4900, 8736, 8160, 0))):
+        e.w32(0x10a390 + slot * 4, unit)
+        e.w32(unit + 4, slot)
+        e.w32(unit + 8, group)
+        e.w32(unit + 0x40, root)
+        e.w32(unit + 0x50, x)
+        e.w32(unit + 0x58, z)
+        e.w8(0x10ced9 + 0x26 * group, alliance)
+    e.w32(PLAYER, 0)
+    e.w32(0xa6658, len(units))
+    e.w32(0xe5944, 0)
+    e.w32(0xa62d0, 1)
+    e.w32(0xa6720, 0)
+    e.stub(0x1e150, ret=1)
+
+    def roster(em):
+        out = em.reg('edx')
+        em.w32(out, units[1])
+        em.w32(out + 4, units[3])
+        return 2
+
+    e.stub(0x24270, roster)
+    select = lib('msim').shim_sighting
+    select.argtypes = (ctypes.c_int,) * 5
+    offsets = [(-17000, 8160), (-22261, 3736)]
+    offsets.extend((-22261 + rnd.randrange(-8000, 8001), 8736 + rnd.randrange(-8000, 8001)) for _ in range(n))
+    e.w16(units[3] + 0x14a, 0x202)
+    for x, z in offsets:
+        e.w32(units[2] + 0x50, x)
+        e.w32(units[2] + 0x58, z)
+        for groupmate, (state, flags) in enumerate(((0, 0x400), (2, 0x400), (2, 0x410))):
+            e.w16(units[3] + 0x146, state)
+            e.w16(units[3] + 0x14, flags)
+            for destroyed, radius in ((0, 25000), (0, 5300), (1, 25000)):
+                e.w16(units[2] + 0x14, 0xc10 | (4 if destroyed else 0))
+                e.w32(units[1] + 0x15e, radius)
+                dos = e.call(0x226d0, eax=units[1], edx=0x4201, ebx=-1) & 0xffff
+                expected = dos & 0xff if dos & 0x200 else -1
+                actual = select(x, z, destroyed, radius, groupmate)
+                rep.check(actual == expected, f'turret at {(x, z)}, destroyed {destroyed}, radius {radius}, groupmate {groupmate}: DOS {expected}, port {actual}')
+
+
+@test
+def objective_range(rep, rnd, n):
+    """GBL 0x16280 measures mission reach from the unit object centre in 3D."""
+    e = gblemu.Emu()
+    leader, target, ref = e.alloc(0x200), e.alloc(0x200), e.alloc(2)
+    nav, roster, table = 0x10a480, 0x10a390, 0x10cecc
+    e.w32(PLAYER, 0)
+    e.w32(roster, leader)
+    e.w32(roster + 4, target)
+    e.w32(table, 0)
+    e.w32(table + 0x26, 0)
+    e.stub(0x41740, pops=4)
+    point = (0, 0, 0)
+
+    def thing_centre(em):
+        for register, axis in (('edx', 0), ('ebx', 1), ('ecx', 2)):
+            em.w32(em.reg(register), point[axis])
+
+    e.stub(0x37210, thing_centre)
+    I3 = ctypes.c_int32 * 3
+    reach = lib('msim').shim_objective_range
+    reach.argtypes = (ctypes.c_int, ctypes.c_int, I3, I3, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+    start = (1635, 850, -7881)
+    for axis, coordinate in enumerate(start):
+        e.w32(leader + 0x50 + 4 * axis, coordinate)
+    for side in (0, 1):
+        for kind in (1, 2, 4):
+            e.w16(ref, kind << 8 | (kind == 2))
+            cases = [((0, height, 0), radius) for radius in (0, 3000, 20000)
+                     for height in (radius or 20000, (radius or 20000) + 1, -(radius or 20000))]
+            cases += [((12000, 16000, z), 20000) for z in (0, 1, -1)]
+            cases.extend((tuple(rnd.randint(-22000, 22000) for _ in range(3)), rnd.choice((0, 3000, 20000)))
+                         for _ in range(n))
+            for delta, radius in cases:
+                point = tuple(a + b for a, b in zip(start, delta))
+                for axis, coordinate in enumerate(point):
+                    e.w32(target + 0x50 + 4 * axis, coordinate)
+                    e.w32(nav + 0x18 + 4 * axis, coordinate)
+                e.w32(nav + 0x10, radius)
+                for shown, online in ((0, 1), (1, 0), (1, 1)):
+                    e.w32(nav, shown)
+                    e.w16(nav + 0x24, 0)
+                    e.w16(leader + 0x14, 0x2000 if online else 0)
+                    e.w32(PLAYER, side + 1 if side else 0)
+                    dos = e.call(0x16280, eax=ref, edx=side)
+                    expected = dos | (2 if e.r16(nav + 0x24) & 0x20 else 0)
+                    port = reach(side, kind, I3(*start), I3(*point), radius, shown, online)
+                    rep.check(port == expected, f'leader table {side} target {kind}, delta {delta}, radius {radius}: DOS {expected}, port {port}')
 
 
 @test
@@ -1025,15 +1614,50 @@ def ordered_structure(rep, rnd, n):
 
 
 @test
+def volley_warning_roll(rep, rnd, n):
+    """The AI's volley start rolls before checking its weapon or target type."""
+    e = gblemu.Emu()
+    controller, shooter, mate, slot = (e.alloc(size) for size in (0x200, 0x200, 0x200, 0x68))
+    e.w32(controller, shooter)
+    e.w32(shooter + 0x10, 2)
+    e.w32(0x10a390 + 4 * 2, mate)
+    e.stub(0x2e6d0, ret=0)
+    launch = lib('msim').shim_volley_warning_roll
+    launch.argtypes = (ctypes.c_int,) * 4 + (ctypes.c_uint,)
+    launch.restype = ctypes.c_uint
+    for level in (1, 2, 3, 8):
+        for weapon in (0, 20, 21, 22, 32):
+            for dos_target, target in ((0x200, -1), (0x202, 1), (0x411, -2)):
+                for started in (0, 1):
+                    seed = expected = rnd.getrandbits(32)
+
+                    def roll(em):
+                        nonlocal expected
+                        expected = (expected * 1103515245 + 12345) & 0xffffffff
+                        return ((expected >> 16) & 32767) % em.reg('eax')
+
+                    e.stub(0x4af60, roll)
+                    e.w8(shooter + 0x19c, 4 if level <= 2 else 0)
+                    e.w32(shooter + 0xdc, dos_target)
+                    e.w32(slot + 4, weapon)
+                    if started:
+                        e.call(0x2e750, eax=slot, edx=controller)
+                    actual = launch(level, weapon, target, started, seed)
+                    rep.check(actual == expected, f'level {level} weapon {weapon}, target {dos_target:#x}, started {started}: DOS {expected:#x}, port {actual:#x}')
+
+
+@test
 def boss_group_fire(rep, rnd, n):
     """The group-fire boss starts every ready weapon in its default group without changing selection."""
     e = gblemu.Emu()
     controller, table = e.alloc(0x200), e.alloc(0x68 * 14)
     e.w32(controller + 0x54, table)
-    e.stub(0x2e750, lambda em: 0)
+    slots = []
+    e.stub(0x2e750, lambda em: slots.append((em.reg('eax') - table) // 0x68) or 0)
     I = ctypes.POINTER(ctypes.c_int)
     calc = lib('combat').shim_group_trigger
-    calc.argtypes = (I, I, ctypes.c_int, ctypes.c_int)
+    masks = ctypes.c_uint32 * 2
+    calc.argtypes = (I, I, ctypes.c_int, ctypes.c_int, masks)
     for _ in range(n):
         count = rnd.randint(2, 14)
         weapons = [0] + [rnd.choice((0, 11, 25, 28, 32)) for _ in range(count - 1)]
@@ -1045,12 +1669,16 @@ def boss_group_fire(rep, rnd, n):
             e.w32(slot, 1 if i < count else -1)
             e.w32(slot + 4, weapons[i] if i < count else -1)
             e.w32(slot + 8, states[i] if i < count else -1)
+        slots.clear()
         e.call(0x54030, eax=controller)
         expected = (e.r32(controller + 0xb0), tuple(e.rs32(table + 0x68 * i + 8) for i in range(count)))
         array = ctypes.c_int * count
         out = array(*states)
-        actual = (calc(array(*weapons), out, count, 0), tuple(out))
-        rep.check(actual == expected, f'loadout {weapons}, states {states}: DOS {expected}, port {actual}')
+        pushes = masks()
+        actual = (calc(array(*weapons), out, count, 0, pushes), tuple(out))
+        desired_pushes = (sum(1 << slot for slot in slots), 0)
+        rep.check(actual == expected and tuple(pushes) == desired_pushes,
+                  f'loadout {weapons}, states {states}: DOS {expected}/{desired_pushes}, port {actual}/{tuple(pushes)}')
 
 
 @test
@@ -1133,6 +1761,47 @@ def actor_contact_retry(rep, rnd, n):
 
 
 @test
+def avoid_geometry(rep, rnd, n):
+    """Centred probes and the autopilot's wall probes use the original endpoints."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    actor, control, matrix, ray = (e.alloc(0x200) for _ in range(4))
+    e.w32(actor + 0x20, control)
+    e.stub(0x1e790, ret=matrix)
+    I3, I6 = ctypes.c_int32 * 3, ctypes.c_int32 * 6
+    port = lib('msim')
+    port.shim_avoid_probe.argtypes = (I3, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_int, I6)
+    port.shim_avoid_probe.restype = None
+    for i in range(max(1, n)):
+        position = tuple(rnd.randint(-300000, 300000) for _ in range(3))
+        yaw = rnd.randint(-180 << 16, 180 << 16)
+        radius = rnd.choice((450, 545, 600, 2500, 4500, 15000))
+        e.w32(control + 0xec, radius)
+        vx, vz = (0, 0) if i == 0 else tuple(rnd.randint(-1500000, 1500000) for _ in range(2))
+        e.call(0x3c31b, stack=(matrix, 0, yaw, 0, 0, 0, 0))
+        for axis, value in enumerate(position):
+            e.w32(matrix + 0x24 + axis * 4, value)
+            e.w32(actor + 0x50 + axis * 4, value)
+        for mech in (0, 1):
+            e.w32(actor, 1 if mech else 2)
+            e.w32(control + 0xf8, vx)
+            e.w32(control + 0x100, vz)
+            e.run(0x2deea, 0x2df62, eax=control, esi=actor)
+            length = e.rs32(actor + 0x190) * 5000 >> 16
+            actual = port.shim_avoid_length(vx, vz, mech)
+            rep.check(actual == length, ('probe length', vx, vz, mech, length, actual))
+        for side in (-1, 1):
+            for step in range(4):
+                for offset in (0, 1):
+                    e.call(0x2e230, eax=actor, edx=ray, ebx=side, ecx=step, stack=(length, offset))
+                    expected = tuple(e.rs32(ray + axis * 4) for axis in range(6))
+                    points = I6()
+                    port.shim_avoid_probe(I3(*position), yaw, length, side, step, radius if offset else 0, points)
+                    rep.check(tuple(points) == expected,
+                              ('probe endpoints', yaw, length, side, step, offset, expected, tuple(points)))
+
+
+@test
 def avoid_deadline(rep, rnd, n):
     """GBL 0x2de80 expires a remembered obstacle on the mission clock."""
     e = gblemu.Emu()
@@ -1141,26 +1810,53 @@ def avoid_deadline(rep, rnd, n):
     e.w32(actor + 4, 4)
     e.w32(actor + 0x20, control)
     e.w32(actor + 0x4c, inputs)
-    e.w32(control + 0x88, 525)
     e.stub(0x2e230, pops=8)
     e.stub(0x1c640)
     e.stub(0x233f0)
     check = lib('msim').shim_avoid_deadline
-    check.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int))
+    controls_type = ctypes.c_int32 * 2
+    check.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int),
+                      controls_type)
     check.restype = None
     for _ in range(n):
         due = rnd.randint(100, 50000)
         for tick in (due - 1, due, due + rnd.randint(1, 800)):
-            e.w32(NOW, tick)
-            e.w32(actor + 0x186, 1)
-            e.w32(actor + 0x18a, due)
-            e.w16(actor + 0x18e, 1)
-            e.w32(inputs + 8, 256)
-            e.call(0x2de80, eax=actor)
-            deadline, side = ctypes.c_int32(due), ctypes.c_int(1)
-            check((tick * 1000 + 181) // 182, ctypes.byref(deadline), ctypes.byref(side))
-            expected = (e.r32(actor + 0x18a), e.rs16(actor + 0x18e))
-            rep.check((deadline.value, side.value) == expected, f'tick {tick} deadline {due}: DOS {expected}, port {(deadline.value, side.value)}')
+            for reverse, immobile, old_side in ((0, 0, 1), (1, 0, 1), (0, 1, 1), (0, 0, 0)):
+                e.w32(NOW, tick)
+                e.w32(actor + 0x186, old_side)
+                e.w32(actor + 0x18a, due)
+                e.w16(actor + 0x18e, old_side)
+                e.w32(control + 0x88, 0 if immobile else 525)
+                previous = (rnd.randint(-500, 500) * 65536, 256 if old_side else 0)
+                e.w32(inputs + 8, previous[1])
+                e.w32(inputs + 12, previous[0])
+                e.w8(inputs + 0x2f, reverse)
+                avoidance = e.call(0x2de80, eax=actor)
+                deadline, side = ctypes.c_int32(due), ctypes.c_int(old_side)
+                controls = controls_type(*previous)
+                check((tick * 1000 + 181) // 182, reverse, immobile, ctypes.byref(deadline), ctypes.byref(side), controls)
+                expected = (e.r32(actor + 0x18a), e.rs16(actor + 0x18e), *(previous if avoidance else (60 * 65536, 512)))
+                actual = (deadline.value, side.value, *controls)
+                rep.check(actual == expected, (tick, due, reverse, immobile, old_side, expected, actual))
+
+
+@test
+def avoid_turn_side(rep, rnd, n):
+    """GBL 0x2e360 turns away from the collision centre using the DOS bearing."""
+    e = gblemu.Emu()
+    actor, entry = e.alloc(0x200), e.alloc(0x50)
+    port = lib('msim').shim_avoid_turn_side
+    port.argtypes = (ctypes.c_int32, ctypes.c_int32, ctypes.c_int32)
+    cases = [(x, z, h * 65536) for x, z in ((0, 1), (0, -1), (0, 0), (1, 0), (-1, 0))
+             for h in (-360, -180, -90, 0, 90, 180, 360)]
+    cases += [(rnd.randint(-40000, 40000), rnd.randint(-40000, 40000), rnd.randint(-360 * 65536, 360 * 65536)) for _ in range(n * 5)]
+    for x, z, heading in cases:
+        e.w32(actor + 0x60, heading)
+        e.w32(entry + 0x34, x)
+        e.w32(entry + 0x3c, z)
+        dos = e.call(0x2e360, eax=actor, edx=entry, stack=(0,))
+        actual = port(x, z, heading)
+        rep.check(actual == dos, f'x {x}, z {z}, heading {heading}: DOS {dos}, port {actual}')
 
 
 @test
@@ -1214,7 +1910,7 @@ def ams_intercept(rep, rnd, n):
     e.stub(0x2e750, ret=0)
     I3 = ctypes.c_int32 * 3
     ams = lib('msim').shim_ams
-    ams.argtypes = (I3, I3, ctypes.c_int, ctypes.c_uint32, I3)
+    ams.argtypes = (I3, I3, ctypes.c_int, ctypes.c_uint32, ctypes.c_int, I3)
     ams.restype = ctypes.c_uint32
     slot = 0x1657a8
     unit, controller, weapon, object_ = [e.alloc(0x100) for _ in range(4)]
@@ -1244,10 +1940,315 @@ def ams_intercept(rep, rnd, n):
         e.call(0x54940, eax=unit, edx=controller, ebx=weapon)
         e.call(0x54bb0, eax=unit)
         want = (int(e.r32(weapon + 8) == 2), e.rs32(slot + 0x54), int(bool(e.r8(slot + 0x3d) & 0x80)))
-        got = I3()
-        port_rng = ams(I3(*centre), I3(*velocity), threshold, seed, got)
-        rep.check(tuple(got) == want and port_rng == dos_rng,
-                  f'{centre}, {velocity}, {threshold}: DOS {want} rng {dos_rng}, port {tuple(got)} rng {port_rng}')
+        for class_ in range(4) if i < 11 else (i % 4,):
+            got = I3()
+            port_rng = ams(I3(*centre), I3(*velocity), threshold, seed, class_, got)
+            rep.check(tuple(got) == want and port_rng == dos_rng,
+                      f'class {class_}, {centre}, {velocity}, {threshold}: DOS {want} rng {dos_rng}, port {tuple(got)} rng {port_rng}')
+
+
+@test
+def weapon_frame_clock(rep, rnd, n):
+    """A release uses the integer frame clock and an already-empty slot fires nothing."""
+    e = gblemu.Emu()
+    frame, slot, unit = e.alloc(0x80) + 0x40, e.alloc(0x68), e.alloc(0x200)
+    data = 0xafecc + 32 * 0x68
+    interval = e.r32(data + 0x58)
+    e.w32(frame - 4, data)
+    e.w32(unit + 0x48, 1)
+    release = lib('combat').shim_volley_clock
+    release.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float)
+    for ticks in (0, 1, 2, 6, 11, 23, 42, interval):
+        for elapsed in (0, interval - 1, max(0, interval - ticks)):
+            e.w32(TICKS, ticks)
+            e.w32(slot + 0x10, elapsed)
+            due = elapsed + ticks >= interval
+            e.run(0x535e6, 0x53602 if due else 0x537d4, ebp=frame, edi=slot)
+            expected = e.r32(frame - 8) >= interval
+            for delta in (-0.08, 0.08):
+                dt = max(0, ticks + delta) / 182.0
+                actual = release(elapsed, ticks, 1, dt)
+                rep.check(actual == expected, f'elapsed {elapsed}, frame {ticks}, dt {dt}: DOS {expected}, port {actual}')
+    e.w32(slot + 0x20, 0)
+    expected = e.call(0x53820, eax=unit, ebx=slot) != 0
+    actual = release(interval - 1, 1, 0, 1.0 / 182.0)
+    rep.check(actual == expected, f'empty slot: DOS {expected}, port {actual}')
+
+
+@test
+def pulse_repeat(rep, rnd, n):
+    """The last pulse checks all inputs. The repeat deadline checks the selection and group inputs."""
+    e = gblemu.Emu()
+    frame, ctrl, obj, inputs, slots = (e.alloc(size) for size in (0x80, 0x200, 0x200, 64, 2 * 0x68))
+    frame += 0x40
+    spec = 0xafecc + 26 * 0x68
+    refire, interval, count = (e.r32(spec + offset) for offset in (0x54, 0x58, 0x2c))
+    e.w32(frame - 4, spec)
+    e.w32(ctrl, obj)
+    e.w32(ctrl + 0x54, slots)
+    e.w32(obj + 0x4c, inputs)
+    e.w32(PLAYER, 0)
+    e.w32(obj + 4, 1)
+    releases = []
+    e.stub(e.r32(spec + 4), lambda em: releases.append(em.reg('ebx')) or 1)
+    e.stub(0x52010)
+    e.stub(0x41690, pops=4)
+    e.stub(0x41780, pops=8)
+    I4 = ctypes.c_int * 4
+    repeat = lib('combat').shim_pulse_repeat
+    repeat.argtypes = (ctypes.c_int,) * 7 + (I4,)
+    for state in (2, 3):
+        for selected in (0, 1):
+            for single in (0, 1):
+                for group in (0, 0x27, 0x28, 0x29, 0x2a):
+                    ticks = rnd.randint(1, interval)
+                    for early in (0, 1):
+                        now = 300 + ticks
+                        elapsed = (interval if state == 2 else refire) - ticks - early
+                        if elapsed < 0:
+                            continue
+                        shots = 1 if state == 2 else count
+                        e.w32(TICKS, ticks)
+                        e.w32(NOW, now)
+                        e.w32(ctrl + 0xb0, selected)
+                        e.w32(frame - 0x10, 0)
+                        e.w8(inputs + 0x25, single)
+                        for offset in range(0x27, 0x2b):
+                            e.w8(inputs + offset, int(offset == group))
+                        for offset, value in ((8, state), (0x10, elapsed if state == 2 else now - ticks - elapsed),
+                                              (0x20, -1), (0x24, shots)):
+                            e.w32(slots + offset, value)
+                        releases.clear()
+                        e.run(0x53520, 0x53804, edi=slots, esi=ctrl, ebp=frame)
+                        end, timer, remaining = (e.r32(slots + offset) for offset in (8, 0x10, 0x24))
+                        expected = (end, now - timer if end == 3 else timer, remaining, len(releases))
+                        actual = I4()
+                        repeat(state, elapsed, shots, selected, single, bool(group), ticks, actual)
+                        rep.check(expected == tuple(actual), (state, selected, single, group, early, expected, tuple(actual)))
+
+
+@test
+def missing_weapon_mount(rep, rnd, n):
+    """An unmounted weapon clears the fire latch when its first round is due."""
+    e = gblemu.Emu()
+    ctrl, obj, inputs, slots = (e.alloc(size) for size in (0x200, 0x200, 64, 14 * 0x68))
+    e.w32(ctrl, obj)
+    e.w32(ctrl + 0x54, slots)
+    e.w32(ctrl + 0xa4, 2)
+    e.w32(ctrl + 0xac, 1)
+    e.w32(obj + 4, 1)
+    e.w32(obj + 0x4c, inputs)
+    e.w32(PLAYER, 0)
+    e.w8(inputs + 0x25, 1)
+    e.stub(0x2e750)
+    for i in range(1, 14):
+        e.w32(slots + i * 0x68 + 4, -1)
+
+    output = ctypes.c_int32 * 5
+    release = lib('combat').shim_missing_weapon_mount
+    release.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, output)
+    for index in (2, 21, 24, 26, 32):
+        interval = e.r32(0xafecc + index * 0x68 + 0x58)
+        for _ in range(max(3, n // 5)):
+            ticks = rnd.randint(1, interval * 2)
+            ammo = rnd.choice((-1, 1, 7))
+            for offset, value in ((0, 1), (4, index), (8, 1), (0x10, 0), (0x20, ammo),
+                                  (0x24, 0), (0x28, 2)):
+                e.w32(slots + offset, value)
+            e.w32(ctrl + 0x110, 0)
+            e.w32(NOW, 5000)
+            e.w32(TICKS, ticks)
+            e.call(0x53200, eax=ctrl)
+            expected = (e.rs32(slots + 8), e.r32(slots + 0x24), e.rs32(slots + 0x20),
+                        e.r32(ctrl + 0x110) & 1, 0)
+            actual = output()
+            release(index, ticks, ammo, actual)
+            rep.check(tuple(actual) == expected, (index, ticks, ammo, expected, tuple(actual)))
+
+
+@test
+def player_trigger_order(rep, rnd, n):
+    """Process one trigger latch before recycling, including a switch from chain to group fire."""
+    e = gblemu.Emu()
+    ctrl, obj, inputs, slots = (e.alloc(size) for size in (0x200, 0x200, 64, 14 * 0x68))
+    e.w32(ctrl, obj)
+    e.w32(ctrl + 0x54, slots)
+    e.w32(ctrl + 0xa4, 2)
+    e.w32(ctrl + 0xac, 2)
+    e.w32(obj + 4, 1)
+    e.w32(obj + 0x4c, inputs)
+    e.w32(obj + 0xdc, 0x20d)
+    e.w32(PLAYER, 0)
+    e.stub(0x2e750)
+    e.stub(0x41740, pops=4)
+    e.stub(0x41780, pops=8)
+    e.stub(0x41690, pops=4)
+    e.stub(0x52010)
+    spec = 0xafecc + 2 * 0x68
+    e.stub(e.r32(spec + 4), ret=1)
+    refire, interval = (e.r32(spec + offset) for offset in (0x54, 0x58))
+    for i in range(2, 14):
+        e.w32(slots + i * 0x68 + 4, -1)
+    for _ in range(max(8, n // 4)):
+        ticks = rnd.randint(1, interval)
+        start = 5000
+        elapsed = refire - ticks
+        for i in (0, 1):
+            slot = slots + i * 0x68
+            for offset, value in ((0, i), (4, 2), (8, i), (0x10, start - elapsed if i == 0 else 0),
+                                  (0x18, 0), (0x1c, 0), (0x20, 100), (0x24, 0)):
+                e.w32(slot + offset, value)
+        e.w32(ctrl + 0x110, 0x80)
+        frames = [(0, 1, 0, ticks), (1, 0, 1, ticks), (0, 0, 0, ticks),
+                  (0, 0, 1, ticks), (1, 1, 0, ticks), (1, 0, 0, ticks)]
+        expected = []
+        for selected, single, group, ticks in frames:
+            start += ticks
+            e.w32(NOW, start)
+            e.w32(TICKS, ticks)
+            e.w32(ctrl + 0xb0, selected)
+            e.w8(inputs + 0x25, single)
+            e.w8(inputs + 0x27, group)
+            e.call(0x53200, eax=ctrl)
+            for i in (0, 1):
+                slot = slots + i * 0x68
+                state = e.rs32(slot + 8)
+                expected += [state, e.r32(slot + 0x24), e.r32(slot + 0x18) if state == 2 else 0]
+        args = (ctypes.c_int * (4 * len(frames)))(*(x for frame in frames for x in frame))
+        actual = (ctypes.c_int * len(expected))()
+        lib('combat').shim_player_trigger(args, len(frames), elapsed, actual)
+        for i, frame in enumerate(frames):
+            lo, hi = 6 * i, 6 * (i + 1)
+            rep.check(expected[lo:hi] == list(actual[lo:hi]), (frame, expected[lo:hi], list(actual[lo:hi])))
+
+
+@test
+def pulse_effects(rep, rnd, n):
+    """Each successful release flashes and the first-shot sound marker crosses weapon slots."""
+    e = gblemu.Emu()
+    ctrl, obj, inputs, slots, eye = (e.alloc(size) for size in (0x200, 0x200, 64, 14 * 0x68, 12))
+    e.w32(ctrl, obj)
+    e.w32(ctrl + 0x54, slots)
+    e.w32(ctrl + 0xa4, 2)
+    e.w32(obj + 4, 1)
+    e.w32(obj + 0x4c, inputs)
+    e.w32(PLAYER, 0)
+    e.w32(0xa795c, eye)
+    for i in range(2, 14):
+        e.w32(slots + i * 0x68 + 4, -1)
+    def released(em):
+        slot = em.reg('ebx')
+        return 0 if em.r32(slot + 0x20) == 1 else 1
+    e.stub(0x53820, released)
+    sounds, flashes = [], []
+    e.stub(0x41690, lambda em: sounds.append(em.reg('ecx')) or 0, pops=4)
+    e.stub(0x52010, lambda em: flashes.append(em.reg('eax')) or 0)
+    for _ in range(n * 5):
+        ticks = rnd.choice((1, 8, 12, 22, 51))
+        data = []
+        for i, weapon in enumerate(rnd.sample((0, 2, 4, 25, 26), 2)):
+            spec = 0xafecc + weapon * 0x68
+            interval, count = (e.r32(spec + offset) for offset in (0x58, 0x2c))
+            age, remaining = rnd.choice((0, 1, interval - 1)), rnd.choice((count, count, count - 1))
+            ammo = rnd.choice((1, 100, 100)) if e.r32(spec + 0x30) != 0xffffffff else -1
+            data.extend((weapon, age, remaining, ammo))
+            for offset, value in ((4, weapon), (8, 2), (0x10, age), (0x20, ammo), (0x24, remaining)):
+                e.w32(slots + i * 0x68 + offset, value)
+        flashes.clear()
+        sounds.clear()
+        e.w32(TICKS, ticks)
+        e.call(0x53200, eax=ctrl)
+        actual = (ctypes.c_int * 3)()
+        count = lib('combat').shim_pulse_effects((ctypes.c_int * 8)(*data), ticks, actual)
+        rep.check(len(flashes) == 2 * actual[0] and sounds == list(actual[1:1 + count]),
+                  (data, ticks, len(flashes), sounds, actual[0], list(actual[1:1 + count])))
+
+
+@test
+def projectile_armour_side(rep, rnd, n):
+    """GBL 0x51958 tests the fixed-point incoming bearing against the hull heading."""
+    e = gblemu.Emu()
+    rear = lib('msim').shim_projectile_rear
+    rear.argtypes = (ctypes.c_int32,) * 3
+    frame, shot, unit = (e.alloc(size) for size in (0x82, 0x58, 0x64))
+    e.w32(frame + 0x7e, shot)
+    e.w32(0x10a390, unit)
+    edge = (-90 << 16, 90 << 16)
+    cases = [(angle + offset, 0, 10000 << 16) for angle in edge for offset in (-1, 0, 1)]
+    cases += [(angle, vx, vz) for angle in (-350 << 16, 0, 350 << 16)
+              for vx, vz in ((0, 0), (0, -65536), (65536, 0), (0, 65536))]
+    cases += [(rnd.randint(-360 * 256, 360 * 256) * 256, rnd.randint(-200000000, 200000000),
+               rnd.randint(-200000000, 200000000)) for _ in range(n * 4)]
+    for heading, vx, vz in cases:
+        e.w8(frame + 0x63, 0)
+        e.w32(unit + 0x60, heading)
+        e.w32(shot + 0xc, vx)
+        e.w32(shot + 0x14, vz)
+        e.run(0x51945, 0x51998, ebp=frame, esi=0)
+        expected = e.r8(frame + 0x63) != 0
+        rep.check(rear(heading, vx, vz) == expected, (heading, vx, vz, expected))
+
+
+@test
+def ai_fire_line(rep, rnd, n):
+    """Check the torso's forward hemisphere and the first unit on the firing line."""
+    e = gblemu.Emu()
+    unit = e.alloc(0x200)
+    e.w32(unit + 0xd0, 20000)
+    e.stub(0x1c640)
+    sector = lib('msim').shim_fire_sector
+    sector.argtypes = (ctypes.c_int32,) * 3
+    cases = [(0, 0, angle + edge) for angle in (-90 << 16, 90 << 16) for edge in (-1, 0, 1)]
+    cases += [(0, -180 << 16, (180 << 16) + edge) for edge in (-1, 0, 1)]
+    cases.append((1500485, -10886095, 21617613))
+    cases += [(rnd.randint(0, 360 << 16), rnd.randint(-180 << 16, 180 << 16),
+               rnd.randint(0, 360 << 16)) for _ in range(n)]
+    for heading, twist, bearing in cases:
+        for offset, value in ((0x60, heading), (0x6c, twist), (0xd4, bearing)):
+            e.w32(unit + offset, value)
+        expected = e.call(0x2c2a0, eax=unit, edx=1)
+        actual = sector(heading, twist, bearing)
+        rep.check(actual == expected, (heading, twist, bearing, expected, actual))
+    fire = lib('msim').shim_fire_line_unit
+    for level in (1, 4, 5, 6):
+        for z in (10000, 28000):
+            rep.check(fire(level, z) == (level > 4 or z > 20000), (level, z))
+
+    debris = e.alloc(0x44)
+    e.w32(debris + 2, 0x50)
+    for offset in (0x60, 0x6c, 0xd4):
+        e.w32(unit + offset, 0)
+    I2 = ctypes.c_int32 * 2
+    fire_past = lib('msim').shim_fire_line_debris
+    fire_past.argtypes = (ctypes.c_int32, I2)
+
+    def hit_detached(em):
+        em.w32(em.reg('edx'), debris)
+        return 1
+
+    for z, blocked in ((10000, True), (28000, False)):
+        e.stub(0x1c640, hit_detached if blocked else None)
+        expected = e.call(0x2c2a0, eax=unit, edx=1)
+        trace = I2()
+        result = fire_past(z, trace)
+        rep.check(result == expected and tuple(trace) == ((3, 1) if blocked else (0, 0)),
+                  ('detached part', z, expected, result, tuple(trace)))
+
+
+@test
+def ai_finish_volley(rep, rnd, n):
+    """A queued round launches without a target and starts moving on the next frame."""
+    e = gblemu.Emu()
+    interval = e.r32(0xafecc + 21 * 0x68 + 0x58)
+    I5 = ctypes.c_int32 * 5
+    finish = lib('msim').shim_finish_ai_volley
+    finish.argtypes = (ctypes.c_int, I5)
+    for rounds in (0, 1):
+        state = I5()
+        shots = finish(rounds, state)
+        ages = (interval - 1, interval) if rounds else (-1, -1)
+        rep.check(shots == rounds and state[0] == 0 and state[1] == 0 and (state[2] > 0) == bool(rounds) and tuple(state[3:]) == ages,
+                  f'{rounds} rounds queued: launched {shots}, state {tuple(state)}')
 
 
 @test
@@ -1340,13 +2341,233 @@ def free_fall(rep, rnd, n):
 
 
 @test
+def cheat_blast(rep, rnd, n):
+    """Check the kaboom cheat's position, capped radius, duration, and wave damage."""
+    e = gblemu.Emu()
+    target, effect, geometry = (e.alloc(size) for size in (0x78, 0x70, 0x44))
+    e.w32(effect + 0x6c, geometry)
+    slot = 0x16af50 + 254 * 40
+    e.w32(slot + 0x24, 0x16)
+    e.stub(0x3f280)
+    e.stub(0x52040, pops=28)
+    damage = 0
+
+    def note_damage(em):
+        nonlocal damage
+        damage += (em.arg(0) * em.rs32(TICKS)) >> 2
+
+    e.stub(0x52900, note_damage, pops=8)
+    e.stub(0x52a70, pops=4)
+    e.stub(0x2c180, pops=4)
+    I3 = ctypes.c_int32 * 3
+    blast = lib('msim').shim_cheat_blast
+    blast.argtypes = (I3, ctypes.c_int32, ctypes.POINTER(ctypes.c_int32), ctypes.c_int32,
+                      ctypes.POINTER(ctypes.c_int32))
+    for _ in range(n):
+        p = tuple(rnd.randrange(-80000, 80000) for _ in range(3))
+        radius = rnd.choice((0, 75, 650, 4200))
+        ticks = [rnd.choice((1, 7, 30, 51, 701)) for _ in range(48)]
+        for axis, coord in enumerate(p):
+            e.w32(target + 0x50 + 4 * axis, coord)
+        e.w32(slot, effect if radius else 0)
+        e.w32(geometry + 0x40, radius)
+        e.call(0x53010, eax=target)
+        expected = [e.rs32(0x165778 + 4 * i) for i in range(3)] + [e.rs32(0x1657a4)]
+        damage = 0
+        for t in ticks:
+            e.w32(TICKS, t)
+            e.call(0x530d0)
+            expected.extend((e.rs32(0x165784), e.rs32(0xafec8), damage))
+        out = (ctypes.c_int32 * len(expected))()
+        blast(I3(*p), radius, (ctypes.c_int32 * len(ticks))(*ticks), len(ticks), out)
+        rep.check(tuple(out[:4]) == tuple(expected[:4]), (p, radius, expected[:4], out[:4]))
+        for i, t in enumerate(ticks):
+            at = 4 + i * 3
+            rep.check(out[at:at+3] == expected[at:at+3], (p, radius, i, t, expected[at:at+3], out[at:at+3]))
+
+
+@test
+def detached_damage(rep, rnd, n):
+    """The detached part pool takes direct and expanding area damage."""
+    e = gblemu.Emu()
+    part = e.alloc(0x78)
+    mesh = e.alloc(0x44)
+    row = 0x10eff4 + 17 * 3
+    e.write(0x10eff4, bytes(17 * 129))
+    e.w32(part + 0x6c, mesh)
+    e.w32(row + 1, part)
+    I3 = ctypes.c_int32 * 3
+    damage_part = lib('msim').shim_debris_damage
+    damage_part.argtypes = (I3, I3) + (ctypes.c_int32,) * 5
+    e.stub(0x2bb80, lambda em: em.w8(row, 0))
+    for i in range(n * 6):
+        impact = tuple(rnd.randrange(-10000, 10000) for _ in range(3))
+        radius, blast_radius = rnd.randint(50, 1200), rnd.randint(150, 8000)
+        x = rnd.choice((0, radius + blast_radius, radius + blast_radius - 1, radius + blast_radius + 1))
+        centre = (impact[0] + x, impact[1] + rnd.choice((0, 500)), impact[2])
+        ticks, rate = rnd.randint(1, 200), rnd.randrange(0, 65536)
+        point_damage = (rate * ticks + 32768) >> 16
+        direct = i % 2
+        if direct:
+            point_damage = rnd.randrange(1, 30) << 16
+        hp = rnd.choice((0x100000, point_damage, max(0, point_damage - 1), point_damage + 1))
+        e.w8(row, 1)
+        e.w32(row + 9, hp)
+        e.w32(mesh + 0x40, radius)
+        for axis, coordinate in enumerate(centre):
+            e.w32(mesh + 0x34 + 4 * axis, coordinate)
+        if direct:
+            e.call(0x2bc80, eax=3, edx=point_damage)
+        else:
+            e.w32(TICKS, ticks)
+            e.call(0x2c180, eax=impact[0], edx=impact[1], ebx=impact[2], ecx=blast_radius, stack=(rate,))
+        expected = e.rs32(row + 9) if e.r8(row) else -1
+        got = damage_part(I3(*centre), I3(*impact), radius, blast_radius, hp, point_damage, direct)
+        rep.check(got == expected, (centre, impact, radius, blast_radius, hp, point_damage, direct, expected, got))
+
+    projectile = lib('msim').shim_debris_projectile
+    projectile.argtypes = (ctypes.c_int32, I3)
+    for hp in (0x100000, 18 << 16, 20 << 16):
+        e.w8(row, 1)
+        e.w32(row + 9, hp)
+        e.call(0x2bc80, eax=3, edx=18 << 16)
+        expected = (0, e.rs32(row + 9) if e.r8(row) else -1, 0)
+        result = I3()
+        projectile(hp, result)
+        rep.check(tuple(result) == expected, (hp, expected, tuple(result)))
+
+
+@test
+def landing_damage(rep, rnd, n):
+    """GBL 0x2777b applies the fixed-point landing impact to both legs."""
+    e = gblemu.Emu()
+    frame, controller, difficulty = e.alloc(0x82), e.alloc(0xf4), e.alloc(8)
+    e.w32(frame + 0x7e, controller)
+    e.w32(DIFPTR, difficulty)
+    e.w8(difficulty + 3, 1)
+    hits = []
+    e.stub(0x265e0, lambda em: hits.append((em.reg('ebx'), gblemu.s32(em.reg('edx')))))
+    impact = lib('combat').shim_landing_impact
+    impact.argtypes = (ctypes.c_int32,)
+    cases = [-0x102762 + i for i in range(-64, 65)]
+    cases += [rnd.randint(-0x2000000, 0x200000) for _ in range(n * 3)]
+    for velocity in cases:
+        hits.clear()
+        e.w32(frame + 0x32, velocity)
+        e.run(0x2777b, 0x277c7, ebp=frame)
+        damage = impact(velocity)
+        want = [(8, damage), (7, damage)] if velocity < -0x102762 else []
+        rep.check(hits == want, f'{velocity}: DOS {hits}, port {want}')
+
+
+@test
+def landing_contact(rep, rnd, n):
+    """GBL sets ground contact at exact equality and clamps vertical motion below the surface."""
+    e = gblemu.Emu()
+    I4 = ctypes.c_int32 * 4
+    frame, controller, unit, difficulty = (e.alloc(size) for size in (0x82, 0xf4, 0xc0, 8))
+    e.w32(frame + 0x7e, controller)
+    e.w32(controller, unit)
+    e.w32(DIFPTR, difficulty)
+    e.stub(0x28f60)
+    step = lib('combat').shim_landing_contact
+    step.argtypes = (ctypes.c_int32,) * 3 + (I4,)
+    for _ in range(n):
+        velocity, ticks = rnd.randint(-3200000, -1000), rnd.randint(1, 45)
+        end_velocity = velocity - 1940 * ticks
+        for clearance in (-1, 0, 1):
+            e.w32(frame + 0x26, clearance)
+            e.w32(frame + 0x32, end_velocity)
+            e.run(0x276db, 0x277ec, ebp=frame, eax=unit, esi=clearance)
+            y = e.rs32(frame + 0x26)
+            want = y, e.rs32(frame + 0x32), end_velocity if y > clearance else 0, e.r32(unit + 0x78)
+            out = I4()
+            step(velocity, ticks, clearance, out)
+            rep.check(tuple(out) == want, f'{(velocity, ticks, clearance)}: DOS {want}, port {tuple(out)}')
+
+
+@test
+def jet_lift(rep, rnd, n):
+    """GBL 0x270a6 damps lift as the unit rises, then 0x2731a advances the vertical motion."""
+    e = gblemu.Emu()
+    I2 = ctypes.c_int32 * 2
+    lift = lib('combat').shim_jet_lift
+    lift.argtypes = (ctypes.c_int32,) * 6 + (I2,)
+    frame, controller, unit, controls = (e.alloc(size) for size in (0x82, 0xf4, 0xc0, 0x30))
+    e.w32(frame + 0x7e, controller)
+    e.w32(controller, unit)
+    e.w32(unit + 0x4c, controls)
+    cases = [(0, 1940, 6467, 2000, 0, 22), (99594, 1940, 6467, 2000, 0, 22),
+             (78765, 1940, 6467, 2000, 1, 22), (-76252, 1940, 6467, 2000, 1, 22)]
+    cases += [(rnd.randint(-1000000, 1000000), rnd.randint(0, 8000), rnd.randint(0, 35000),
+               rnd.choice((2000, 10000, 20000, 100000)), rnd.randrange(3), rnd.randrange(64))
+              for _ in range(n * 6)]
+    for velocity, gravity, thrust, damping, direction, ticks in cases:
+        e.w32(TICKS, ticks)
+        e.w32(0xa5bd8, gravity)
+        e.w32(0xa6674, damping)
+        e.w32(controller + 0xf0, thrust)
+        e.w32(controls + 0xc, int(direction == 1))
+        e.w8(controls + 0x20, int(direction == 2))
+        e.w32(frame + 0x7a, -gravity)
+        e.w32(frame + 0x32, velocity)
+        e.w32(frame + 0x1e, 0)
+        e.run(0x270a6, 0x2733b, ebp=frame, ecx=velocity, edx=0, esi=0, edi=0)
+        want = e.rs32(frame + 0x1e), e.rs32(frame + 0x32)
+        out = I2()
+        lift(velocity, gravity, thrust, damping, int(direction != 0), ticks, out)
+        rep.check(tuple(out) == want, f'{(velocity, gravity, thrust, damping, direction, ticks)}: DOS {want}, port {tuple(out)}')
+
+
+@test
+def jet_burn(rep, rnd, n):
+    """GBL 0x27f27 consumes fuel and adds heat on whole ticks while the jets are held."""
+    e = gblemu.Emu()
+    I4 = ctypes.c_int32 * 4
+    burn = lib('combat').shim_jet_burn
+    burn.argtypes = (ctypes.c_int,) * 4 + (I4,)
+    frame, controller, unit, controls = (e.alloc(size) for size in (0x10, 0xf4, 0xc0, 0x30))
+    frame += 8
+    e.w32(controller, unit)
+    e.w32(controller + 0xa4, 2)
+    e.w32(unit + 0x4c, controls)
+    e.w8(controls + 0x1d, 1)
+    e.stub(0x28e50)
+    cases = [(fuel, 2, infinite, ticks) for ticks in (0, 1, 6, 7, 22)
+             for fuel in (-2, 0, max(0, ticks - 1), ticks, ticks + 1) for infinite in (0, 1)]
+    cases += [(rnd.randint(0, 1820), rnd.randint(1, 12), rnd.randrange(2), rnd.randint(0, 120))
+              for _ in range(n * 3)]
+    for fuel, jets, infinite, ticks in cases:
+        e.w32(TICKS, ticks)
+        e.w32(0xa667c, infinite)
+        e.w32(frame - 4, 1)
+        e.w32(controller + 0x94, 0)
+        e.w32(controller + 0xc4, fuel)
+        e.w32(controller + 0xc8, jets)
+        e.w8(unit + 0x80, 5)
+        e.run(0x27f27, 0x28007, esi=controller, ebp=frame)
+        active = int(e.r8(unit + 0x80) == 0)
+        want = active, active, e.rs32(controller + 0xc4), e.rs32(controller + 0x94)
+        out = I4()
+        burn(fuel, jets, infinite, ticks, out)
+        rep.check(tuple(out) == want, f'{(fuel, jets, infinite, ticks)}: DOS {want}, port {tuple(out)}')
+
+
+@test
 def dos_unit_probe(rep, rnd, n):
     """DOS AI probes use 0x3b1d5 with the ordinary segment length, even on long segments."""
     e = gblemu.Emu()
-    probe = lib('msim').shim_dos_probe
+    port = lib('msim')
+    probe = port.shim_dos_probe
+    obstacle = port.shim_dos_obstacle
     I3 = ctypes.c_int32 * 3
     probe.argtypes = (I3, I3, I3, ctypes.c_int32)
+    obstacle.argtypes = (I3, I3, I3, ctypes.c_int32, ctypes.c_int)
     obj, seg = e.alloc(0x44), e.alloc(0x38)
+    head, result = e.alloc(0x44), e.alloc(4)
+    e.w32(0xa5f6c, head)
+    e.w32(head + 0x10, obj)
+    e.w32(obj + 0x24, 6)
     start = (4437, 18470, 90977)
     cases = [((0, -8000, 0), (4437, 16000, 90977), 500),
              ((0, 0, 1000), start, 600),
@@ -1367,12 +2588,31 @@ def dos_unit_probe(rep, rnd, n):
         hit = e.call(0x3b1d5, eax=obj, edx=seg) != 0x7fffffff
         got = probe(I3(*start), I3(*move), I3(*centre), radius)
         rep.check(got == hit, f'move {move}, sphere {centre, radius}: DOS {hit}, port {got}')
+        for cockpit in (False, True):
+            # The original nearest-object query includes world spheres and
+            # cockpit pieces. The latter carry class 0x50 in 0x2dfd3.
+            e.w32(obj + 0x2, 0x50 if cockpit else 0)
+            for axis in range(3):
+                e.w32(seg + 12 + 4 * axis, start[axis] + move[axis])
+                e.w32(seg + 24 + 4 * axis, move[axis])
+            e.w32(seg + 0x34, 0)
+            e.call(0x1dbb0, eax=seg)
+            nearest = bool(e.call(0x1c640, eax=seg, edx=result, ebx=1))
+            expected = (1 | (2 if cockpit else 0)) if nearest else 0
+            actual = obstacle(I3(*start), I3(*move), I3(*centre), radius, cockpit)
+            rep.check(actual == expected,
+                      f'move {move}, sphere {centre, radius}, cockpit={cockpit}: DOS {expected}, port {actual}')
+
 
 
 @test
 def projectile_sphere(rep, rnd, n):
     """GBL 0x3b1d5 against the same integer projectile segment and collision sphere."""
+    from unicorn.x86_const import UC_X86_REG_FPCW
+
     e = gblemu.Emu()
+    # Use the x87 reset precision for 0x1dc40's sqrt and 0.5 rounding.
+    e.uc.reg_write(UC_X86_REG_FPCW, 0x037f)
     I3 = ctypes.c_int32 * 3
     run = lib('msim').shim_projectile_sphere
     run.argtypes = (I3, I3, I3, ctypes.c_int32)
@@ -1383,6 +2623,7 @@ def projectile_sphere(rep, rnd, n):
         ((3872, 18600, 82856), (-96, 323, 465), (3712, 18583, 83415), 551),
         ((3931, 18279, 82406), (-91, 518, 484), (3765, 18583, 83337), 551),
         ((3950, 18400, 83200), (-3, 4, 5), (3765, 18583, 83337), 551),
+        ((69307, -24952, -66598), (-1272, -2969, -3581), (67467, -27729, -69610), 1320),
     ]
     for case in range(n * 15):
         start = [rnd.randint(-100000, 100000) for _ in range(3)]
@@ -1407,6 +2648,46 @@ def projectile_sphere(rep, rnd, n):
         got = run(I3(*start), I3(*delta), I3(*centre), radius)
         rep.check(want == got, f'entry DOS {want}, port {got}: {(start, delta, centre, radius)}')
 
+    # 0x516b0 uses the nearest-object query for every projectile. A short
+    # step starting inside a sphere still takes the original 10 cm entry.
+    unit_contact = lib('msim').shim_projectile_unit_contact
+    unit_contact.argtypes = (I3, I3, I3, ctypes.c_int32, I3)
+    debris_contact = lib('msim').shim_debris_contact
+    debris_contact.argtypes = unit_contact.argtypes
+    head, lump, ray, hit_object = (e.alloc(0x44), e.alloc(0x44), e.alloc(0x38), e.alloc(4))
+    e.w32(0xa5f6c, head)
+    e.w32(head + 0x10, lump)
+    e.w32(lump + 0x24, 6)
+    starts = [((60, 80, 400), (0, 0, 2), (60, 80, 400), 250),
+              ((100, 80, 400), (0, 0, 10), (60, 80, 400), 250),
+              ((100, 80, 400), (0, 0, 2), (60, 80, 800), 250),
+              ((0, 0, 0), (0, 0, 500), (0, 0, 210), 250),
+              ((0, 0, 0), (0, 0, 500), (200, 0, 400), 250)]
+    for _ in range(n * 3):
+        origin = tuple(rnd.randint(-4000, 4000) for _ in range(3))
+        delta = tuple(rnd.randint(-500, 500) for _ in range(3))
+        centre = tuple(x + d // 2 + rnd.randint(-250, 250) for x, d in zip(origin, delta))
+        starts.append((origin, delta, centre, rnd.randint(50, 400)))
+    for index, (origin, delta, centre, radius) in enumerate(starts):
+        for axis in range(3):
+            e.w32(ray + axis * 4, origin[axis])
+            e.w32(ray + 0xc + axis * 4, origin[axis] + delta[axis])
+            e.w32(ray + 0x18 + axis * 4, delta[axis])
+            e.w32(lump + 0x34 + axis * 4, centre[axis])
+        e.w32(ray + 0x34, 0)
+        e.w32(lump + 0x2, 0x50 if index % 2 else 0x100)
+        e.w32(lump + 0x40, radius)
+        e.call(0x1dbb0, eax=ray)
+        hit = bool(e.call(0x1c640, eax=ray, edx=hit_object, ebx=2))
+        expected = tuple(e.rs32(ray + 0xc + axis * 4) for axis in range(3)) if hit else None
+        actual = I3()
+        group = unit_contact(I3(*origin), I3(*delta), I3(*centre), radius, actual)
+        rep.check(group == (3 if hit else 0) and (not hit or tuple(actual) == expected),
+                  f'start {origin}, step {delta}, sphere {centre, radius}: DOS {expected}, port {group, tuple(actual)}')
+        debris = I3()
+        found = debris_contact(I3(*origin), I3(*delta), I3(*centre), radius, debris)
+        rep.check(bool(found) == hit and (not hit or tuple(debris) == expected),
+                  f'detached sphere {centre, radius}: DOS {expected}, port {found, tuple(debris)}')
 
 @test
 def projectile_launch(rep, rnd, n):

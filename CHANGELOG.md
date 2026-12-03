@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.0.16 (2026-12-02)
+
+- Turrets aim and acquire missile lock from their DOS object centre.
+- Scripted AI can engage invisible mission turrets and checks the range of the selected enemy. An attacker that is already the assigned target no longer restarts the fire timer.
+- AI rule transitions release saved orders so later mission nodes can assign a new target. New assignments replace the previous combat focus.
+- AI units aim and patrol around the targeted structure's object centre, including when a mission node assigns it.
+- Weapon volleys and recycle timers use whole DOS ticks. An empty weapon slot ends the volley without releasing another shot.
+- Weapons use the muzzle selected by their loadout. A missing muzzle clears the firing latch without consuming ammunition or generating heat.
+- AI aim commands use the original yaw and pitch input steps. The player’s torso advances toward the previous controller input on whole DOS ticks.
+- The player's heading wraps after each full turn, keeping radar and aim stable after repeated rotations.
+- Joystick, autopilot, and Feet to Torso steering engage the walking turn at zero throttle, as the keyboard does.
+- AI units respond to a new attacker during the current controller update and finish their assigned task when the original target is destroyed.
+- Anti-missile detection, dodge probes, and fall braking use each unit's actual centre, including for fixed-elevation vehicles.
+- Reversing and immobilized AI units skip obstacle scans. Avoidance chooses its turn direction using DOS bearings.
+- An AI weapon finishes its volley after losing the target. New projectiles begin moving on the next simulation frame, and guided missiles use the original integer steering calculation.
+- Direct hits detonate volatile structures immediately. Fixed-elevation vehicles retain vertical collision momentum at their authored depth or altitude.
+- Target brackets and both cockpit target views use the unit's actual centre. MASC malfunction rolls use the mission clock and the DOS random table.
+- AI units start an attack manoeuvre before issuing its movement and fire commands. Missile warnings occur when the AI starts the volley.
+- Projectiles of every weapon type use the DOS integer motion and hull intersection. Autopilot retains its steering demand while airborne.
+- Projectile hits choose front or rear armour from the original fixed-point bearing.
+- Mission node changes follow the unit controllers. AI units restore the previous target when an interrupted order resumes and clear the old attack manoeuvre when they change orders.
+- Objective reach uses object centres in three dimensions. Dropship running lights animate using the mission palette.
+- Unit movement and aim update before projectile flight. NPCs choose and fire their weapons in the same controller update after startup.
+- Projectiles resolve in the original mission pool's slot order and move once per simulation frame. A full pool still counts the attempted round in the debriefing.
+- Player fire presses are checked before weapon recycling. Pulse weapons follow the DOS repeat rules, and each successful release uses the original flash and sound rules.
+- Positional sounds use the original object centres and whole-tick travel delay.
+- Positional sounds and cockpit weapon sounds use the original playback-rate variations. The cockpit torso sound follows the original two-degree servo threshold.
+- Impact effects keep their pool slots through the projectile pass and apply blast damage before their timers expire.
+- Splash damage follows DOS unit order and skips wrecks that have broken apart. The original `kaboom` cheat starts an expanding blast at the selected unit.
+- Detached parts keep their release orientation, intercept shots, obstruct AI fire, and can be destroyed.
+- AI pilots check the original firing arc and the first obstruction on the line to their target.
+- Jump-jet effects and sounds use the posed nozzles. The low-fuel cue and ground-impact sounds follow the original timing and chance.
+- Jump-jet lift, vertical damping, and thrust loss from damaged jets use the original fixed-point arithmetic. Fuel burn and jet heat use whole mission ticks.
+- Ground contact and hard landings use the original timing, fall damage threshold, and rounding for both legs.
+- Weapon convergence follows the cockpit eye during a fall, checks the full DOS ray, and uses the previous eye pose for the range scan.
+- Submarines, hovercraft, and other fixed-elevation units use whole-frame drive and steering. They hold horizontal momentum during a rebound and retain the earlier unit's contact when resolving mutual collisions.
+- Walkers use whole-centimetre motion and keep their momentum through turns. The player's drive servos stay on the original clock when stepping off a slope, and unusable jump jets no longer interrupt walking.
+- Player and vehicle gait keys set acceleration timing on the original frame. NPCs use the DOS wall-follow ray and preserve their current controls between scans.
+- AI manoeuvres use absolute deadlines and finish their steering on the last frame. Patrols advance on whole mission ticks. Walkers use the previous controller update’s speed and steering demands. Their footsteps play during the unit controller update.
+- Obstacle probes use the DOS sphere test for scenery and unit pieces, and recognize cockpit pieces as passable. Autopilot uses the DOS wall-follow endpoints, wraps its obstacle bearing after a full turn, and follows the mission clock.
+- Weapon-group keys follow DOS priority and share one trigger latch. Releasing the last fire key advances selection within the current group.
+- Cockpit criticals roll for all 29 DOS instruments, including the target viewer at slot 17.
+- A damaged target viewer shows static even after the pilot clears the selected target.
+- Turret gun elevation stays visible as the renderer changes the model's level of detail. Mechs pitch their torsos when aiming, and collision models follow the tilt.
+- The legacy OpenGL renderer builds with system headers that declare `uabs`.
+
 ## 1.0.15 (2026-12-02)
 
 - AI targeting uses DOS fixed-point bearing, elevation, and range calculations.

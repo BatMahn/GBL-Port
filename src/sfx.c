@@ -173,6 +173,7 @@ struct sfx_s {
     int   next_is_voice;         /* the next sfx_play_g is on the voice channel */
     int   next_is_objloop;       /* the next sfx_play_pcm is an object loop (its own channels) */
     long  plays, mixed_frames, callbacks;
+    uint32_t pitch_rng;
     sfx_music_fn music; void *music_user;
     int   paused;                /* sfx_pause */
     float lyaw;                  /* the listener's yaw (sfx_set_listener_yaw): positional pans at their start */
@@ -381,7 +382,7 @@ void sfx_destroy(sfx *s)
     free(s);
 }
 
-static void sfx_play_g(sfx *s, int index, float volume, float pan);
+static void sfx_play_g(sfx *s, int index, float volume, float pan, int rate);
 static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
 static float s_ang = SFX_NO_ANG;   /* the next sfx_play_g is positional from this direction (sfx_play_at3) */
 void sfx_set_gains(sfx *s, float effects, float voice)
@@ -401,8 +402,8 @@ int sfx_voice_audible(sfx *s, int index)
     if (!c->data) c->len = sfx_decode(s->a, index, &c->data);
     return c->data && c->len > 0;
 }
-void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan); }
-void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = 1; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f); s->next_is_voice = 0; } }
+void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 11025); }
+void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = 1; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 11025); s->next_is_voice = 0; } }
 double sfx_log_time = -1;   /* TEST ONLY (MW2_SFX_LOG): the caller's clock (s) printed with each play */
 /* TEST ONLY (MW2_SFX_SIMCLOCK=1): the voice channel counts as busy for each line's length on that clock (sfx_log_time),
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
@@ -416,7 +417,7 @@ static void sfx_log(const char *what, int index, float volume, int voice, float 
     if (s_delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, s_delay, pn);
     else fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f%s%s\n", sfx_log_time, what, index, (double)volume, voice ? " voice" : "", pn);
 }
-static void sfx_play_g(sfx *s, int index, float volume, float pan)
+static void sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
 {
     clip *c;
     int k, best = 0;
@@ -446,11 +447,22 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan)
     s->v[best].loop = 0;
     if (s->next_is_voice) sim_voice(c->len);   /* TEST ONLY */
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
-    s->v[best].pos = -s_delay * 11025.0;   /* the handle is taken now, the sample starts after the delay (0x100328e0 +0x3a8) */
-    s->v[best].step = 11025.0 / (double)s->rate;    /* engine rate: 11025 Hz */
+    s->v[best].pos = -s_delay * rate;   /* The position is in source samples, including the travel delay. */
+    s->v[best].step = (double)rate / s->rate;
     set_lr(&s->v[best], volume, pan);
     s->v[best].ang = s_ang; s->v[best].level = volume; s->v[best].pan_at = 0; s->v[best].objloop = 0;
     SDL_UnlockAudioStream(s->dev);
+}
+
+static int sfx_varied_rate(sfx *s)
+{
+    s->pitch_rng = s->pitch_rng * 1103515245u + 12345u;
+    return sfx_pitch_rate((s->pitch_rng >> 16) & 0x7fffu);
+}
+
+void sfx_play_varied(sfx *s, int index, float volume, float pan)
+{
+    if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, sfx_varied_rate(s));
 }
 
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw) { sfx_play_at3(s, index, dx, 0.0f, dz, listener_yaw, 0); }
@@ -475,25 +487,24 @@ void sfx_set_listener_yaw(sfx *s, float yaw)
 float sfx_pos_pan(float dx, float dz, float listener_yaw) { return sfx_pan(sfx_pos_pan_engine(dx, dz, listener_yaw)); }
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half)
 {
-    float d3 = sqrtf(dx * dx + dy * dy + dz * dz), vol;
+    sfx_play_positional(s, index, (long)sqrtf(dx * dx + dy * dy + dz * dz), pos_ang(dx, dz), listener_yaw, half, 6);
+}
+
+void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks)
+{
     if (!s) return;
-    {   /* GBL MW2.EXE 0x41690 (engine 0x10032ad0): the distance is the 3D one; the level sfx_pos_level (GBL's curve: no
-         * fade within kilometres - the port had the 3D-card edition's 500 m); halved (>> 1) when the caller passes the flag
-         * (DAT_000a7834, the cockpit view); pan sfx_pos_pan; the start delayed by the distance x 0x168 / 65536 ticks
-         * (0x41710; 0.00549 = 1 / 182.15 ticks per cm) - sound at 182 cm a tick, 331 m/s - when that is more than the
-         * frame's ticks (0x41460: start time +0x3a8 = now + delay when above DAT_000a5c48; port: one 30 fps frame). The
-         * channel is taken at once (0x40a70), so a far sound holds it through its delay */
-        int v = sfx_pos_level((long)d3);
-        float ticks = d3 * 0.00549f;
-        if (v <= 0) return;
-        if (half) v >>= 1;
-        vol = (float)v / 100.0f;
-        s_delay = ticks > 182.0f / 30.0f ? ticks / 182.0f : 0.0;
-        s_ang = pos_ang(dx, dz);
-        sfx_set_listener_yaw(s, listener_yaw);
-        sfx_play(s, index, vol * 0.8f, sfx_pos_pan(dx, dz, listener_yaw));
-        s_delay = 0; s_ang = SFX_NO_ANG;
-    }
+    int level = sfx_pos_level(dist_cm);
+    if (level <= 0) return;
+    if (half) level >>= 1;
+    const int rate = sfx_varied_rate(s);
+    /* The channel is allocated immediately and starts playing after the delay. */
+    s_delay = sfx_delay_ticks(dist_cm, frame_ticks) / 182.0f;
+    s_ang = direction;
+    sfx_set_listener_yaw(s, listener_yaw);
+    sfx_play_g(s, index, (float)level * 0.008f * gain_of(s->gain_fx),
+               sfx_pan(sfx_pan_engine_ang(listener_yaw, direction)), rate);
+    s_delay = 0;
+    s_ang = SFX_NO_ANG;
 }
 
 int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop)

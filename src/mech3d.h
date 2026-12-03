@@ -123,8 +123,6 @@ typedef struct {
     int32_t      centre_h;       /* MGEO int[0], relative for walkers, absolute for class 2 */
     int          unit_class;     /* the skeleton's GP chunk +2, 1 by default */
 } mech3d;
-/* the mount slot for a weapon in MEK location loc (H, LT, CT, RT, LA, RA, LL, RL), -1 if none */
-int  mech3d_mount_slot(int loc);
 /* a mount's world position for the mech placed at origin with heading: from its last mech3d_pose (animation and
  * torso twist included, moved to origin) when it has been posed, else the rest pose turned to heading; returns 0,
  * or -1 if the mech has no such mount */

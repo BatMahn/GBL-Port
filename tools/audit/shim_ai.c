@@ -14,8 +14,133 @@ int32_t shim_ai_fire_deadline(int32_t now, int32_t deadline, float dt, unsigned 
     mind.next_fire_tick = deadline;
     mind.roll = deadline_roll;
     mind.roll_context = &roll;
-    ai_step(&library, &mind, &view, dt, now);
+    ai_step(&library, &mind, &view, (int32_t)lrintf(dt * 182.0f), now);
     return mind.next_fire_tick;
+}
+
+void shim_ai_aim(int32_t yaw, int32_t pitch, int32_t out[2])
+{
+    ai_mind mind;
+    const ai_library library = {0};
+    const ai_view view = {.has_enemy = 1, .enemy_bearing = (float)yaw / 65536.0f, .enemy_elev = (float)pitch / 65536.0f};
+    ai_init(&mind, 0);
+    mind.state = AI_TARGET;
+    mind.next_fire_tick = 2;
+    ai_step(&library, &mind, &view, 1, 1);
+    out[0] = (int32_t)(mind.twist_demand * 65536.0f);
+    out[1] = (int32_t)(mind.pitch_demand * 65536.0f);
+}
+
+int shim_ai_rule_stack(int previous_depth, int action_code, int next)
+{
+    ai_mind mind;
+    const ai_view view = {.has_enemy = 1};
+    ai_library library = {.count = 1};
+    ai_init(&mind, 0);
+    mind.state = AI_TARGET;
+    mind.target = 1;
+    mind.counter = previous_depth;
+    library.progs[0] = (ai_program){
+        .state_count = 2, .states = {AI_TARGET, AI_ATTACK}, .rule_count = {1, 0},
+        .rules = {{.cond = 4, .action = (uint8_t)action_code, .next_state = (uint8_t)next}},
+    };
+    ai_step(&library, &mind, &view, 1, 1);
+    return mind.state << 8 | mind.counter;
+}
+
+static void set_assignment(ai_mind *mind, const int32_t assignment[5])
+{
+    mind->state = assignment[0];
+    mind->tgt = assignment[1];
+    mind->node_tgt = assignment[2];
+    mind->target = assignment[3];
+    mind->to_navref = assignment[4];
+}
+
+int shim_ai_pop(const int32_t first[5], const int32_t second[5], int push_twice, int32_t result[6])
+{
+    ai_mind mind;
+    ai_init(&mind, 0);
+    set_assignment(&mind, first);
+    ai_save_assignment(&mind);
+    if (push_twice) {
+        set_assignment(&mind, second);
+        ai_save_assignment(&mind);
+    }
+    mind.state = AI_ATTACK;
+    mind.tgt = 50;
+    mind.node_tgt = 0;
+    mind.target = 1;
+    mind.to_navref = 0;
+    const int committed = action(&mind, &(ai_rule){.action = 3});
+    result[0] = mind.state;
+    result[1] = mind.tgt;
+    result[2] = mind.node_tgt;
+    result[3] = mind.target;
+    result[4] = mind.to_navref;
+    result[5] = mind.counter;
+    return committed;
+}
+
+int shim_attack_open(int32_t *inputs)
+{
+    ai_mind mind;
+    const ai_library library = {0};
+    const ai_view view = {.has_enemy = 1, .enemy_dist = 25000, .enemy_bearing = 15};
+    ai_init(&mind, 0);
+    ai_set_class(&mind, 2, 50);
+    mind.state = AI_ATTACK;
+    mind.forced_man = 0;
+    mind.throttle = 0.5f;
+    mind.turn = 100;
+    ai_step(&library, &mind, &view, 6, 200);
+    inputs[0] = (int32_t)(mind.throttle * 1024.0f);
+    inputs[1] = (int32_t)(mind.turn * 65536.0f);
+    inputs[2] = mind.wants_fire;
+    return mind.man;
+}
+
+void shim_attack_finish(int32_t now, int32_t deadline, int32_t distance,
+                        int32_t bearing, int32_t turn, int32_t result[4])
+{
+    ai_mind mind;
+    const ai_library library = {0};
+    const ai_view view = {.has_enemy = 1, .enemy_dist = (float)distance,
+                          .enemy_bearing = (float)bearing / 65536.0f};
+    ai_init(&mind, 0);
+    mind.state = AI_ATTACK;
+    mind.man = 0;
+    mind.man_deadline = deadline;
+    mind.engage_range = 15000;
+    mind.next_fire_tick = now + 1;
+    mind.throttle = 0.25f;
+    mind.turn = (float)turn / 65536.0f;
+    result[0] = ai_step(&library, &mind, &view, 6, now);
+    result[1] = mind.man & 0xff;
+    result[2] = (int32_t)(mind.throttle * 1024.0f);
+    result[3] = (int32_t)(mind.turn * 65536.0f);
+}
+
+void shim_attack_exit(int manoeuvre, int32_t result[8])
+{
+    ai_mind mind;
+    ai_init(&mind, 0);
+    mind.man = manoeuvre;
+    mind.turn = 100;
+    mind.wants_fire = 1;
+    mind.twist_demand = 30;
+    mind.pitch_demand = 12;
+    mind.jet = 1;
+    mind.reverse = manoeuvre == 8 || manoeuvre == 10;
+    ai_leave_attack(&mind, NULL);
+    result[0] = mind.man & 0xff;
+    result[1] = mind.prev_man & 0xff;
+    result[2] = (int32_t)(mind.turn * 65536.0f);
+    result[3] = mind.wants_fire;
+    result[4] = (int32_t)(mind.twist_demand * 65536.0f);
+    result[5] = (int32_t)(mind.pitch_demand * 65536.0f);
+    result[6] = mind.jet;
+    result[7] = mind.reverse;
 }
 
 int shim_ai_follow(int leader, int reference, int32_t *throttle, int32_t *turn)
@@ -32,8 +157,8 @@ int shim_ai_follow(int leader, int reference, int32_t *throttle, int32_t *turn)
         .state_count = 2, .states = {AI_TARGET, AI_FOLLOW}, .rule_count = {1, 0},
         .rules = {{.cond = 6, .next_state = AI_FOLLOW, .ref = (uint16_t)reference}},
     };
-    ai_step(&library, &mind, &view, 1.0f / 182.0f, 1);
-    if (mind.state == AI_IDLE) ai_step(&library, &mind, &view, 1.0f / 182.0f, 2);
+    ai_step(&library, &mind, &view, 1, 1);
+    if (mind.state == AI_IDLE) ai_step(&library, &mind, &view, 1, 2);
     *throttle = (int32_t)(mind.throttle * 65536.0f);
     *turn = (int32_t)(mind.turn * 65536.0f);
     return mind.state;
@@ -71,7 +196,7 @@ void shim_man7(float sx, float sz, float h, float dist, unsigned seed, float *xz
     ai_init(&m, 0); memset(&v, 0, sizeof v);
     m.rng = seed;
     v.self_x = sx; v.self_z = sz; v.heading = h; v.enemy_dist = dist; v.enemy_x = sx + 50000.0f; v.enemy_z = sz - 30000.0f;
-    start_manoeuvre(&m, &v, 7);
+    start_manoeuvre(&m, &v, 7, 0);
     xz[0] = m.flank_x; xz[1] = m.flank_z;
 }
 /* the manoeuvre chooser's first answer for a class 1 unit (target a nav point: no jump pre-check, the table pick

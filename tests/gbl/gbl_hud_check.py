@@ -11,6 +11,7 @@ Runs glview headless on BASSSCN1 and checks, from the TEST ONLY hooks in tools/g
     LRM20, right LLASER MLASER MGun LRM20 MGun);
   - MW2_HUD_RECTS: the target viewer is CPIT rect 17 (10,145,52,34 -> 20,348 - 124,430 at 640x480), not rect 13 (a
     right-column weapon window in GBL's layout).
+  - Overlapping group keys share a trigger latch, and cockpit damage slot 17 controls the target viewer.
 Exits 1 on a failure, 2 if the game folder or the program is missing.
 """
 import os
@@ -65,8 +66,13 @@ def main():
     inst = os.path.join(work, 'install')
     os.makedirs(inst)
     for e in os.listdir(src):
+        if e.upper() in ('INPUT.MAP', 'MW2MSN.CFG'):
+            continue
         p = os.path.join(src, e)
         os.symlink(os.path.realpath(p), os.path.join(inst, e))
+    with open(os.path.join(inst, 'INPUT.MAP'), 'w', encoding='ascii') as f:
+        f.write('weapon_fire_group_1 {\n\t+ keyboard\tNUMLock\n}\n'
+                'weapon_fire_group_2 {\n\t+ keyboard\tGreySlash\n}\n')
     fails = 0
 
     def check(name, ok, detail=''):
@@ -91,7 +97,12 @@ def main():
     check('direwolf order row by row', wins[:12] == [3, 4, 11, 5, 12, 6, 13, 7, 14, 8, 15, 9], str(wins))
     check('direwolf never the AMS', not any(n == 'AMS' for n, _ in order), str(order))
     # Timber Wolf TBR00STD (MEK id 105, BWD TIMBRWLF 38): 10 weapons, 5 a side
-    out = with_star('timbrwlf', 'tbr00std', 38, 105, {'MW2_WEAPON_ORDER': '1', 'MW2_HUD_RECTS': '1', 'MW2_TEST_TARGET': '0'})
+    out = with_star('timbrwlf', 'tbr00std', 38, 105, {
+        'MW2_WEAPON_ORDER': '1', 'MW2_HUD_RECTS': '1', 'MW2_TEST_TARGET': '0',
+        'MW2_GROUPS': '2:1', 'MW2_HOLD': '0.15-0.4:numlock,0.15-0.65:kpdivide,0.9-1.15:kpdivide',
+        'MW2_TEST_DISPLAY': '0.5:17:3', 'MW2_KEYS': '0.8:ctrl+t', 'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20',
+        'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    })
     order = [(m.group(1), int(m.group(2))) for m in re.finditer(r'^weapon \d+ (.+) window (\d+)$', out, re.M)]
     left = [n for n, w in sorted(order, key=lambda x: x[1]) if 3 <= w <= 9]
     right = [n for n, w in sorted(order, key=lambda x: x[1]) if 10 <= w <= 16]
@@ -99,6 +110,13 @@ def main():
     check('timberwolf right column', right == ['LLASER', 'MLASER', 'MGun', 'LRM20', 'MGun'], str(right))
     vr = [l for l in out.splitlines() if l.startswith('HUDRECT viewer')]
     check('target viewer is CPIT rect 17', bool(vr) and vr[0].split()[3:7] == ['20', '348', '124', '430'], str(vr[:1]))
+    states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
+    armed = [float(frame['t']) for frame in states if frame['weapons'].split(';')[1].split(':')[1] == '2']
+    check('lower-priority group waits for a fresh press', bool(armed) and 0.9 <= min(armed) < 1.15, str(armed))
+    final = states[-1] if states else {}
+    check('damage at slot 17 fills the target viewer with static after clearing the target',
+          final.get('lvl') == '0,0,3' and final.get('snow') == '0,1' and
+          all(final.get(field) == '-1' for field in ('tgt', 'thing', 'nav')))
     shutil.rmtree(work, ignore_errors=True)
     print('%d failed' % fails if fails else 'all passed')
     return 1 if fails else 0

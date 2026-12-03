@@ -25,7 +25,7 @@ static int32_t wsub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint
 static int32_t wmul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
 static int32_t wshl(int32_t a, int s) { return (int32_t)((uint32_t)a << s); }
 static int32_t wneg(uint32_t q) { return (int32_t)(0u - q); }
-static uint32_t uabs(int32_t a) { return a < 0 ? 0u - (uint32_t)a : (uint32_t)a; }
+static uint32_t dos_unsigned_abs(int32_t a) { return a < 0 ? 0u - (uint32_t)a : (uint32_t)a; }
 static int32_t imax(int32_t a, int32_t b) { return a > b ? a : b; }
 
 static float dvtx(dctx *X, int i)
@@ -45,7 +45,7 @@ static int32_t idiv(dctx *X, int32_t n, int32_t d)
 {
     uint32_t q;
     if (d == 0 || n == INT32_MIN || d == INT32_MIN) { X->bad = 1; return 0; }
-    q = uabs(n) / uabs(d);
+    q = dos_unsigned_abs(n) / dos_unsigned_abs(d);
     return (n < 0) != (d < 0) ? wneg(q) : (int32_t)q;
 }
 
@@ -66,7 +66,7 @@ static int32_t dos_pq(dctx *X, int32_t c, int s, int32_t z)
 {
     int32_t q;
     if (s < 0 || s > 30 || c == INT32_MIN) { X->bad = 1; return 0; }
-    if ((int32_t)uabs(c) < (1 << (30 - s))) q = idiv(X, wshl(c, s), z);
+    if ((int32_t)dos_unsigned_abs(c) < (1 << (30 - s))) q = idiv(X, wshl(c, s), z);
     else q = f2i(X, truncf((float)c * exp2f((float)s) / (float)z));
     return wadd(q, 2) >> 2;
 }
@@ -80,7 +80,7 @@ static void dos_camscr(dctx *X, const int32_t c[3], int32_t o[2])
 /* dos_muldiv: trunc(a b / c), a b 64-bit */
 static int32_t muldiv(dctx *X, int32_t a, int32_t b, int32_t c)
 {
-    uint32_t ua = uabs(a), ub = uabs(b), uc = uabs(c);
+    uint32_t ua = dos_unsigned_abs(a), ub = dos_unsigned_abs(b), uc = dos_unsigned_abs(c);
     int neg = ((a < 0) != (b < 0)) != (c < 0);
     uint64_t q;
     if (c == 0) return 0;
@@ -120,7 +120,7 @@ static int32_t i64_div(dctx *X, int64_t n, int32_t d)
     if (d == 0) return 0;
     if (n == INT64_MIN) { X->bad = 1; return 0; }
     P = ng ? (uint64_t)-n : (uint64_t)n;
-    q = P / uabs(d);
+    q = P / dos_unsigned_abs(d);
     if (q >= QLIM) { X->bad = 1; return 0; }
     return ng != (d < 0) ? wneg((uint32_t)q) : (int32_t)q;
 }
@@ -164,7 +164,7 @@ static int clip2d(dctx *X, int32_t Rc[DOSREC_MAXR][3], int32_t Rs[DOSREC_MAXR][2
                 oc[0] = i64_sar((int64_t)wshl(wsub(sp[0], cx), 2) * z, V->ps[0]);
                 oc[1] = i64_sar((int64_t)wshl(wsub(cy, sp[1]), 2) * z, V->ps[1]);
                 oc[2] = z;
-                adx = (int32_t)uabs(wsub(A[0], B[0])); ady = (int32_t)uabs(wsub(A[1], B[1]));
+                adx = (int32_t)dos_unsigned_abs(wsub(A[0], B[0])); ady = (int32_t)dos_unsigned_abs(wsub(A[1], B[1]));
                 by = isx ? (adx > ady ? 0 : ady != 0 ? 1 : 2) : (ady > adx ? 1 : adx != 0 ? 0 : 2);
                 for (j = 0; j < 3; j++)
                     Wa[n][j] = by == 2 ? wadd(Ra[pi][j], Ra[i][j]) >> 1 : by == 0 ? c2lin(X, oc[0], A[0], B[0], Ra[pi][j], Ra[i][j]) : c2lin(X, oc[1], A[1], B[1], Ra[pi][j], Ra[i][j]);
@@ -185,7 +185,7 @@ static int clip2d(dctx *X, int32_t Rc[DOSREC_MAXR][3], int32_t Rs[DOSREC_MAXR][2
 static uint32_t xstep(dctx *X, int32_t dx, int32_t cnt)
 {
     int32_t qd = idiv(X, dx, cnt), rd = wsub(dx, wmul(qd, cnt)), sf;
-    if ((int32_t)uabs(rd) >= 32768) { X->bad = 1; return 0; }   /* (the float quotient: never with the clipped records) */
+    if ((int32_t)dos_unsigned_abs(rd) >= 32768) { X->bad = 1; return 0; }   /* (the float quotient: never with the clipped records) */
     sf = idiv(X, wmul(rd, 65536), cnt);
     return (uint32_t)qd * 65536u + (uint32_t)sf;
 }

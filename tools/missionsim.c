@@ -16,7 +16,11 @@
 static void logline(void *u, const char *l) { (void)u; printf("%s\n", l); }
 
 static int g_fxcount[32];
-static void count_effect(void *u, int type, const float pos[3]) { (void)u; (void)pos; if (type >= 0 && type < 32) g_fxcount[type]++; }
+static void count_effect(void *u, int type, const float pos[3], int sound)
+{
+    (void)u; (void)pos; (void)sound;
+    if (type >= 0 && type < 32) g_fxcount[type]++;
+}
 
 static float g_peak_heat;
 int main(int argc, char **argv)

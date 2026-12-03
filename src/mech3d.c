@@ -275,6 +275,7 @@ typedef struct {
     int coll;
     int objtype;
     int sortkey;
+    int colour_task;
     int waits;    /* 1 a GT entry's destroyed variant, 2 under one: hidden until the swap */
     int32_t scale[3], rot[3];
 } wnode;
@@ -313,7 +314,10 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
     if (n <= 0 || !nodes || !(chunks = calloc((size_t)n, sizeof *chunks))) goto done;
     bwd_chunks(rec.data, rec.size, chunks, n);
     for (k = 0; k < n; k++) {
+        bwd_tsk task;
         bwd_obj o;
+        if (bwd_tsk_decode(&chunks[k], &task) == 0 && task.type == 1 && task.node >= 0 && task.node < max)
+            nodes[task.node].colour_task = 1;
         if (bwd_obj_decode(&chunks[k], &o) != 0 || o.index < 0 || o.index >= max) continue;
         nodes[o.index].present = 1;
         nodes[o.index].parent = o.parent;
@@ -356,8 +360,10 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
         if (!nodes[i].present) continue;
         out->node_count++;
         if (prj_read(a, poly_type, nodes[i].model, &mr) != PRJ_OK) continue;
+        const int dummy = strcasecmp(mr.name, "DUMMY") == 0;
+        const int placeholder = dummy || strncasecmp(mr.name, "S_1DUMMY", 8) == 0;
         marker = 0;
-        if (strcasecmp(mr.name, "DUMMY") == 0) {
+        if (dummy && !nodes[i].colour_task) {
             /* a DUMMY object that a GT chunk makes a thing with a class (+0x12): the engine creates it like any thing
              * (0x36ea0, the GT 0x4e5a0 attaches it to the nodes naming its record) and a path task moves it - an invisible
              * point. Kept as a part with no faces and no collision (ASSUMED: the DUMMY model's one-vertex face draws
@@ -368,7 +374,8 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
                     (int16_t)(chunks[k].data[0] | chunks[k].data[1] << 8) == i && (chunks[k].data[18] | chunks[k].data[19]))
                     marker = 1;
         }
-        if (((strcasecmp(mr.name, "DUMMY") == 0 || strncasecmp(mr.name, "S_1DUMMY", 8) == 0) && !marker) || mr.size == 0 ||
+        /* JEEH's dropships use colour tasks to animate DUMMY's point face as a running light. */
+        if ((placeholder && !nodes[i].colour_task && !marker) || mr.size == 0 ||
             (!with_damaged && (strncasecmp(mr.name, "SA", 2) == 0 || nodes[i].waits))) { prj_record_free(&mr); continue; }
         if (wpos(nodes, i, pos, &yaw, 0) != 0) { prj_record_free(&mr); continue; }
         p = realloc(out->parts, (size_t)(out->part_count + 1) * sizeof *p);
@@ -380,7 +387,7 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
         p->pos[0] = (int32_t)lrintf(pos[0]); p->pos[1] = (int32_t)lrintf(pos[1]); p->pos[2] = (int32_t)lrintf(pos[2]);
         p->yaw = yaw;
         p->node = -1;
-        p->coll = nodes[i].coll;
+        p->coll = placeholder ? 4 : nodes[i].coll;
         p->objtype = nodes[i].objtype;
         p->dos_sort = nodes[i].sortkey & 7;
         snprintf(p->rec, sizeof p->rec, "%.10s", record);
@@ -1052,14 +1059,6 @@ void mech3d_mount_rot(const mech3d *m, int slot, float heading, float rot[9])
     rot[0] = c;   rot[1] = 0; rot[2] = sn;   /* mat3_axis about y */
     rot[3] = 0;   rot[4] = 1; rot[5] = 0;
     rot[6] = -sn; rot[7] = 0; rot[8] = c;
-}
-
-int mech3d_mount_slot(int loc)
-{
-    /* POFO slot = the location index (head, RT, CT, LT, RA, LA, RL, LL): the model's slot 4 sits on the arm its OBJL group
-     * 5 (RA) parts are on (+x, MADDOG 380 / parts 223), slot 1 on the right torso. The table had swapped the sides (and
-     * left the legs out): right-side weapons fired from the left */
-    return loc >= 0 && loc < 8 ? loc : -1;
 }
 
 void mech3d_pose(mech3d *m, const anim_set *anim, float t)

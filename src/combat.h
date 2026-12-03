@@ -64,13 +64,14 @@ enum { CW_RECYCLE, CW_READY, CW_FIRING, CW_REPEAT, CW_OFF };   /* CW_OFF 4: GBL,
 typedef struct {
     int   weapon;       /* index into mek_weapons / sim_weapons */
     int   location;     /* MEK location index */
+    int   mount_slot;   /* POFO slot selected by the loadout, or -1 for an invalid slot */
     int   state, shots, pulses_due;
     int   ammo;         /* projectiles left; -1 = energy weapon (no ammunition) */
-    int   volley_start; /* the next projectile released is the volley's first (plays the sound) */
     uint32_t item;      /* MEK item id of this weapon instance */
     float t;            /* ticks into the current state */
     float t10;          /* slot +0x10 as the release loop finds it: the volley timer before this frame's ticks (0x100437a0) */
     float pulse_age[24];/* each due projectile's t10 at its release (0x10043cc0: its life = table life - this) */
+    uint8_t pulse_fx[24]; /* release effects in the same order as pulse_age */
     int   bin_first, bin_n, bin_cur;   /* its ammo bins (+0x34.., +0x30 count, +0x60 current) */
     int   ams_bursts;   /* GBL AMS: bursts fired since msim last looked (fn1 0x54aa3: each one rand(5) + 1 rounds and an intercept
                            pass, 0x54bb0) */
@@ -108,7 +109,11 @@ typedef struct {
                                    * "Heat level critical", voice only - no MECOVHW1) */
     int           restarted;      /* one tick: the heat restart (state 3 -> 0): the start-up lock runs again (msim.c) */
     int           human;          /* a human pilot: edge-triggered fire, no range check (0x100437a0) */
-    uint32_t      fire_held, fire_prev, fire_edge;   /* human: weapons whose trigger is held now / last tick / newly pressed */
+    uint32_t      fire_held;       /* weapon slots covered by the current fire input */
+    unsigned      weapon_mounts;   /* available POFO slots on the loaded model */
+    int           check_weapon_mounts; /* the simulation attached a model with POFO data */
+    int           fire_group_held;  /* any group-fire input, independent of which slots it covers */
+    int           fire_latch;       /* a player fire input was held at the last weapon step */
     int           shutdown_pending;  /* engine flag 4: sequence started above 80, shuts down 0x444 ticks later */
     int           alarm_latch;       /* flag 0x1000 (+0x111 bit 0x10): the sequence's alarm was given; cleared at or below 65
                                       * with no sequence pending (GBL 0x252b0) */
@@ -139,12 +144,12 @@ typedef struct {
     int           crit_said_n;
     int           display_hits;      /* criticals 5300-5450: cockpit displays damaged, 2 in 10 per instrument (0x1001e670) */
     int           display_hits5;     /* critical 5700: the same roll at 5 in 10 per instrument (0x1001e670 flag 1) */
+    void        (*on_display_hit)(int chance_tenths);   /* player cockpit critical, in the order the hits occur */
     float         throttle_frac;     /* current throttle 0..1 of full, set by the mover: walking heats the mech by
                                         frac/64 x dissipation x 6.4 once per frame (0x1001aac8; 30 fps assumed) */
     float         hold_fire_above;  /* 0 = fire freely (a human pilot); AI: 65 (assumed) */
-    int           ai_sel;           /* AI: the selected weapon slot (engine unit +0xac) */
-    int           ai_trigger;       /* AI: the fire input as the AI left it (controller +0x25), seen by the next frame's
-                                       weapon step (0x1001a180 runs 0x100437a0 before the AI, 0x10011c50) */
+    int           ai_sel;           /* the selected weapon slot (GBL controller +0xb0) */
+    int           ai_trigger;       /* NPC fire input (+0x25), read by its weapon controller in the same update */
     int           ai_latch;         /* AI: the trigger was down at the last weapon step (unit +0x10c bit 1) */
     int           lock_target;      /* set by the sim before a trigger: the unit's target when locked (controller +0x10c
                                        bit 0x80), else -2; a volley started now latches it (combat_weapon.homing) */
@@ -195,8 +200,8 @@ void combat_set_planet(const combat_planet *p);
  * The sim sets it; 1 by default (tools) */
 extern int combat_damage_live;
 extern float combat_test_wheat[64];  /* TEST ONLY (MW2_TEST_WHEAT): > 0 replaces a weapon's heat per projectile, as a patched table */
-/* the full jet tank, c[0x30] (controller +0xc0) in ticks: DOS MW2.EXE 0x71c = 1820 everywhere (0x4ce84 at load,
- * 0x27b84 / 0x27c57 / 0x27c7d, the bar 0x314b9) */
+/* the full jet tank (GBL controller +0xc4) in ticks: DOS MW2.EXE 0x71c = 1820 everywhere (0x4ce84 at load,
+ * 0x27fd7 / 0x27ffd, the bar 0x314b9) */
 #define COMBAT_JET_FUEL_MAX 1820.0f
 /* damage at a location with no weapon (area damage 0x10046700 -> 0x100171d0): front armour, the CT spread as for a hit */
 void combat_damage_at(combat_unit *t, float dmg, int loc, unsigned *rng);   /* a CT hit spread over rand(n) locations from 2: 3 (3D editions, default) or 2 (DOS) */
@@ -229,7 +234,8 @@ void combat_tick(combat_unit *u, float dt, int frame_ticks);
 /* Trigger every ready weapon whose range covers `distance` (cm). Projectiles are then
  * released over time by combat_tick; collect them with combat_next_projectile. */
 void combat_trigger(combat_unit *u, float distance);
-/* As combat_trigger, for the weapons whose bit is set in mask (bit i = weapons[i]). */
+/* Trigger slots in mask (bit i = weapons[i]). A human trigger arms a volley
+ * before combat_tick. The automated simulator can trigger after combat_tick. */
 void combat_trigger_mask(combat_unit *u, float distance, uint32_t mask);
 /* AI fire (engine 0x100232b0): one weapon per decision - starting at the unit's selected weapon, each in turn is
  * tried: in its range window (+0x3c .. +0x40), heat + its heat under 65, ready, ammunition, and a roll of
@@ -243,16 +249,17 @@ int  combat_ai_select(combat_unit *u, float distance, unsigned (*rng)(void *ctx,
 /* The weapon step's trigger (engine 0x100437a0, a unit that is up), before combat_tick: the trigger pressed (ai_trigger
  * set, ai_latch clear) starts the selected weapon's volley if it is ready; released (ai_trigger clear, ai_latch set)
  * moves the selection to the next weapon still there (0x10043f80 with 0) - so an AI fires its weapons in turn, one per
- * press. A repeating weapon whose volley ends with the trigger still down fires again after `refire` while selected */
-void combat_ai_trigger(combat_unit *u);
+ * press. A repeating weapon whose volley ends with a fire input held can fire again after `refire` */
+uint32_t combat_ai_trigger(combat_unit *u);   /* weapon slots starting a volley this frame */
 /* Next projectile released and not yet launched: returns the weapon (sim_weapons index) or -1. */
 int  combat_next_projectile(combat_unit *u);
-/* As above; *first = 1 for a volley's first projectile (the engine plays the weapon sound then). */
+/* As above; *first = 1 for a volley's first projectile. */
 int  combat_next_projectile_ex(combat_unit *u, int *first);
 /* as combat_next_projectile_ex, also giving the weapon's MEK location (*loc, may be NULL) */
 int  combat_next_projectile_at(combat_unit *u, int *first, int *loc);
-/* the same, also giving the target the volley latched at its trigger (combat_weapon.homing; -2 none) */
-int  combat_next_projectile_h(combat_unit *u, int *first, int *loc, int *homing);
+/* The same, also giving the latched target (-2 for none), release effects and POFO slot. */
+enum { COMBAT_PULSE_FIRST = 1, COMBAT_PULSE_FLASH = 2, COMBAT_PULSE_SOUND = 4 };
+int  combat_next_projectile_h(combat_unit *u, int *first, int *loc, int *homing, unsigned *effects, int *mount);
 float combat_weapon_damage(int w);
 int  combat_weapon_kind(int w);     /* weapon table +0x00: projectile kind (0-2 lasers, 3 SRM/Narc, 4 LRM/Streak, 5 ballistic, 6 PPC, 7 Gauss/flamer) */
 int  combat_weapon_has_object(int w);   /* weapon table +0x14: launches a projectile object (the flamer does not) */   /* damage per projectile (weapon table +0x30) */
@@ -290,13 +297,15 @@ int32_t combat_gravity_fixed(float gravity_g);   /* DOS 16.16 cm/tick squared */
  * tick; landing faster than 16.154 cm/tick damages both legs by the excess x 1.5476.
  * Gravity = planet g x 0.0296; the damping divisor is the planet's (not a constant).
  * Returns 1 while airborne. */
-/* frame_ticks >= 0 uses the recorded DOS clock for unpowered vertical motion. */
+/* Use whole mission ticks for fuel burn, heat, and vertical motion when frame_ticks >= 0. */
 int  combat_jets(combat_unit *u, int jetting, float dt, int frame_ticks, unsigned *rng);
+void combat_jets_after_move(combat_unit *u, int jetting, float dt, int frame_ticks,
+                             float prior_ground, int was_standing, unsigned *rng);
 /* the vertical displacement (cm) combat_jets would make this frame - for the 3D move test (engine 0x10019310 ->
  * 0x1000b5e0); nothing is changed */
 float combat_jets_dy(const combat_unit *u, int jetting, float dt, int frame_ticks, float *end_velocity);
 /* would combat_jets fire the jets this step (input held, jets fitted and working, fuel left after the step's burn)? */
-int   combat_jets_firing(const combat_unit *u, int jetting, float dt);
+int   combat_jets_firing(const combat_unit *u, int jetting, float dt, int frame_ticks);
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),
  * landed_vy set, y = ground, vy 0 - a harmless 3D impact lands the unit (engine 0x10019c4e -> 0x10019e41) */
 void combat_land(combat_unit *u, float vy, unsigned *rng);

@@ -9,7 +9,7 @@ gyro, 0xabe7c cockpit, 0xabe80 heat sink type (2 double), 0xabe84 heat sinks bey
 0xabea8 armour, 0xabeb8 weapons, 0xabec0 ammunition, 0xabec8 equipment - the rows the page prints (0x2fa40..: "%d.%d%d T"
 of each, the sinks "%d" / "%d (%d)" of (0xabe84 + 50) / 100 + 10). Stubbed: the PRJ read 0x1ca60 (returns the record) and
 its release 0x1cac0."""
-import argparse, os, struct, subprocess, sys
+import argparse, os, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gblemu
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_INVALID
@@ -85,11 +85,19 @@ def dos_masses(emu, meks, name):
 
 
 def port_masses(binary, game, names):
-    env = dict(os.environ, MW2_INSTALL_DIR=game, SDL_VIDEODRIVER='offscreen', SDL_AUDIODRIVER='dummy',
-               GBL_LAB_DUMP=','.join(names))
-    out = subprocess.run([binary], cwd=game, env=env, capture_output=True, text=True, timeout=300).stdout
+    game = os.path.abspath(game)
+    root = os.path.dirname(game) if os.path.basename(game).lower() == 'install' else game
+    with tempfile.TemporaryDirectory(prefix='gbl-lab-audit-') as directory:
+        cfg = os.path.join(directory, 'gblport.cfg')
+        with open(cfg, 'w', encoding='utf-8') as f:
+            f.write(f'game={root}\ninstall={game}\n')
+        env = dict(os.environ, MW2_CONFIG=cfg, SDL_VIDEODRIVER='offscreen', SDL_AUDIODRIVER='dummy',
+                   GBL_LAB_DUMP=','.join(names))
+        run = subprocess.run([binary], cwd=game, env=env, capture_output=True, text=True, timeout=300)
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or f'{binary} exited with status {run.returncode}')
     res = {}
-    for line in out.splitlines():
+    for line in run.stdout.splitlines():
         f = line.split()
         if len(f) > 2 and f[1] == 'ton':
             res[f[0]] = {f[i]: int(f[i + 1]) for i in range(1, len(f) - 1, 2)}
@@ -106,7 +114,10 @@ def main():
     meks = prj_records(os.path.join(a.game, 'MW2.PRJ'), 'MEK')
     names = a.names or sorted(n for n in meks if n.endswith('std'))
     emu = ShellEmu(a.elf)
-    port = port_masses(os.path.abspath(a.bin), a.game, names)
+    try:
+        port = port_masses(os.path.abspath(a.bin), a.game, names)
+    except RuntimeError as ex:
+        ap.error(str(ex))
     keys = ('ton', 'used', 'rating', 'engine', 'gyro', 'cockpit', 'sinks', 'count', 'dbl', 'jets', 'internal', 'armor',
             'weapons', 'ammo', 'equip')
     bad = 0

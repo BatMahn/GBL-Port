@@ -118,7 +118,8 @@ typedef struct {
 typedef struct {
     int   state, prev_state;
     int   target;            /* 1 = engaged with the enemy, 0 = none */
-    int   counter;           /* engine +0x140 */
+    int   counter;           /* saved state depth (GBL unit +0x13c) */
+    int   saved_tgt, saved_node_tgt, saved_target, saved_to_navref;
     int   progs[3];          /* slot 0 default, 1 order program, 2 unused */
     float throttle;          /* 0 .. 1 (fraction of full = walk speed) */
     float turn;              /* input units, +-1024 = full */
@@ -131,7 +132,8 @@ typedef struct {
     int32_t next_fire_tick;  /* absolute DOS time of the next fire decision (GBL +0x156) */
     float weave, weave_ticks;/* attack manoeuvre 3 */
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
-    float man_ticks, man_limit;
+    float man_ticks;         /* elapsed ticks in this manoeuvre phase */
+    int32_t man_deadline;    /* absolute mission tick, independent of phase changes */
     int   flank_slot;        /* manoeuvre 1: slot taken (-1 none) */
     float flank_x, flank_z, flank_retarget;
     int   flank_face;        /* manoeuvre 1: +0x184 = 1 - at the slot, turning to face the target (0x1001f9d0) */
@@ -156,6 +158,11 @@ typedef struct {
     float thr_servo;         /* current throttle c[0x13] as a fraction of full (servo +0x44, T 36.2 ticks) */
     float spd_servo;         /* servoed drive speed c[0xb], cm/s (servo +0x24 toward c[10]) */
     float leg_srv;           /* the leg turn servo's value c[0xf], deg/s (GBL +0x34, T 0.3 s = 54 ticks, toward the demand c[0xe]) */
+    int32_t speed_demand, leg_demand;   /* controller outputs for the next movement pass, 16.16 */
+    int gait_events;             /* animation events pending the unit controller */
+    float flight_attempt[3];    /* class 2 velocity for other units' contact tests, cm/tick */
+    int flight_contact;         /* class 2 contact partner during the current movement pass */
+    int flight_airborne;        /* the physics position was above ground before the model returned to its authored height */
     int   drive_slow;        /* servo +0x24's T: 0 = 36.2 ticks (0x100190d0) until a walk key flagged 0x10 runs, then 90.5 */
     int   targets_player;    /* this step's enemy is the player (+0x14e == player | 0x200): the MISLTRCK check (0x10031e30) */
     int   lock;              /* missile lock flags (0x10044560): 0x8000 on target, 0x40 acquiring, 0x80 locked */
@@ -214,14 +221,16 @@ void ai_init(ai_mind *m, int order_prog);
 int  ai_allows(const ai_library *lib, const ai_mind *m, int state);
 /* post an event (condition code) to a mind, if it has none pending (engine 0x10014270) */
 void ai_post(ai_mind *m, int cond);
-/* the target of a guided launch reacts (GBL, DOS MW2.EXE 0x2e750): shooter_level = the shooter's pilot level;
- * shooter_rel = the shooter's bearing off the target's heading, degrees; side_free(ctx, side) reports whether a 50 m
- * sidestep that way (-1 left, +1 right) is clear */
-void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, int shooter_level, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx);
-/* one AI step: evaluate the current state's rules, then move per state. dt in seconds. */
+void ai_save_assignment(ai_mind *m);
+void ai_leave_attack(ai_mind *m, int *flank_slots);
+/* The target reacts to a launch warning at GBL 0x2e7ed. The relative bearing
+ * is in degrees, and side_free tests a 50 m sidestep (-1 left, +1 right). */
+void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx);
 /* The nav steering (GBL 0x22ce0, the AI's and the player's autopilot): err = bearing - heading in degrees (-180..180)
  * -> the leg input +0xc (819.2 = full), in whole degrees as DOS does */
 float ai_nav_turn(float err);
-void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int32_t now_tick);
+/* Evaluate the current state's rules and controls on the 182 Hz mission clock. */
+/* Returns the attack manoeuvre that issued controls this frame, or -1. */
+int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_ticks, int32_t now_tick);
 
 #endif

@@ -20,6 +20,7 @@ a = ap.parse_args()
 lib = ctypes.CDLL(a.lib)
 lib.port_pos_level.restype = ctypes.c_int
 lib.port_pos_level.argtypes = [ctypes.c_long]
+lib.port_delay.argtypes = [ctypes.c_long, ctypes.c_int]
 e = Emu()
 got = []
 def play(em):
@@ -27,13 +28,14 @@ def play(em):
     return 0
 e.stub(0x41780, play, pops=8)
 rnd = random.Random(a.s)
-edge = [0, 1, 99, 100, 999, 1000, 1001, 35400, 49999, 50000, 50100, 100000, 499999, 500000, 999999, 1000000, 3000000,
+edge = [0, 1, 99, 100, 999, 1000, 1001, 1002, 1092, 1183, 1184, 35400, 49999, 50000, 50100, 100000, 499999, 500000, 999999, 1000000, 3000000,
         4999999, 5000000, 5000099, 5000100, 6000000]
 cases = [(d, 0, 0) for d in edge] + [(0, 0, d) for d in edge[::3]]
 while len(cases) < a.n:
     r = rnd.choice((2000, 60000, 600000, 6000000))
     cases.append(tuple(rnd.randint(-r, r) for _ in range(3)))
-bad = 0
+bad = delay_bad = delay_cases = 0
+audio, frame = e.alloc(0x480), e.alloc(0x80) + 0x40
 for i, (dx, dy, dz) in enumerate(cases):
     half = i % 2
     clim = 10 if i % 7 == 3 else 0
@@ -48,7 +50,21 @@ for i, (dx, dy, dz) in enumerate(cases):
     if dos != port:
         bad += 1
         if bad <= 10: print('DIFF vec', (dx, dy, dz), 'dist', dist, 'clim', clim, 'half', half, 'dos', dos, 'port', port)
+    if got:
+        for ticks in (0, 6, 22, 36):
+            delay_cases += 1
+            e.w32(0xa7a38, audio)
+            e.w32(0xa5c44, 100)
+            e.w32(0xa5c48, ticks)
+            e.w32(frame - 8, 0)
+            e.run(0x41537, 0x41567, ebp=frame, edi=got[0][0])
+            expected = e.r32(audio + 0x3a8) - 100
+            actual = lib.port_delay(dist, ticks)
+            if expected != actual:
+                delay_bad += 1
+                if delay_bad <= 10: print('DELAY DIFF dist', dist, 'ticks', ticks, 'dos', expected, 'port', actual)
 print('level: %d cases, %d differ' % (len(cases), bad))
+print('delay: %d cases, %d differ' % (delay_cases, delay_bad))
 lib.port_pan.restype = ctypes.c_float
 lib.port_pan.argtypes = [ctypes.c_float, ctypes.c_float]
 cam = e.alloc(64)
@@ -67,4 +83,11 @@ for i in range(a.n):
         pbad += 1
         if pbad <= 10: print('PAN DIFF yaw', yaw, 'dir', ang, 'dos', dos, 'port', port)
 print('pan: %d cases, %d differ (+%d within 0.01 of a step: the table sine)' % (a.n, pbad, ptie))
-sys.exit(1 if bad or pbad else 0)
+lib.port_pitch.argtypes = [ctypes.c_uint]
+pitch_bad = 0
+for roll in range(10):
+    e.stub(0x4af60, ret=roll)
+    expected = e.call(0x41840)
+    pitch_bad += expected != lib.port_pitch(roll)
+print('positional pitch: 10 choices, %d differ' % pitch_bad)
+sys.exit(1 if bad or delay_bad or pbad or pitch_bad else 0)

@@ -220,19 +220,39 @@ static int condition(const ai_mind *m, const ai_rule *r, const ai_view *v)
     }
 }
 
+/* GBL 0x229e0 and 0x2360a save a state and its target in one slot. */
+void ai_save_assignment(ai_mind *m)
+{
+    m->prev_state = m->state;
+    m->saved_tgt = m->tgt;
+    m->saved_node_tgt = m->node_tgt;
+    m->saved_target = m->target;
+    m->saved_to_navref = m->to_navref;
+    m->counter = 1;
+}
+
+static void ai_restore_assignment(ai_mind *m)
+{
+    m->counter = 0;
+    m->entered = 1;
+    m->entered_from = m->state;
+    m->state = m->prev_state;
+    m->tgt = m->saved_tgt;
+    m->node_tgt = m->saved_node_tgt;
+    m->target = m->saved_target;
+    m->to_navref = m->saved_to_navref;
+}
+
 /* actions (engine table 0x1024bc90): non-zero = commit */
 static int action(ai_mind *m, const ai_rule *r)
 {
     switch (r->action) {
     case 0: return 1;
     case 1: m->counter = 0; return 1;
-    case 2: m->prev_state = m->state; m->counter = 1; return 1;   /* 0x100132c0: push (state, target); depth 1 */
+    case 2: ai_save_assignment(m); return 1;
     case 3:   /* 0x10013320: pop - with nothing pushed the rule commits; else back to the pushed state, no commit */
         if (m->counter == 0) return 1;
-        m->counter = 0;
-        m->entered = 1; m->entered_from = m->state;   /* 0x10013320 -> 0x10013e00(pushed state, pushed target) */
-        m->state = m->prev_state;
-        m->target = m->state == AI_TARGET || m->state == AI_ATTACK;
+        ai_restore_assignment(m);
         m->rule_fired = 1;
         return 0;
     case 4: m->post_cond = r->cond; return 0;   /* 0x100141e0: post (cond, +0xdc) to the leader - itself if it leads; no state change */
@@ -361,8 +381,9 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
     return 0;
 }
 
-static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
+static void start_manoeuvre(ai_mind *m, const ai_view *v, int man, int32_t now_tick)
 {
+    int32_t duration = 9100;   /* GBL 0x2ced0: now + 0x238c */
     m->man = man;
     m->jump_man = man == 4 || man == 5 || man == 9 || man == 11;   /* GBL 0x2ced0: +0x194 */
     m->man_ticks = 0;
@@ -372,13 +393,11 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
     m->reverse = 0;
     m->jet_side = 0;
     m->jet_back = 0;
-    m->man_limit = 9100.0f;   /* GBL 0x2ced0: now + 0x238c (the 3Dfx DLL's 0x235a at its 181 Hz clock); the tick constants below are
-                               * GBL's (182 Hz) where the DLL's were scaled to 181 */
     switch (man) {
-    case 0: m->man_limit = (float)((ai_rand(m, 5) + 8u) * 182u); break;       /* (rand(5) + 8) x 0xb6 */
-    case 1: m->man_limit = 3640.0f; m->flank_face = 0; break;                  /* 0xe38 */
+    case 0: duration = (int32_t)(ai_rand(m, 5) + 8u) * 182; break;       /* (rand(5) + 8) x 0xb6 */
+    case 1: duration = 3640; m->flank_face = 0; break;                  /* 0xe38 */
     case 3: m->weave = ai_rand(m, 2) ? 1.0f : -1.0f; m->weave_ticks = 0; break;
-    case 4: m->man_limit = 910.0f; m->throttle = 0; m->turn = 0; break;      /* 0x38e */
+    case 4: duration = 910; m->throttle = 0; m->turn = 0; break;      /* 0x38e */
     case 5: m->last_dist = v->enemy_dist; break;                                /* 0x1001f290 case 5 -> 0x100208f0: +0x19a = distance */
     case 9: m->turn = 0; break;                                                 /* input +0xc = 0 */
     case 7: {   /* GBL 0x2ced0 case 7: slot 3 or 15 (rand(2) == 0) when the target is 40 m or more away, 4 or 12 (rand(2) ==
@@ -393,28 +412,29 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
         own_goal(m, -1);
         break;
     }
-    case 8: m->reverse = 1; m->man_limit = (float)((ai_rand(m, 11) + 10u) * 182u); break;   /* (rand(11) + 10) x 0xb6 */
+    case 8: m->reverse = 1; duration = (int32_t)(ai_rand(m, 11) + 10u) * 182; break;   /* (rand(11) + 10) x 0xb6 */
     case 10:   /* GBL 0x2cfd3: in contact (+0xa8) after a 10, the contact not a unit (object +0x7c == -1): 0x2d8 ticks and the
                 * reverse flag +0x2f NOT set (the last 10 cleared it, 0x2d1b0); else reverse for 0x5b0 */
-        if (m->prev_man == 10 && v->contact && !v->contact_unit) m->man_limit = 728.0f;
-        else { m->reverse = 1; m->man_limit = 1456.0f; }
+        if (m->prev_man == 10 && v->contact && !v->contact_unit) duration = 728;
+        else { m->reverse = 1; duration = 1456; }
         break;
     case 11:   /* GBL 0x2ced0 case 0xb: 0x16c ticks; +0x17e 0 or 2 -> the left jet (+0x1e), else the forward jet (+0x20) */
-        m->man_limit = 364.0f; m->turn = 0;
+        duration = 364; m->turn = 0;
         if (m->dodge_fwd) { m->jet_side = 0; m->jet_forward = 1; } else m->jet_side = -1;
         break;
-    case 12: m->man_limit = 18200.0f; m->flank_retarget = 0; own_square(m, v); break;   /* 0x4718; 0x23740 */
+    case 12: duration = 18200; m->flank_retarget = 0; own_square(m, v); break;   /* 0x4718; 0x23740 */
     default: break;
     }
+    m->man_deadline = now_tick + duration;
 }
 
 /* GBL 0x2d1b0 (a manoeuvre ends - and the attack state's exit, 0x22d90): 1 its own points dropped (0x236d0) and its slot
  * freed; 7 and 12 their own points dropped; the reverse / jets inputs off */
-static void end_manoeuvre(ai_mind *m, const ai_view *v)
+static void end_manoeuvre(ai_mind *m, int *flank_slots)
 {
     if (m->man == 1) {
         ai_guard_drop(m);
-        if (m->flank_slot >= 0 && v->flank_slots) v->flank_slots[m->flank_slot]--;
+        if (m->flank_slot >= 0 && flank_slots) flank_slots[m->flank_slot]--;
     } else if (m->man == 7 || m->man == 12) ai_guard_drop(m);
     m->flank_slot = -1;
     m->prev_man = m->man;
@@ -423,6 +443,17 @@ static void end_manoeuvre(ai_mind *m, const ai_view *v)
     m->jet_side = 0;
     m->jet = 0; m->jet_forward = 0; m->jet_back = 0;   /* 0x1001f500: the jets off (0x100201b0(0)), 5 / 11 +0x20 / +0x21 = 0 */
     m->man_phase = 0;
+}
+
+void ai_leave_attack(ai_mind *m, int *flank_slots)
+{
+    /* GBL 0x22e19 ends the manoeuvre and clears the attack's controls. */
+    if (m->man >= 0) end_manoeuvre(m, flank_slots);
+    m->turn = 0;
+    m->twist_demand = 0;
+    m->pitch_demand = 0;
+    m->fall_jet = 0;
+    m->wants_fire = 0;
 }
 
 /* GBL 0x24a30: every 0x40 ticks (0x20 with the throttle input non-zero) input +4 += 5 degrees the way +0x17e says (0: -5),
@@ -473,7 +504,7 @@ static float closing(ai_mind *m, float d, float ticks)
 
 /* one attack manoeuvre step (engine 0x1001ea40 / 0x1001f950...): sets the throttle range R
  * (R < 0 = full throttle) and switches manoeuvres when one finishes */
-static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R, float *dist)
+static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, int32_t now_tick, float *R, float *dist, int *finished)
 {
     int done = 0, jumping, was_jet = m->jet;
     float d = v->enemy_dist;
@@ -485,9 +516,12 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
         if (c == -2) {   /* forced -2 (0x1001f030): flee the target, +0x152 = 1 (no further targeting) */
             m->fled = 1; m->state = AI_FLEE; m->target = 0; m->man = -1;
             *R = 1e9f;
-            return;
+            return 0;
         }
-        start_manoeuvre(m, v, c);
+        /* GBL 0x2c94f enters a manoeuvre and returns. It runs the
+         * manoeuvre's movement and fire logic on the next update. */
+        start_manoeuvre(m, v, c, now_tick);
+        return 0;
     }
     m->man_ticks += ticks;
     switch (m->man) {
@@ -647,7 +681,8 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
     }
     /* GBL 0x2c590 -> 0x2eb20: a class 1 unit in contact ends its manoeuvre unless reversing, jumping (+0x194) or in 10 */
     if (contact_rule(m, v)) done = 1;
-    if (done || m->man_ticks >= m->man_limit || m->forced_man != -1) end_manoeuvre(m, v);
+    *finished = done || (m->man_deadline && now_tick >= m->man_deadline) || m->forced_man != -1;
+    return 1;
 }
 
 static int program_allows(const ai_library *lib, const ai_mind *m, int state)
@@ -664,18 +699,16 @@ static int program_allows(const ai_library *lib, const ai_mind *m, int state)
 
 int ai_allows(const ai_library *lib, const ai_mind *m, int state) { return program_allows(lib, m, state); }
 
-/* GBL: DOS MW2.EXE 0x2e750 (from the weapon fire 0x53458 / 0x54089 / 0x54a71). The shooter: +0x19c bit 2 (pilot
- * level <= 2, 0x2c970 - set only for computer-run units, +0x10 == 2: the player's shots never warn - DOSBox probe, see
- * docs/gbl/E_sim.md) and rand(3) != 0; a guided weapon or the PPC (0x15). The target: its current manoeuvre (+0x172)
- * not 4; jets with heat < 65 (0x2e6d0(0x41)) and rand(3) != 0 -> the dodge direction from the shooter's quadrant
+/* GBL 0x2e7ed onward resolves the target's reaction after a launch warning.
+ * Its current manoeuvre must be other than 4. Jets with heat < 65 (0x2e6d0(0x41))
+ * and rand(3) != 0 give the dodge direction from the shooter's quadrant
  * off the target's heading (0x233f0: (bearing - heading + 360) % 360, / 90): +0x17e = ((q + 1) % 4) * 4; a 50 m probe
  * (0x2e230 + 0x1c640), one side at random then the other: clear -> manoeuvre 11 at once. Otherwise, if its manoeuvre
  * is 0 and its pilot level <= 3 (+0x19c bit 1), manoeuvre 4 (the jump). */
-void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, int shooter_level, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx)
+void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx)
 {
     int side, k, q;
     float r;
-    if (shooter_level > 2 || ai_rand(m, 3) == 0) return;
     if (m->man == 4 || m->state != AI_ATTACK) return;   /* +0x172 == 4; manoeuvres run in attack */
     if (!jets_ok(v, 65.0f)) return;
     if (ai_rand(m, 3) != 0) {
@@ -692,10 +725,11 @@ void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, int shooter_level, flo
     if ((m->man == 0 || m->man < 0) && m->forced_man == -1 && v->pilot_level <= 3) m->forced_man = 4;
 }
 
-void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int32_t now_tick)
+int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_ticks, int32_t now_tick)
 {
-    int s, i, k, fired = 0;
-    float ticks = dt * 182.0f;
+    int s, i, k, fired = 0, finish_manoeuvre = 0, active_manoeuvre = -1;
+    const int old_state = m->state;
+    const float ticks = (float)frame_ticks;
     m->c7_fired = 0;
     m->entered = 0;
     /* rules for the current state, order program first (engine collects slot 2, 1, 0); the first rule whose action
@@ -719,6 +753,9 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int3
                 if (r->cond == 7) m->c7_fired = 1;                          /* ref2 0x25: the condition's pick */
                 int next = r->next_state;
                 const int allowed = program_allows(lib, m, next);
+                /* GBL 0x21cc0 requests an unpushed transition. 0x2365f
+                 * drops the saved state even when re-entering the same state. */
+                if (allowed) m->counter = 0;
                 /* GBL 0x2366f: a leader told to follow its own leader enters idle. */
                 if (next == AI_FOLLOW && r->ref == 0x2201 && v->is_leader) next = AI_IDLE;
                 if (allowed && next == AI_IDLE) m->throttle = 0;   /* GBL 0x23064 */
@@ -742,12 +779,17 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int3
     }
     m->rule_fired = fired;
     if (m->state != AI_GODIRECT) m->to_navref = 0;
-    if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
-    if (m->state != AI_ATTACK && m->man >= 0) end_manoeuvre(m, v);   /* the attack state's exit 0x22d90 -> 0x2d1b0 */
+    if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) {
+        if (m->counter) ai_restore_assignment(m);
+        else {
+            m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0;
+        }
+    }
+    if (m->state != AI_ATTACK && (old_state == AI_ATTACK || m->man >= 0)) ai_leave_attack(m, v->flank_slots);
     if (m->state != AI_ATTACK) m->jet = 0;
     m->wants_fire = 0;
-    if (fired) return;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
-    if (m->state == AI_IDLE) return;   /* GBL 0x227d0 clears the target distance and leaves controls alone. */
+    if (fired) return -1;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
+    if (m->state == AI_IDLE) return -1;   /* GBL 0x227d0 clears the target distance and leaves controls alone. */
 
     /* movement per state (engine 0x100130f0) */
     {
@@ -761,8 +803,8 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int3
         case AI_ATTACK:
             if (!v->has_enemy) { moving = 0; break; }
             want = v->enemy_bearing; dist = v->enemy_dist;
-            attack_manoeuvre(m, v, ticks, &R, &dist);
-            if (m->state != AI_ATTACK) { moving = 0; break; }   /* fled (forced -2) */
+            if (!attack_manoeuvre(m, v, ticks, now_tick, &R, &dist, &finish_manoeuvre)) return -1;
+            active_manoeuvre = m->man;
             /* GBL 0x2e600: skilled pilots (level <= 3, +0x19c bit 0) jump to turn when the target is outside the torso arc -
              * called by the handlers of manoeuvres 0, 1, 2, 3, 7, 8 and 12 (0x2c550's table; 10 excluded inside). The jets
              * input +0x1d is switched only with the unit standing (object +0x78): outside the arc, on with fuel >= 6 ticks,
@@ -810,8 +852,14 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int3
         engaged = (m->state == AI_TARGET || m->state == AI_ATTACK || (m->state == AI_GODIRECT && m->target)) && v->has_enemy;
         if (engaged) {
             float aim = wrap180(v->enemy_bearing - v->heading);
-            m->twist_demand = aim;
-            m->pitch_demand = v->enemy_elev > 60.0f ? 60.0f : v->enemy_elev < -60.0f ? -60.0f : v->enemy_elev;
+            /* GBL 0x22c70 and 0x22ca0 quantize the two input angles to
+             * 1024 steps per 180 and 60 degrees, respectively. */
+            int yaw_input = (int)(aim * 65536.0f) / 0x2d00;
+            int pitch_input = (int)(v->enemy_elev * 65536.0f) / 0xf00;
+            if (pitch_input > 1024) pitch_input = 1024;
+            if (pitch_input < -1024) pitch_input = -1024;
+            m->twist_demand = (float)(yaw_input * 0x2d00) / 65536.0f;
+            m->pitch_demand = (float)(pitch_input * 0xf00) / 65536.0f;
             /* fire decision (GBL 0x2eb60): when +0x156 is due, r = rand(+0x154) sets the next decision r x 22 ticks on;
              * fires only with the LAGGED twist within 10 deg of the bearing, r == 0, a target other than the player
              * passing rand(3) == 0 too. (+0x158 = max(GPS skill, 1) + 1, 0x10012000.) No range test here: 0x100232b0
@@ -830,8 +878,8 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int3
          * the reverse flag stay as they were. No AIT rule (MW2.PRJ: next states 0, 2, 3, 5, 7, 8, 10, 11, -1), node kind
          * (0x24963: 2, 7, 8, 4, 0), order (0x19b38..: 2, 3, 5, 7, 8, 11) or node assignment (0x23e55: 10, 11, 5) enters 1 or
          * 9; in 10 the unit is powered down and the drive (0x2840d; msim unit_up) zeroes the input again */
-        if (m->state == AI_AVOID || m->state == 9 || m->state == AI_REST) { m->throttle = 819.0f / 1024.0f; return; }
-        if (!moving) { m->throttle = 0; m->turn = 0; m->reverse = 0; return; }
+        if (m->state == AI_AVOID || m->state == 9 || m->state == AI_REST) { m->throttle = 819.0f / 1024.0f; return -1; }
+        if (!moving) { m->throttle = 0; m->turn = 0; m->reverse = 0; return -1; }
         /* steering 0x10013600 */
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
         err = wrap180(want - v->heading);
@@ -880,5 +928,8 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int3
         if (m->state == AI_ATTACK && (m->man == 0 || m->man == 1) && thr <= 0 && fabsf(err) > 5.0f) thr = 102.0f / 1024.0f;
         if (m->state == AI_FLEE) thr = 1.0f;
         m->throttle = thr;
+        /* GBL 0x2c590 completes the handler before ending the manoeuvre. */
+        if (finish_manoeuvre) end_manoeuvre(m, v->flank_slots);
     }
+    return active_manoeuvre;
 }

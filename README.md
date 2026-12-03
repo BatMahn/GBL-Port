@@ -188,9 +188,10 @@ mission has ended, as in the original. The `MW2_*` and `GBL_*` environment varia
 only.
 
 The original's mission cheats work: hold Ctrl, Alt and Shift and type the code. `kent` invulnerability, `thundros`
-unlimited ammunition, `burr` heat tracking (each on / off), `palex` destroys your target, `putz` completes the mission,
+unlimited ammunition, `burr` heat tracking (each on / off), `palex` destroys your target, `kaboom` starts an expanding
+blast at your target, `putz` completes the mission,
 `crillion` infinite jump jets, `merlock` time expansion (quarter speed), `gonzales` makes Ctrl+Alt+F a time compression
-key (8x), `voyeur` turns the rear view forward. `jumbo`, `dorcs`, `kaboom`, `tik`, `drone` and `clark` give only their
+key (8x), `voyeur` turns the rear view forward. `jumbo`, `dorcs`, `tik`, `drone` and `clark` give only their
 messages (or nothing): their other effects are not reproduced.
 If the game runs slowly, start it with `MW2_PERF=1` and it prints the frame rate every 2 seconds, with where each
 frame's time goes (simulation, world, HUD, buffer swap). `MW2_PERF=2` also times the GPU.

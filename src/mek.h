@@ -48,7 +48,7 @@ typedef struct {
 
 typedef struct {
     uint32_t id;
-    int32_t  linked_id;   /* for ammo: the weapon it feeds; -1 otherwise */
+    int32_t  linked_id;   /* ammo: weapon ID; weapon: POFO slot, or -1 to use the location */
 } mek_item;
 
 typedef struct {

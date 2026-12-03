@@ -20,6 +20,8 @@ void sfx_destroy(sfx *s);
 void sfx_test_clock(sfx *s, double t);
 /* Play SNDS record `index` (1-based PRJ index). volume 0..1, pan -1 (left) .. 1 (right). */
 void sfx_play(sfx *s, int index, float volume, float pan);
+/* Play a non-positional one-shot with the 0x41840 playback-rate selection. */
+void sfx_play_varied(sfx *s, int index, float volume, float pan);
 /* Engine levels. Every sound, positional or not, reaches the mixer as an AIL volume 0..127 (0x100328e0 / DOS 0x409b0:
  * +0x468 = volume x the effects level 0x10000 >> 16) and pan 0..127 (+0x428; -1 = positional, 0x10032c10). The DOS
  * mixer (MW2.EXE's AIL, 0x79110) scales a channel by (volume + 1) / 128 and the pan by table 0xa42e0 T[i] = 2i (i <= 62)
@@ -55,6 +57,19 @@ void sfx_play_at_h(sfx *s, int index, float dx, float dz, float listener_yaw, in
  * their pan is mirrored (DOSBox: an LRM explosion straight ahead with the view glanced right is heard on the right).
  * Volume and delay by the 3D distance */
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half);
+void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks);
+/* GBL 0x41840 selects the playback rate of a positional sound from 0xa7a10. */
+static inline int sfx_pitch_rate(unsigned roll)
+{
+    static const int rates[10] = {9922, 10143, 10364, 10584, 10804, 11025, 11246, 11466, 11686, 11907};
+    return rates[roll % 10];
+}
+/* GBL 0x41710 rounds travel time. 0x4155d delays only past the current frame. */
+static inline int sfx_delay_ticks(long dist_cm, int frame_ticks)
+{
+    const int ticks = (int)(((int64_t)dist_cm * 360 + 32768) / 65536);
+    return ticks > frame_ticks ? ticks : 0;
+}
 /* GBL MW2.EXE 0x41690 (every positional one-shot: the wrappers 0x417e0, the weapons 0x53779, the effects 0x52656): the
  * level 0..100 for a distance in cm - whole metres (cm / 100, 0x416ba), none past 50 000 m (0x416cc), then 100 - h^2 x
  * 100 / 250000 with h the whole HUNDREDS of metres (a second / 100, 0x416e2): 100 to 4.99 km, 96 at 10 km, 64 at 30 km,

@@ -269,8 +269,10 @@ def scene_job(opt, shim, scene):
 def repeat_job(opt, shim):
     seq = ["titanium", "enhanced", "dos"]
     n = opt.repeat
-    sw = ",".join("%g:%s" % (1.0 + 0.5 * i, seq[i % 3]) for i in range(n))
-    secs = 1.0 + 0.5 * n + 0.5
+    # Let the opening mission assets load before measuring repeated switches.
+    start = 4.0
+    sw = ",".join("%g:%s" % (start + 0.5 * i, seq[i % 3]) for i in range(n))
+    secs = start + 0.5 * n + 0.5
     o2 = argparse.Namespace(**vars(opt)); o2.secs = secs
     B = run(o2, shim, opt.repeat_scene, "dos", "REP", {"MW2_TEST_LOOKSWITCH": sw}, [])
     A = run(o2, shim, opt.repeat_scene, "dos", "REPA", {}, [])
@@ -282,7 +284,7 @@ def repeat_job(opt, shim):
     rows = []
     for l in B["sw"]:
         m = re.match(r"LOOKSWITCH (\d+) asked (\w+) now (\w+) textures (\d+) buffers (\d+) gpu (\d+) heap (-?\d+)", l)
-        if m:
+        if m and m.group(2) == m.group(3):
             t = int(m.group(1)); md = mods.get(t, {})
             rows.append((t, m.group(3), int(m.group(4)), int(m.group(5)), int(m.group(6)), int(m.group(7)),
                          md.get(own, -1), sum(v for k, v in md.items() if k != own) if md else -1))
@@ -307,6 +309,7 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the frames")
     opt = ap.parse_args()
     opt.bin = os.path.abspath(opt.bin); opt.game = os.path.abspath(opt.game)
+    opt.out = os.path.abspath(opt.out)
     os.makedirs(opt.out, exist_ok=True)
     shim = os.path.join(opt.out, "fixtime.so")
     with open(shim + ".c", "w") as f: f.write(SHIM)
@@ -357,7 +360,9 @@ def main():
                 # GPU objects the game holds are the counts above)
                 if og is not None and og > 256 << 10: grow.append("%s: the game's heap +%d" % (l, og))
                 if og is None and hg > 16 << 20: grow.append("%s: heap +%d" % (l, hg))
-        if grow or simd or rcb or len(rows) != opt.repeat: fails += 1; print("  FAIL: %s" % ("; ".join(grow) or simd or "rc / switches"))
+        if grow or simd or rcb or rca or len(rows) != opt.repeat:
+            fails += 1
+            print("  FAIL: %s" % ("; ".join(grow) or simd or "rc / switches"))
     print("\n%s" % ("all equal" if not fails else "%d FAILED" % fails))
     return 1 if fails else 0
 
