@@ -62,7 +62,7 @@ static void cull(float c[4]) { c[0] = c[1] = c[2] = 2.0f; c[3] = 1.0f; }   /* gl
 /* ---- the storage buffer and the DOS look's integer projection (world_common.glsl) */
 static float dvtx(int i) { return g_sb && i >= 0 && (size_t)i < g_nsb ? g_sb[i] : 0.0f; }
 static void dpos(int k, float o[3]) { o[0] = dvtx(k * FPV); o[1] = dvtx(k * FPV + 1); o[2] = dvtx(k * FPV + 2); }
-static int ebits(int b) { return ((int)(dvtx(b * FPV + 12) + 0.5f) % 32) / 3; }   /* a fan triangle's edge bits (4 first, 2 last) */
+static int ebits(int b) { return ((int)dvtx(b * FPV + 12) % 32) / 3; }   /* a fan triangle's edge bits (4 first, 2 last) */
 static int dos_idiv(int n, int d) { int q = abs(n) / abs(d); return (n < 0) != (d < 0) ? -q : q; }
 static float dos_rnd(float v) { return floorf(v + 0.5f); }
 static int dos_pq(int c, int s, int z)
@@ -171,12 +171,12 @@ static void vertex_stage(int vid, int i, wv *o)
     int e, pit, kmode = 0, tiwind = 0, hi;
     if (!a) a = Z;
     o->dord = 2.0f;
-    e = (int)(a[12] + 0.5f); pit = e / 65536;
+    e = (int)a[12]; pit = e / 65536;
     e -= 65536 * pit;
     o->tinofog = 0;
     int tisky = 0, ptc = -1;
     if (pit >= 400) { ptc = pit - 400; pit = 0; }   /* a point's pixel corner, 10 + a line's box corner (world.vert) */
-    else if (pit >= 300) { int qq = pit - 300; tisky = qq >= 8; qq -= 8 * tisky; o->tinofog = qq >= 4; qq -= 4 * o->tinofog; tiwind = qq == 1 ? 1 : qq == 0 ? -1 : 0; pit = 0; }
+    else if (pit >= 144 && pit < 160) { int qq = pit - 144; tisky = qq >= 8; qq -= 8 * tisky; o->tinofog = qq >= 4; qq -= 4 * o->tinofog; tiwind = qq == 1 ? 1 : qq == 0 ? -1 : 0; pit = 0; }
     else if (pit >= 200) { kmode = pit - 200; pit = 0; }
     /* the DOS draw list (world.vert): the polygon's depth along the painting order, or not listed */
     const int dli = g_dosprog && F->u_dos != 0 && F->u_dos_order != 0 && G.D.u_dlist != 0 && pit == 0 && tc[3] < 0.5f ? (int)(tc[0] + 0.5f) - 1 : -1;

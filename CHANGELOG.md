@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.17 (2026-12-02)
+
+- At high native resolutions on macOS, DOS and Enhanced render Gouraud-shaded polygons using GPU coverage and palette interpolation. The palette stays the same, with some changes to edges and dithering. The three original resolutions and `render=full-native` retain the DOS scanline fill.
+- The DOS renderer uses a lighter shader for the horizon and skips vertex work for polygons rejected by its draw list.
+- Titanium Image Enhancement draws coloured outlines with black polygon interiors. The regression test covers both terrain and cockpit geometry.
+
 ## 1.0.16 (2026-12-02)
 
 - Turrets aim and acquire missile lock from their DOS object centre.

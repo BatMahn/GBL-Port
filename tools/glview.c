@@ -5944,6 +5944,7 @@ int main(int argc, char **argv)
     glr *r;
     glr_view v;
     int ati, mi = 0, ni = 0, camo = 0, clan = 0, running = 1, dragging = 0, msaa = 1, w, h, exit_code = 0;
+    int dos_native;
     const char *rec = argc > 4 ? argv[4] : MECHS[0], *mission = argc > 5 ? argv[5] : MISSIONS[0];
 
     if (argc < 4 || (strcmp(argv[3], "dos") != 0 && strcmp(argv[3], "titanium") != 0)) { fprintf(stderr, "usage: %s MW2.PRJ TEXTURES.PRJ dos|titanium [RECORD MISSION]\n", argv[0]); return 2; }
@@ -6017,6 +6018,8 @@ int main(int argc, char **argv)
             return 1;
         }
         g_aa = aa;
+        dos_native = !g_render_w && !pc.render_full_native &&
+                     (rb_backend() == RB_GPU_METAL || getenv("MW2_TEST_DOS_NATIVE"));
         if (aa < 2) msaa = 0;
         g_syskeys_allow = pc.system_shortcuts;
         g_hud_wide = !pc.hud_original;
@@ -8393,6 +8396,7 @@ int main(int argc, char **argv)
             }
         }
         v.wire = g_world && HUD_VIEW && g_vision == 2;
+        v.dos_native = dos_native;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */
         v.dos_sky_smooth = g_dos_sky_smooth;        /* the port's dos_shading= (the DOS look's Gouraud fill and haze band) */

@@ -565,20 +565,49 @@ vec3 dos_gouraud(float lev) {
 }
 #endif
 #endif
+#if DOS_LOOK
+vec3 dos_gouraud_colour(float level) {
+  if (u_dos != 2) return dos_gouraud(level);
+  // Native coverage uses perspective interpolation to keep near-clipped
+  // cockpit and scenery vertices inside the palette ramp.
+  float c = v_uv.y + v_uv.x * ((level + 1.0) / 16.0);
+  if (u_dos_smooth != 0 || u_dos_tc != 0) {
+    float i = floor(c);
+    return mix(dos_colour(i), dos_colour(i + 1.0), c - i);
+  }
+  ivec2 pixel = ivec2(floor(glFragCoord.xy));
+  float dither = ((pixel.x + pixel.y) & 1) == 0 ? 32767.0 / 65536.0 : 0.0;
+  return dos_colour(floor(c + 0.5 + dither));
+}
+#endif
 void main() {
   glFragCoord = vec4(gl_FragCoord.x, u_fbh - gl_FragCoord.y, gl_FragCoord.zw);   // GL's bottom-left origin
 // the DOS / TITANIUM draw order (world.vert): a listed polygon's pixels all at its key's depth
   gl_FragDepth = v_dord < 1.5 && u_dos_order != 0 ? v_dord * 0.5 + 0.5 : gl_FragCoord.z;
-// the wireframe (image enhancement): only the polygons' own edges, 1 px - corner k's barycentric is the distance
-// to the edge opposite it (bit 0: corner 0's, bit 1: corner 1's, bit 2: corner 2's)
+// Image Enhancement draws the polygon's own edges and leaves its interior black.
+// Edge k is opposite corner k.
   if (u_wire.a > 0.0) {
-    vec3 w = fwidth(v_bary); float d = 1.0e9;
-    if ((v_emask & 1) != 0) d = min(d, v_bary.x / max(w.x, 1e-6));
-    if ((v_emask & 2) != 0) d = min(d, v_bary.y / max(w.y, 1e-6));
-    if ((v_emask & 4) != 0) d = min(d, v_bary.z / max(w.z, 1e-6));
+    bool interior;
+#if !DOS_LOOK
+    if ((v_emask & 256) != 0) {
+      vec3 pt = vec3(glFragCoord.xy - u_vpo - 0.5 * u_vp, 1.0);
+      vec3 edge = abs(vec3(dot(v_normal, pt), dot(v_viewpos, pt), dot(v_world, pt)));
+      interior = ((v_emask & 1) == 0 || edge.x > 1.0) &&
+                 ((v_emask & 2) == 0 || edge.y > 1.0) &&
+                 ((v_emask & 4) == 0 || edge.z > 1.0);
+    } else
+#endif
+    {
+      vec3 w = fwidth(v_bary);
+      float d = 1.0e9;
+      if ((v_emask & 1) != 0) d = min(d, v_bary.x / max(w.x, 1e-6));
+      if ((v_emask & 2) != 0) d = min(d, v_bary.y / max(w.y, 1e-6));
+      if ((v_emask & 4) != 0) d = min(d, v_bary.z / max(w.z, 1e-6));
+      interior = d > 1.0;
+    }
 // hidden lines removed: a polygon's inside is drawn black (it hides what is behind it, as DOS); edges in the
 // layer's colour, an active building's (flag 8) in the mechs' blue
-    if (d > 1.0) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    if (interior) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
     int wc = (v_emask >> 3) & 7;
 // 1 colour 7 blue, 2 0xb red, 3 3 yellow, 4 8 dark red (60,0,0)
     o_color = wc == 1 ? vec4(0.0, 48.0 / 255.0, 212.0 / 255.0, 1.0) : wc == 2 ? vec4(252.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0)
@@ -693,7 +722,7 @@ void main() {
       if (u_dos_fogdist > 0.0) lf -= max(-v_viewpos.z, 0.0) / u_dos_fogdist;
       lf = clamp(lf, 0.0, 15.0);
       if (kind == 1) { float l0 = min(floor(lf), 14.0); o_color = dos_tc_out(mix(dos_colour(base + l0), dos_colour(base + l0 + 1.0), lf - l0)); return; }
-      if (kind == 3) { o_color = dos_tc_out(dos_gouraud(lev)); return; }
+      if (kind == 3) { o_color = dos_tc_out(dos_gouraud_colour(lev)); return; }
       vec4 tc = dos_tc_tex(lf, true); if (tc.a < 0.5) discard; o_color = dos_tc_out(tc.rgb); return;
     }
     if (kind == 1) { o_color = vec4(dos_colour(base + lev), 1.0); return; }
@@ -701,7 +730,7 @@ void main() {
 // when a >= 48 (16.16 a >= 0x300000), else taken as it is: the fixed part in the vertex's v (ramp, or a), the scaled
 // part in its u (i, or 0); filled and dithered as 0x59e77 does (dos_gouraud). Flat-lit (types 1 / 2, 0x59180) and
 // textured (5-7: 0x5b549 affine, 0x3fb20 perspective) polygons have no dither in DOS
-    if (kind == 3) { o_color = vec4(dos_gouraud(lev), 1.0); return; }
+    if (kind == 3) { o_color = vec4(dos_gouraud_colour(lev), 1.0); return; }
     vec4 tx = texture(u_tex, v_uv / u_texsize);
     int ptype = int(base);   // (5 / 6: the textured types with the exact spans and texel mapping, glr set_layer)
     if ((ptype == 5 || ptype == 6) && v_texsel > 0 && u_dos_exact != 0 && v_dtrust != 0) {

@@ -12,6 +12,7 @@ Runs glview headless on BASSSCN1 and checks, from the TEST ONLY hooks in tools/g
   - MW2_HUD_RECTS: the target viewer is CPIT rect 17 (10,145,52,34 -> 20,348 - 124,430 at 640x480), not rect 13 (a
     right-column weapon window in GBL's layout).
   - Overlapping group keys share a trigger latch, and cockpit damage slot 17 controls the target viewer.
+  - Titanium Image Enhancement draws coloured outlines and black polygon interiors.
 Exits 1 on a failure, 2 if the game folder or the program is missing.
 """
 import os
@@ -45,14 +46,15 @@ def userstar(path, skel, mek, bwd_id, mek_id):
         f.write(b'BWD\0' + struct.pack('<II', 12 + len(body), 0x5c) + body)
 
 
-def run(inst, extra):
+def run(inst, extra, titanium=None):
     e = {k: v for k, v in os.environ.items() if not k.startswith('MW2_')}
     e.update({'MW2_INSTALL_DIR': inst, 'MW2_CD_DIR': os.path.join(GAME, 'cd'), 'MW2_CD_DATA': 'GBL',
               'MW2_EDITION': 'dos', 'SDL_VIDEODRIVER': 'offscreen', 'SDL_AUDIODRIVER': 'dummy', 'MW2_NO_STARTUP': '1',
               'MW2_SIZE': '640x480', 'MW2_AUTOPILOT': '1.5,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm')})
     e.update(extra)
     prj = os.path.join(inst, 'MW2.PRJ')
-    p = subprocess.run([GLVIEW, prj, prj, 'dos', '@', 'BASSSCN1'], env=e, cwd=REPO, stdout=subprocess.PIPE,
+    p = subprocess.run([GLVIEW, prj, titanium or prj, 'titanium' if titanium else 'dos', '@', 'BASSSCN1'],
+                       env=e, cwd=REPO, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, timeout=180)
     return p.stdout.decode('latin-1')
 
@@ -117,6 +119,36 @@ def main():
     check('damage at slot 17 fills the target viewer with static after clearing the target',
           final.get('lvl') == '0,0,3' and final.get('snow') == '0,1' and
           all(final.get(field) == '-1' for field in ('tgt', 'thing', 'nav')))
+
+    ti = os.path.join(GAME, 'titanium', 'MW2.PRJ')
+    if os.path.isfile(ti):
+        shot = os.path.join(work, 'enhancement.ppm')
+        cfg = os.path.join(work, 'enhancement.cfg')
+        with open(cfg, 'w', encoding='utf-8') as f:
+            f.write('game=%s\naa=2\nrender=native\n' % os.path.abspath(GAME))
+        out = run(inst, {
+            'MW2_CONFIG': cfg, 'MW2_EDITION': 'enhanced', 'MW2_TEXTURES': 'titanium', 'MW2_VISION': '2',
+            'MW2_SKYGND': os.path.join(os.path.dirname(ti), 'SKYGND.PAR'),
+            'MW2_SIZE': '960x720', 'MW2_AUTOPILOT': '1.8,0.35,0,1,%s,1' % shot,
+            'MW2_TEST_SPARSE': '1',
+        }, titanium=ti)
+        if os.path.isfile(shot):
+            with open(shot, 'rb') as f:
+                magic, size, maximum = [f.readline().strip() for _ in range(3)]
+                pixels = f.read()
+            count = 960 * 720
+            black = red = blue = 0
+            for r, g, b in zip(pixels[0::3], pixels[1::3], pixels[2::3]):
+                black += r == g == b == 0
+                red += r > 40 and g == b == 0
+                blue += b > 100 and r == 0 and g > 0
+            check('Titanium Image Enhancement leaves polygon interiors black',
+                  'world objects with a Titanium model' in out and
+                  (magic, size, maximum) == (b'P6', b'960 720', b'255') and len(pixels) == 3 * count and
+                  black > 0.88 * count and red > 500 and blue > 500,
+                  '%d black, %d red outline, %d blue outline pixels' % (black, red, blue))
+        else:
+            check('Titanium Image Enhancement capture', False, out[-1000:])
     shutil.rmtree(work, ignore_errors=True)
     print('%d failed' % fails if fails else 'all passed')
     return 1 if fails else 0

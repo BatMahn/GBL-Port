@@ -31,19 +31,28 @@ layout(location = 7) in vec4 a_tic;
 #define VARY out
 V_LOCATIONS
 
+#if !DOS_LOOK
+// A line through two homogeneous screen points. Keeping w in the cross
+// product also handles edges that cross the near plane.
+vec3 wire_edge(vec3 a, vec3 b) {
+  vec3 line = cross(a, b);
+  return line / max(abs(line.x) + abs(line.y), 1e-12);
+}
+#endif
+
 void main() {
   int vertex_id = u_first + gl_VertexIndex;
   v_dord = 2.0;
-  int e = int(a_edge + 0.5), pit = e / 65536, kmode = 0;
+  int e = int(a_edge), pit = e / 65536, kmode = 0;
   e -= 65536 * pit;
-  // 200 + m: a world object's DOS key mode m (mech3d_part.dos_sort), not a cockpit polygon; 300 + w + 4 x f: the TITANIUM
+  // 200 + m: a world object's DOS key mode m (mech3d_part.dos_sort), not a cockpit polygon; 144 + w + 4 x f: the TITANIUM
   // look's polygon normal against the fan's first triangle's winding (glr set_layer: w 1 the same way, 0 opposite, 2
   // unknown) and f 1 for a polygon the Titanium fog leaves alone
   int tiwind = 0;
   v_tinofog = 0;
   int tisky = 0, ptc = -1;
   if (pit >= 400) { ptc = pit - 400; pit = 0; }   // a point's pixel corner, 10 + a line's box corner (glr set_layer)
-  else if (pit >= 300) { int q = pit - 300; tisky = q >= 8 ? 1 : 0; q -= 8 * tisky; v_tinofog = q >= 4 ? 1 : 0; q -= 4 * v_tinofog; tiwind = q == 1 ? 1 : q == 0 ? -1 : 0; pit = 0; }
+  else if (pit >= 144 && pit < 160) { int q = pit - 144; tisky = q >= 8 ? 1 : 0; q -= 8 * tisky; v_tinofog = q >= 4 ? 1 : 0; q -= 4 * v_tinofog; tiwind = q == 1 ? 1 : q == 0 ? -1 : 0; pit = 0; }
   else if (pit >= 200) { kmode = pit - 200; pit = 0; }
   // the DOS draw list (glr_dos_list: the original's list built on the CPU, sorted by its own quicksort): this polygon's
   // depth along the painting order, or not listed - it then decides, not the tests below (the one-sided test, the view
@@ -58,10 +67,13 @@ void main() {
   int drid = dli >= 0 ? int(u_dos_rank[u_dl_n + dli]) : u_dos != 0 && u_dlist != 0 && pit > 0 ? int(u_dos_rank[2 * u_dl_n + min(pit - 1, 127)]) : -1;
   bool dlean = drid != -1;
   bool dskip = (u_clip_pass == 1 && !dlean) || (u_clip_pass == 2 && dlean);
+  if (dskip || (dli >= 0 && dld > 2.5)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
   v_drec = u_clip_pass == 1 && drid >= 0 ? drid : -1;
 #else
   const int dli = -1;
-  const bool dskip = false;
 #endif
   v_dnib = e / 2048; e -= v_dnib * 2048;
   // a mech location's damage nibble (glr_set_damage_shade)
@@ -108,7 +120,9 @@ void main() {
   // 2 px larger on screen - each vertex pushed out along its two edges' outward normals (miter, at most 8 px) - and the
   // fragment keeps exactly the DOS span's pixels (dos_gouraud); polygons crossing the near plane are left as they are
 #if DOS_LOOK
-  if (u_dos != 0 && u_dos_exact != 0 && int(a_color.r + 0.5) <= 3 && a_texsel > 0.5 && e < 256) {
+  bool exact_span = u_dos != 0 && u_dos_exact != 0 && int(a_color.r + 0.5) <= 3
+      && !(u_dos == 2 && int(a_color.r + 0.5) == 3) && a_texsel > 0.5;
+  if (exact_span && e < 256) {
     int s = int(a_texsel + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
     vec2 Q[18]; int n = 0; bool ok = true; vec2 h = 0.5 * u_vp;
     for (int k = 0; k < 16; k++) {
@@ -146,7 +160,7 @@ void main() {
   // cm at 1024 wide): GBL 0x3ec8e clips every listed polygon there. Before, only GL's near plane (60 cm) cut them, and a
   // corner between the two projected far outside the window - beyond 32767 px at high resolutions, where the span
   // integers (x << 16) wrapped and the wall's pixels were discarded (JESS hangar walls flickering in and out)
-  if (u_dos != 0 && u_dos_exact != 0 && int(a_color.r + 0.5) <= 3 && a_texsel > 0.5 && pit < 300 && dos_nearof(int(a_texsel + 0.5) - 1) > 0) {
+  if (exact_span && dos_nearof(int(a_texsel + 0.5) - 1) > 0) {
     int s = int(a_texsel + 0.5) - 1, rel = vertex_id - s, cn = rel - 3 * (rel / 3), nr = dos_nearof(s);
     ivec3 Cc[18]; int n = 0; bool near = false;
     for (int k = 0; k < 16; k++) {
@@ -299,10 +313,7 @@ void main() {
       }
     }
   }
-  if (dli >= 0) {
-    if (dld > 2.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    else v_dord = dld;
-  }
+  if (dli >= 0) v_dord = dld;
 #endif
 #if !DOS_LOOK
   // the TITANIUM look's draw order (mercsw 0x100562ff -> 0x10055b90 -> 0x100570f6, sorted by 0x10056022 - comparator
@@ -313,7 +324,7 @@ void main() {
   if (tiwind != 0 && u_onlayer != 0 && u_dos_order != 0 && e < 1024) {
     int vid = vertex_id, t = vid / 3, k, c;
     if (abs(dvtx(vid * 13) - a_pos.x) + abs(dvtx(vid * 13 + 2) - a_pos.z) < 0.01) {
-      for (k = 0; k < 16 && t > 0; k++) { if (((int(dvtx(3 * t * 13 + 12) + 0.5) % 32 / 3) & 4) != 0) break; t--; }
+      for (k = 0; k < 16 && t > 0; k++) { if (((int(dvtx(3 * t * 13 + 12)) % 32 / 3) & 4) != 0) break; t--; }
       vec3 P0 = vec3(dvtx(3 * t * 13), dvtx(3 * t * 13 + 1), dvtx(3 * t * 13 + 2));
       vec3 P1 = vec3(dvtx((3 * t + 1) * 13), dvtx((3 * t + 1) * 13 + 1), dvtx((3 * t + 1) * 13 + 2));
       vec3 P2 = vec3(dvtx((3 * t + 2) * 13), dvtx((3 * t + 2) * 13 + 1), dvtx((3 * t + 2) * 13 + 2));
@@ -327,7 +338,7 @@ void main() {
         for (k = 0; k < 16; k++) {
           int b = 3 * (t + k);
           for (c = 0; c < 3; c++) km = max(km, -(u_view * vec4(dvtx((b + c) * 13), dvtx((b + c) * 13 + 1), dvtx((b + c) * 13 + 2), 1.0)).z);
-          if (((int(dvtx(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) break;
+          if (((int(dvtx(b * 13 + 12)) % 32 / 3) & 2) != 0) break;
         }
         if (km > 0.0) {
           vec3 fwd = -vec3(u_view[0][2], u_view[1][2], u_view[2][2]);
@@ -348,7 +359,7 @@ void main() {
   // keeps 0x54fa9's
   ivec2 la, lb;
   if (ptc >= 10) {
-    if (u_dos == 0 || dli < 0 || dld > 2.5 || !dos_line_ends(a_pos, a_normal, la, lb)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    if (dli < 0 || !dos_line_ends(a_pos, a_normal, la, lb)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     else {
       int lc = ptc - 10; vec2 h = 0.5 * u_vp;
       ivec2 lo = clamp(min(la, lb), ivec2(-1), ivec2(u_vp)), hi = clamp(max(la, lb), ivec2(-1), ivec2(u_vp));
@@ -357,7 +368,7 @@ void main() {
     }
   }
   else if (ptc >= 0) {
-    if (u_dos == 0 || dli < 0 || dld > 2.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    if (dli < 0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     else {
       ivec2 sp = dos_scr(a_pos); vec2 h = 0.5 * u_vp;
       float px = float(sp.x) + (ptc == 1 || ptc == 2 || ptc == 4 ? 1.0 : 0.0), py = u_vp.y - float(sp.y) - 1.0 + (ptc == 2 || ptc == 4 || ptc == 5 ? 1.0 : 0.0);
@@ -372,8 +383,23 @@ void main() {
   v_tic = a_tic.rgb; v_ticm = int(a_tic.a + 0.5); v_gs = a_uv;
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);
+#if !DOS_LOOK
+  if (u_wire.a > 0.0 && u_onlayer != 0 && v_bb == 0) {
+    // All vertices in a fan triangle write the same screen-space lines.
+    int first = (vertex_id / 3) * 3;
+    vec3 q[3];
+    for (int i = 0; i < 3; ++i) {
+      int base = (first + i) * 13;
+      vec4 clip = u_mvp * vec4(dvtx(base), dvtx(base + 1), dvtx(base + 2), 1.0);
+      q[i] = vec3(clip.xy * (0.5 * u_vp), clip.w);
+    }
+    v_normal = wire_edge(q[1], q[2]);
+    v_viewpos = wire_edge(q[2], q[0]);
+    v_world = wire_edge(q[0], q[1]);
+    v_emask |= 256;
+  }
+#endif
   // the depth: GL's window z (z / w x 0.5 + 0.5, its viewport transform for the depth range 0..1) times w - SDL_GPU's
   // clip z runs 0..w and its rasterizer divides by w again, giving GL's depth back to within the last bit
   gl_Position.z = (gl_Position.z * (1.0 / gl_Position.w) * 0.5 + 0.5) * gl_Position.w;
-  if (dskip) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // (the other pass draws it)
 }

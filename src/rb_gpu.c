@@ -791,6 +791,7 @@ void rb_scissor(int on, int x, int y, int w, int h) { S.sc_on = on; S.sc[0] = x;
  * and the mission's first frames would stall on it. {prog, blend, depth test, depth write, depth func, bias, colour
  * mask (16: the clear's depth), the window's target (1) or an off-screen one (0), depth buffer} */
 static const struct { int prog, blend, dtest, dwrite, dfunc, bias, cmask, win, depth; } PREWARM[] = {
+    {RB_PROG_WORLD,0,0,0,0,0,15,1,1}, {RB_PROG_WORLD,0,0,0,0,0,15,0,1},   /* DOS horizon */
     {0,0,1,0,0,0,15,1,1}, {0,0,1,1,0,0,15,1,1}, {0,1,0,0,0,0,15,1,1}, {0,1,1,0,0,0,15,1,1},
     {0,0,1,0,0,0,15,0,1}, {0,0,1,1,0,0,15,0,1}, {0,1,0,0,0,0,15,0,1}, {0,1,1,0,0,0,15,0,1},
     {1,0,0,0,0,0,15,1,1}, {1,0,1,1,0,0,15,1,1}, {1,1,1,1,0,0,15,1,1}, {1,0,1,1,0,0,15,0,1}, {1,1,1,1,0,0,15,0,1},

@@ -187,9 +187,10 @@ struct glr {
 static int glr_on_layer;   /* the u_onlayer of the next draws (glr_bind_layer / glr_bind_stream) */
 static void glr_draw_arrays(glr *r, int first, int count)
 {
-    r->D.u_first = r->prog != RB_PROG_WORLD || glr_on_layer ? first : 0;
+    const int prog = r->D.u_horizon ? RB_PROG_WORLD : r->prog;
+    r->D.u_first = prog != RB_PROG_WORLD || glr_on_layer ? first : 0;
     r->D.u_onlayer = glr_on_layer;
-    rb_program(r->prog);
+    rb_program(prog);
     rb_uniforms(0, &r->F, sizeof r->F);
     rb_uniforms(1, &r->D, sizeof r->D);
     rb_draw(first, count);
@@ -1083,7 +1084,15 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         /* the wireframe's edges: this corner (0-2) + 3 x the polygon's own edges in this fan triangle
                          * (bit 0: corner 1 - 2, always; bit 1: corner 2 - 0 when it closes the polygon; bit 2: corner 0 - 1
                          * when it starts it), so the triangulation's diagonals are not drawn (DOS draws polygon outlines) */
-                        f[12] = (float)(a + 3 * (1 | (j + 2 == q->n ? 2 : 0) | (j == 1 ? 4 : 0)) + 32 * wire_code + (ti ? 256 : 0) + (ti_flat || (hi_card && (q->color >> 12) == 0xb) ? 512 : 0) + 2048 * dnib + (pit_o >= 0 ? 65536 * (pit_o + 1) : r->ti_slots && !r->dos ? 65536 * (300 + (tiw > 0 ? 1 : tiw < 0 ? 0 : 2) + (ti_nofog ? 4 : 0) + (part->dos_sky ? 8 : 0)) : part->dos_sort && r->dos ? 65536 * (200 + part->dos_sort) : 0));   /* (+ 512: unlit; + 65536 x (1 + n): the DOS cockpit set's polygon n; + 65536 x (200 + m): the DOS key mode m, mech3d_part.dos_sort; + 65536 x 300 / 301: the TITANIUM normal's way, tiw; + 8 there: the sky object) */
+                        int tag = 0;
+                        if (pit_o >= 0) tag = pit_o + 1;
+                        /* Keep the Titanium tag below 256. The float must represent every corner and edge bit. */
+                        else if (r->ti_slots && !r->dos)
+                            tag = 144 + (tiw > 0 ? 1 : tiw < 0 ? 0 : 2) + (ti_nofog ? 4 : 0) + (part->dos_sky ? 8 : 0);
+                        else if (part->dos_sort && r->dos) tag = 200 + part->dos_sort;
+                        f[12] = (float)(65536 * tag + a + 3 * (1 | (j + 2 == q->n ? 2 : 0) | (j == 1 ? 4 : 0)) +
+                                        32 * wire_code + (ti ? 256 : 0) +
+                                        (ti_flat || (hi_card && (q->color >> 12) == 0xb) ? 512 : 0) + 2048 * dnib);
                         for (c = 0; c < 3; c++) {
                             if (f[c] < mn[c]) mn[c] = f[c];
                             if (f[c] > mx[c]) mx[c] = f[c];
@@ -1999,6 +2008,10 @@ static void glr_dos_records(glr *r, int li)
         ec = (int)(L->vf[(size_t)s * FLOATS_PER_VERTEX + 12] + 0.5f) / 65536;
         if (ec >= 410) continue;   /* (lines: the tracers' streaks, colour type 2's outlines - 0x54fa9's pixels) */
         tsel = L->vf[(size_t)s * FLOATS_PER_VERTEX + 11];
+        if (F->u_dos == 2 && (int)(L->vf[(size_t)s * FLOATS_PER_VERTEX + 8] + 0.5f) == 3) {
+            *rid = -2.0f;   /* Native Gouraud: the lean shader interpolates the palette ramp. */
+            continue;
+        }
         if (!(tsel > 0.5f) || ec >= 400 || ((int)(L->vf[(size_t)s * FLOATS_PER_VERTEX + 12] + 0.5f) % 65536) % 2048 >= 1024) {
             *rid = -2.0f;   /* (no fill: a point's pixel, a billboard) */
             continue;
@@ -2545,6 +2558,8 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     if (r->dos) {   /* the DOS edition's shading: the LUMA / palette table on unit 1 */
         rb_texture(1, r->dos_tex);
         r->F.u_dos = v->wire ? 0 : 1;
+        if (r->F.u_dos && v->dos_native && (w > 1024 || h > 768) && r->prog == RB_PROG_WORLD_DOSCLIP)
+            r->F.u_dos = 2;
         /* an explosion takes the light (0x51060: moved to the blast, the ambient 10 lower - 64 when that leaves 0..255,
          * GBL 0x52567..0x5257f) */
         if (v->point_light) UV(r->F.u_dos_lpos, v->light_pos, 3);   /* (already in GL coordinates, as u_lpos) */

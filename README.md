@@ -174,6 +174,7 @@ file:
 
     game=/path/to/GBL-game
     resolution=desktop        # desktop (native fullscreen) | window | 2560x1440 ...
+    render=native             # native | full-native | 320x200 | 640x480 | 1024x768
     aa=4                      # anti-aliasing: 0 2 4 8
     renderer=dos              # dos | enhanced | titanium
     videos=original           # original | smooth | scanlines | crt | crt_curved  (the in-game videos)
@@ -186,6 +187,11 @@ the install's GAMEKEY.MAP / INPUT.MAP; set them up in COCKPIT CONTROLS, as in th
 original's main menu and pauses the game; its Flee sets off your 'Mech's self-destruct, and the game closes once the
 mission has ended, as in the original. The `MW2_*` and `GBL_*` environment variables are for development and tests
 only.
+
+Above 1024×768 at native resolution on macOS, the DOS and Enhanced looks use GPU coverage and palette interpolation for
+Gouraud polygons. This reduces the cost of drawing the cockpit and scenery, with some differences in polygon edges
+and dither patterns. Set `render=full-native` for exact DOS scanline coverage at the display's full resolution.
+The three fixed DOS resolutions use the original scanline rules.
 
 The original's mission cheats work: hold Ctrl, Alt and Shift and type the code. `kent` invulnerability, `thundros`
 unlimited ammunition, `burr` heat tracking (each on / off), `palex` destroys your target, `kaboom` starts an expanding
