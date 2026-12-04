@@ -1,0 +1,31 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "MechWarrior 2: Ghost Bear's Legacy",
+  "wikidata": "Q3853474",
+  "system": "PC (DOS)",
+  "type": "port",
+  "project": "GBL-Port",
+  "status": "released",
+  "targets": ["Windows", "Linux", "macOS"],
+  "approach": "Native C99 and SDL3 reimplementation based on the original DOS shell and simulation binaries.",
+  "original": {
+    "region": "USA"
+  },
+  "maintainers": [
+    {
+      "name": "BatMahn",
+      "link": "https://github.com/BatMahn"
+    }
+  ],
+  "links": [
+    {
+      "label": "Downloads",
+      "url": "https://github.com/BatMahn/GBL-Port/releases"
+    },
+    {
+      "label": "Game data setup",
+      "url": "https://github.com/BatMahn/GBL-Port/blob/main/FOLDER_SETUP.md"
+    }
+  ],
+  "notes": "The campaign, Combat Simulator, and Mech Lab are playable. Bring your own original 1995 Ghost Bear's Legacy hybrid DOS/Windows 95 CD. The Enhanced and Titanium looks also require optional assets from the Titanium Edition. DOS fidelity work is ongoing."
+}
