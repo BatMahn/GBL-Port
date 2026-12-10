@@ -33,6 +33,7 @@ typedef struct {
     float yaw, pitch;        /* degrees, orbit around the mech */
     float distance;          /* in mech radii; 0 = auto framing */
     float vfov;              /* vertical field of view, degrees */
+    int dos_vga;             /* DOS 320x200 projection with 5:6 pixel aspect */
     float light[3];
     float ambient;           /* 0-1 */
     int   point_light;       /* 1: the light sits at light_pos (a lit explosion, engine 0x10045d00) instead of shining along light */

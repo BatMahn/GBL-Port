@@ -1569,7 +1569,7 @@ static int lowres_target(int w, int h)
 static void lowres_present(int ow, int oh)
 {
     int sw = g_render_w == 320 ? 320 : g_lr_w, sh = g_render_w == 320 ? 200 : g_lr_h;
-    rb_tex src = g_render_w == 320 ? g_lr_fbo[1] : g_lr_fbo[0];   /* 320 x 200: the frame the HUD was drawn into */
+    rb_tex src = g_render_w == 320 && g_lr_w != 320 ? g_lr_fbo[1] : g_lr_fbo[0];
     int vw, vh, x0, y0, k;
     /* the 4:3 picture, as large as fits; whole multiples of the low-res pixel where they fit (crisp, even blocks) */
     vh = oh; vw = oh * 4 / 3;
@@ -5954,14 +5954,16 @@ static void dos_edge_point(int W, int H, int x, int y, int *ox, int *oy)
 static int dos_hud_mark(const glr *r, int w, int h, const float wp[3], int isnav, int isthing, int side, float rad)
 {
     const float gp_[3] = {wp[0], wp[1], -wp[2]};
-    const float k = ((float)w < (float)h * 4.0f / 3.0f ? (float)w : (float)h * 4.0f / 3.0f) / 640.0f, ox = ((float)w - 640.0f * k) * 0.5f;
+    const int vga = g_render_w == 320 && g_lr_w == 320;
+    const float k = vga ? (float)w / 640.0f : fminf((float)w, (float)h * 4.0f / 3.0f) / 640.0f;
+    const float ky = vga ? (float)h / 480.0f : k, ox = ((float)w - 640.0f * k) * 0.5f;
     int sx, sy, sz, vis = glr_dos_project(r, gp_, &sx, &sy, &sz);
     uint32_t zhw;
     int vw, vh;
     if (vis < 0) return 0;
     glr_dos_view(r, &zhw, &vw, &vh);
 #define HX(px) (((float)(px) - ox) / k)
-#define HY(py) ((float)(py) / k)
+#define HY(py) ((float)(py) / ky)
     if (vis) {
         g_bracket = isnav ? 3 : isthing ? 2 : 1;
         if (isnav) hud_draw(g_hud, &g_hs_navmk, HX(sx), HY(sy), NULL);
@@ -7874,12 +7876,13 @@ int main(int argc, char **argv)
         rb_target(0);
         g_out_w = w; g_out_h = h;
         g_win_lines = h; g_win_cols = w;
+        v.dos_vga = 0;
         if (g_render_w && g_world) {
-            /* the original resolutions: the frame is drawn at 640 x 480 (1024 x 768 for that choice) - the scale the HUD
-             * art and layout are made for - then, for 320 x 200, point-sampled down to 320 x 200; the result is shown
-             * scaled up in whole blocks to fill 4:3 (non-square pixels at 320 x 200, as a VGA monitor showed them) */
-            int dw = g_render_w == 320 ? 640 : g_render_w, dh = g_render_w == 320 ? 480 : g_render_h;
-            if (lowres_target(dw, dh) == 0) { w = dw; h = dh; rb_target(g_lr_fbo[0]); }
+            /* Render VGA geometry directly into the original pixel grid. */
+            const int direct_vga = g_render_w == 320 && g_tex_kind == 3 && !g_dos_tc;
+            int dw = g_render_w == 320 && !direct_vga ? 640 : g_render_w;
+            int dh = g_render_w == 320 && !direct_vga ? 480 : g_render_h;
+            if (lowres_target(dw, dh) == 0) { w = dw; h = dh; rb_target(g_lr_fbo[0]); v.dos_vga = direct_vga; }
         }
         music_poll();
         {   /* TEST ONLY: MW2_TEST_VIDEO=t:look[,t:look] - the GRAPHICS menu's choice at t autopilot seconds; look = a
@@ -8465,6 +8468,10 @@ int main(int argc, char **argv)
             float sx = (float)h * 4.0f / 3.0f, x0 = ((float)w - sx) * 0.5f;
             int px = (int)(x0 + 516.9f * sx / 640.0f) + hud_side_px(w, h, 1), pw = (int)(102.5f * sx / 640.0f);   /* right-hand */
             int ph = (int)(79.4f * (float)h / 480.0f), py = h - (int)(349.4f * (float)h / 480.0f) - ph;
+            if (v.dos_vga) {
+                const int *rr = g_layout[2];
+                px = rr[0]; pw = rr[2]; ph = rr[3]; py = h - rr[1] - ph;
+            }
             if (vp_wf < 1.0f || vp_hf < 1.0f) {
                 /* powering up / down (0x10011aa0 / 0x10011b70): the view is drawn into the window as it stands - the camera's
                  * window is the moving rectangle (0x1002ab50), its centre the projection centre and its half width the focal
@@ -8506,6 +8513,9 @@ int main(int argc, char **argv)
             float sx = (float)h * 4.0f / 3.0f, x0 = ((float)w - sx) * 0.5f;
             int px = (int)(x0 + ((float)rr[0] * 2.0f) * sx / 640.0f) + hud_side_px(w, h, -1), pw = (int)(((float)rr[2] * 2.0f) * sx / 640.0f);   /* left-hand */
             int ph = (int)(((float)rr[3] * 2.4f) * (float)h / 480.0f), py = h - (int)(((float)rr[1] * 2.4f) * (float)h / 480.0f) - ph;
+            if (v.dos_vga) {
+                px = rr[0]; pw = rr[2]; ph = rr[3]; py = h - rr[1] - ph;
+            }
             {   /* powering up / down: the window about its centre (0x10021730 / 0x100217f0 draw it there) */
                 int npw = (int)((float)pw * td_wf), nph = (int)((float)ph * td_hf);
                 px += (pw - npw) / 2; py += (ph - nph) / 2; pw = npw > 1 ? npw : 1; ph = nph > 1 ? nph : 1;
@@ -8552,7 +8562,7 @@ int main(int argc, char **argv)
         }
         {
         }
-        if (g_render_w == 320 && g_world && g_lr_fbo[0]) {
+        if (g_render_w == 320 && g_world && g_lr_fbo[0] && g_lr_w != 320) {
             /* 320 x 200: the 3D picture (and the inset views) point-sampled down to the 320 x 200 frame; the HUD is then
              * drawn into that frame with the original's 320x200 sprite set and font, 1:1, its layout stretched to the
              * frame (320 across, 200 down: the VGA picture the 320x200 art was made for) */

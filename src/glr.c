@@ -2055,7 +2055,7 @@ static int glr_dos_split(const glr *r)
 
 /* the list for this frame and each listed polygon's depth (L->drank: GL NDC z; 3 for a polygon not listed) */
 static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3], const float eye_gl[3], int w, int h,
-                         const int sh[2], uint32_t zoom_raw, uint32_t zoom, int near4, float far_cm, const float *mvp, const float *view)
+                         const int sh[2], uint32_t zoom_raw, uint32_t zoom, uint32_t y_scale, int near4, float far_cm, const float *mvp, const float *view)
 {
     static int *ord, ord_cap, *key, *id, kcap, *dbg_o, *skey, *sid, scap;
     static dl_ent *ent, *sent;
@@ -2075,12 +2075,12 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
     X.far = far_cm > 0 && far_cm < 536870911.0f ? (int)far_cm : 0x7fffffff;
     X.far4 = X.far < 0x1fffffff ? X.far * 4 : 0x7fffffff;
     X.farb = X.far < 0x1fffffff ? X.far : 0x7fffffff;
-    {   /* the side planes (0x3f9e0): x zoom +0x18, its factor +0xa8; y zoom +0xb0 = round16(zoom x 0xffff) x hw / hh, +0xac */
+    {   /* the side planes (0x3f9e0): x zoom +0x18, its factor +0xa8; y zoom +0xb0 = round16(zoom x pixel aspect) x hw / hh, +0xac */
         int64_t hw = w >> 1 > 0 ? w >> 1 : 1, hh = h >> 1 > 0 ? h >> 1 : 1, zy, i;
         X.zoomx = zoom_raw;
         i = (int64_t)zoom >> 12; if (i > 799) i = 799;
         X.kx = (dl_t1[i] >> 13) + dos_r29((int64_t)zoom * dl_t2[i]);
-        zy = ((int64_t)zoom * 0xffff >> 16) + (((int64_t)zoom * 0xffff >> 15) & 1);
+        zy = ((int64_t)zoom * y_scale + 32768) >> 16;
         X.zoomy = zy * hw / hh;
         i = X.zoomy >> 12; if (i > 799) i = 799;
         X.ky = (dl_t1[i] >> 13) + dos_r29(X.zoomy * dl_t2[i]);
@@ -2257,7 +2257,9 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         r->center[2] = eye[2] - cosf(lp) * cosf(ly) * 1000.0f;
         dist = 1200.0f; /* near plane = dist * 0.05 = 60 cm: the cockpit shell right at the eye isn't drawn (ASSUMED) */
     }
-    perspective(proj, v->vfov, (float)w / (float)(h > 0 ? h : 1), dist * (v->use_target ? 0.01f : 0.05f),
+    const float pixel_aspect = v->dos_vga ? 5.0f / 6.0f : 1.0f;
+    const uint32_t dos_y_scale = v->dos_vga ? 0xd555u : 0xffffu;
+    perspective(proj, v->vfov, pixel_aspect * (float)w / (float)(h > 0 ? h : 1), dist * (v->use_target ? 0.01f : 0.05f),
                 (r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2));
     if (v->ortho_w > 0) {   /* x, y scaled to the width, depth over 0..2e6 */
         float hw = v->ortho_w * 0.5f, hh = hw * (float)h / (float)(w > 0 ? w : 1), zn = 1.0f, zf = 2.0e6f;
@@ -2406,7 +2408,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             UV(r->F.u_mvp, ident, 16);
             UV(r->F.u_view, ident, 16);
             UV(r->F.u_hz_r, Rv, 3); UV(r->F.u_hz_u, Uv, 3); UV(r->F.u_hz_f, Fv, 3);
-            U4(r->F.u_hz_c, (float)x0 + (float)w * 0.5f, (float)y0 + (float)h * 0.5f, fy, fy);
+            U4(r->F.u_hz_c, (float)x0 + (float)w * 0.5f, (float)y0 + (float)h * 0.5f, fy / pixel_aspect, fy);
             {   /* the band's rows: HRZM +4 in 320-wide pixels, scaled once at the screen's set-up as every 320 x 200 length
                  * (GBL MW2.EXE 0x13470(0x136e0(b)): ((b << 16) / 319) x (width - 1), >> 16 rounded by bit 15) - 180 rows at 1024
                  * for BASS's 56, not 179.2 */
@@ -2418,10 +2420,11 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                  * cy - (-((x - cx) R.y / (zoom hw) + (F.y >> 16)) (zoom_y hw) / U.y), C divisions truncating toward zero;
                  * the camera's 2.29 rows, zoom x half width as 0x3f9e0 / 0x3ef30 make them); other cameras: the GL line */
                 float Lg[2];
+                const float fx = fy / pixel_aspect;
                 int c4;
                 for (c4 = 0; c4 < 2; c4++) {
                     const float sxe = (float)(c4 ? x0 + w - 1 : x0) + 0.5f;
-                    Lg[c4] = ceilf((float)y0 + (float)h * 0.5f - fy * ((sxe - ((float)x0 + (float)w * 0.5f)) * Rv[1] / fy + Fv[1]) / (fabsf(Uv[1]) > 1e-6f ? Uv[1] : 1e-6f));
+                    Lg[c4] = ceilf((float)y0 + (float)h * 0.5f - fy * ((sxe - ((float)x0 + (float)w * 0.5f)) * Rv[1] / fx + Fv[1]) / (fabsf(Uv[1]) > 1e-6f ? Uv[1] : 1e-6f));
                 }
                 if (v->free_cam && w > 1 && h > 1) {
                     int64_t rw[3][3];
@@ -2431,7 +2434,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                     if (zm > 0x100000u) zm = 0x100000u;
                     if (zm < 0x8000u) zm = 0x8000u;
                     v94 = (int64_t)(uint32_t)((uint64_t)zm * hw);
-                    v98 = (int64_t)(uint32_t)((((((uint64_t)zm * 0xffffu) >> 16) + ((((uint64_t)zm * 0xffffu) >> 15) & 1))) * hw);
+                    v98 = (int64_t)(((uint64_t)zm * dos_y_scale + 32768) >> 16) * hw;
                     dos_cam_rows(v->look_yaw, v->look_pitch, v->look_roll, rw);
                     if (rw[1][1] != 0 && v94 > 0) {
                         for (c4 = 0; c4 < 2; c4++) {
@@ -2577,7 +2580,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         r->F.u_dos_tc = v->dos_tc && !v->wire;      /* gbl ENHANCED: true colour + the Titanium fog */
         {   /* the projection's integers (MW2.EXE 0x3ef30): zoom 16.16 (from the x focal; clamped 0x8000..0x100000) x the
              * half width, normalised to a 16-bit mantissa (top bit 15) and a shift (top bit - 13); y the same from
-             * round16(zoom x 0xffff) (the view's +0x44 - DOSBox 1024 x 768: DAT_0014fe44 = 0xffff, shifts 12 / 11) */
+             * round16(zoom x pixel aspect), from the view's +0x44 (0xd555 in VGA, 0xffff in VESA) */
             uint32_t hw = (uint32_t)w >> 1, zoom = (uint32_t)(proj[0] * 65536.0f + 0.5f), ms[2]; int sh2[2], k3, c3;
             uint64_t val[2];
             int64_t rows[3][3], R[3][3];
@@ -2586,7 +2589,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             if (zoom < 0x8000u) zoom = 0x8000u;
             if (hw < 1) hw = 1;
             val[0] = (uint64_t)zoom * hw;
-            val[1] = (uint64_t)((((uint64_t)zoom * 0xffffu) >> 16) + ((((uint64_t)zoom * 0xffffu) >> 15) & 1)) * hw;
+            val[1] = (((uint64_t)zoom * dos_y_scale + 32768) >> 16) * hw;
             for (k3 = 0; k3 < 2; k3++) {
                 int t = 31;
                 uint32_t lo = (uint32_t)val[k3];
@@ -2631,7 +2634,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                 int l2;
                 if (dl < 0) dl = getenv("MW2_DOS_LIST") ? atoi(getenv("MW2_DOS_LIST")) != 0 : 1;
                 if (dl && r->F.u_dos_order && r->F.u_dos && v->ortho_w <= 0)
-                    glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2, zoom_raw, zoom, r->F.u_dos_near, v->far_cull, mvp, view);
+                    glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2, zoom_raw, zoom, dos_y_scale, r->F.u_dos_near, v->far_cull, mvp, view);
                 else for (l2 = 0; l2 < GLR_LAYERS; l2++) r->layer[l2].drank_n = r->layer[l2].dl_up = 0;
             }
         }
