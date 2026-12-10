@@ -2278,8 +2278,6 @@ static void unit_messages(msim *s)
 
 static void collision_lods(msim *s);
 static float drive_servo(float cur, float tgt, float T, float ticks);
-static int actor_contact_retry(const msim *s, int self, const float start[3], const float end[3],
-                               const float centre[3], float sum, float height, float projected[3]);
 /* GBL 0x170a0 reevaluates mission nodes after the unit controllers. The next
  * controller pass sees the new state and may assign its objective. */
 static void apply_node_updates(msim *s)
@@ -2716,7 +2714,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                             if (flyer && large) m->flight_attempt[2] = ov[2];   /* GBL 0x206e9; later contacts see the copied Z. */
                             float projected[3];
                             const float height = flyer ? s->fly_y[i] : ch;
-                            const int refused = large ? actor_contact_retry(s, i, p0, p1, c, rr, height, projected)
+                            const int refused = large ? msim_unit_contact_retry(s, i, p0, p1, c, rr, height, projected)
                                                       : msim_contact_retest(p1, c, rr, NULL);
                             const float vx2 = refused ? 2.0f : 1.0f;
                             tested_large_contact = large;
@@ -3805,6 +3803,51 @@ static int64_t projectile_oct_length(const int64_t v[3])
 static int64_t projectile_mul_round(int64_t a, int64_t b)
 {
     return (a * b + 32768) >> 16;
+}
+
+/* GBL 0x28ff0 and 0x409f0 build three impact keys from a fixed-point normal. */
+void msim_camera_jolt_start(msim_camera_jolt *jolt, const int32_t direction[3], int32_t now)
+{
+    if (jolt->active) return;
+    const int64_t vector[3] = {direction[0], direction[1], direction[2]};
+    const int64_t length = projectile_oct_length(vector);
+    int32_t normal[3] = {0};
+    *jolt = (msim_camera_jolt){.stamp = now, .active = 1};
+    for (int i = 0; i < 3; i++) {
+        if (length) normal[i] = (int32_t)(vector[i] * 65536 / length);
+        jolt->key[i] = (int32_t)projectile_mul_round(normal[i], -25);
+    }
+    jolt->key[3] = normal[0] == 0 && normal[2] == 0 ? normal[1] * 30 : (normal[1] - normal[2]) * 5;
+}
+
+/* GBL 0x406b0 counts the impact frame toward the first key, even though
+ * the absolute-tick servo has no elapsed time on that first update. */
+int msim_camera_jolt_step(msim_camera_jolt *jolt, int32_t now, int32_t ticks, int32_t offset[4])
+{
+    static const int32_t duration[] = {36, 91, 36};
+    /* The 91-tick key converts to seconds and back before truncation. */
+    static const int32_t interval[] = {36, 90, 36};
+    int phase = jolt->phase;
+    if (!jolt->active || phase == 3) {
+        jolt->active = 0;
+        memset(offset, 0, sizeof jolt->offset);
+        return 0;
+    }
+    int32_t advance = now - jolt->stamp;
+    jolt->stamp = now;
+    jolt->elapsed += ticks;
+    if (jolt->elapsed >= duration[phase]) {
+        jolt->elapsed = 0;
+        if (++jolt->phase < 3) {
+            phase = jolt->phase;
+            advance = 0;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        const int32_t goal = phase == 0 ? jolt->key[i] : phase == 1 ? -(jolt->key[i] >> 1) : 0;
+        offset[i] = jolt->offset[i] = msim_fixed_servo(jolt->offset[i], goal, interval[phase], advance);
+    }
+    return 1;
 }
 
 /* GBL 0x54650 takes the eye's yaw and the controller's full pitch. */
@@ -6102,8 +6145,8 @@ static int cobj_seg(const msim *s, const cobj_t *c, const float box[6], const fl
         for (k = 0; k < c->np; k++) if (eseg_poly(&t->cp[c->p0 + k], g, n)) return 1;
         return 0;
     }
-    case 5:   /* 0x1000d680 -> 0x1000ccf0 (a moving type 5 entry's quadtree is for msim_ground_n only: no segment test, as before) */
-        return c->root >= 0 && !c->moving && qt_seg(t, c->root, g, n);
+    case 5:   /* GBL 0x1f1c0 tests the original quadtree bounds and the current world faces. */
+        return c->root >= 0 && qt_seg(t, c->root, g, n);
     default: {   /* 3, 6, 8, 9: 0x100107b0 - the sphere: hit at its entry (the end stays when the entry is 0), the normal
                   * from its centre to the start (entry 10: the start inside) or to the end */
         const float *q;
@@ -6129,7 +6172,7 @@ static int clist_seg(const msim *s, const float p0[3], const float p1[3], int wa
     eseg_t g0;
     int cand[4096], nc, k, hit = -1;
     float best = 3.4e38f;
-    int32_t walk_hit = 0;
+    int32_t walk_hit = -1;
     if (!tt || !tt->co) return 0;
     eseg_set(&g0, p0, p1);
     if (walk_dir) {
@@ -6167,7 +6210,7 @@ static int clist_seg(const msim *s, const float p0[3], const float p1[3], int wa
         if (!cobj_seg(s, c, box, sph, e, &g, nn)) continue;
         if (walk != 1 && !(g.len < best)) continue;
         best = g.len; hit = cand[k];
-        walk_hit = 0;
+        walk_hit = -1;
         if (walk_dir && (c->type == 0 || c->type == 1)) {
             /* The box clip (0x1dcf0) keeps the original direction and the entry distance. */
             walk_hit = g.walk_length;
@@ -6443,25 +6486,16 @@ static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb,
             if ((c->type != 2 && c->type != 5 && c->type != 7) || s->world->parts[c->part].hidden) continue;
             const int thing = shot_thing(s, c->part);
             if (thing >= 0 && s->bld[thing].hp <= 0) continue;
-            float start[3] = {o[0], o[1], o[2]}, dest[3] = {end[0], end[1], end[2]}, normal[3];
-            float box[6], sphere[4], offset[3] = {0};
+            float normal[3], box[6], sphere[4];
             if (!cobj_now(s, c, box, sphere)) continue;
-            if (c->type == 5 && c->moving) {
-                for (int axis = 0; axis < 3; axis++) {
-                    offset[axis] = box[axis * 2] - c->box[axis * 2];
-                    start[axis] -= offset[axis];
-                    dest[axis] -= offset[axis];
-                }
-            }
             eseg_t g;
-            eseg_set(&g, start, dest);
+            eseg_set(&g, o, end);
             g.projectile_step = projectile_step;
-            const int hit = c->type == 5 ? qt_seg(t, c->root, &g, normal) :
-                            cobj_seg(s, c, box, sphere, 0.0f, &g, normal);
+            const int hit = cobj_seg(s, c, box, sphere, 0.0f, &g, normal);
             if (hit && g.len / len < *tb) {
                 *tb = g.len / len;
                 *part = c->part;
-                if (contact) for (int axis = 0; axis < 3; axis++) contact[axis] = g.e[axis] + offset[axis];
+                if (contact) memcpy(contact, g.e, sizeof g.e);
                 found = 1;
             }
         }
@@ -6660,8 +6694,8 @@ int msim_contact_retest(const float p1[3], const float q[3], float rr, float pro
     return approx_len3_dos(e[0], e[1], e[2]) < R;
 }
 
-static int actor_contact_retry(const msim *s, int self, const float start[3], const float end[3],
-                               const float centre[3], float sum, float height, float projected[3])
+int msim_unit_contact_retry(const msim *s, int self, const float start[3], const float end[3],
+                            const float centre[3], float sum, float height, float projected[3])
 {
     float normal[3], other[3], radius, velocity[3];
     if (msim_contact_retest(end, centre, sum, projected) ||
@@ -6671,7 +6705,8 @@ static int actor_contact_retry(const msim *s, int self, const float start[3], co
      * reports a null scenery object. If the retry reports a scenery
      * object instead, 0x2748a restores the original position. */
     if (msim_can_move(s, start[0], start[2], projected[0], projected[2],
-                      start[1] - height, projected[1] - start[1], height, s->radius[self]))
+                      start[1] - height, projected[1] - start[1], height,
+                      self < 0 ? s->player_radius : s->radius[self]))
         return 0;
     memcpy(projected, start, 3 * sizeof *projected);
     return 1;
@@ -6731,7 +6766,7 @@ int msim_world_impact3(const msim *s, float x0, float z0, float *x, float *z, fl
     if (kind == 2) {
         bx = g_push[0]; by = g_push[1] - H; bz = g_push[2];
         for (k = 0; k < 3; k++) vel[k] = floorf(n[k] * -4.0f + 0.5f) / 65536.0f;
-    } else if (g_hit_dos_length > 0) {
+    } else if (g_hit_dos_length >= 0) {
         /* GBL 0x2013c reflects the direction from the start to the clipped hit. */
         const int32_t original = approx_len3_dos((int32_t)lrintf(dx), (int32_t)lrintf(*dy), (int32_t)lrintf(dz));
         const int32_t contact = g_hit_dos_length - (int32_t)ext;
@@ -6830,7 +6865,7 @@ int msim_can_move(const msim *s, float x0, float z0, float x, float z, float y, 
     g_block_what = NULL;
     g_block_id = -1;
     g_hit_kind = 0;
-    g_hit_dos_length = 0;
+    g_hit_dos_length = -1;
     if (!tt || !tt->co) return 1;
     if (sphere_push(s, p1, R, g_push, n, &ci)) {
         g_hit_kind = 2; g_block_id = tt->co[ci].part; g_block_what = s->world->parts[g_block_id].model_name;

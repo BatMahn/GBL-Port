@@ -485,7 +485,7 @@ int shim_seg_poly(const float *v, int n, const int32_t *nrm, const float *p0, co
 }
 
 /* A projectile crosses a type 5 platform at positive elevation after it moves up 500 cm. */
-float shim_shot_terrain(int moving, int type, int from_back)
+float shim_shot_terrain(int moving, int type, int from_back, int projectile)
 {
     msim s = {0};
     mech3d_part part = {.coll = type};
@@ -494,18 +494,30 @@ float shim_shot_terrain(int moving, int type, int from_back)
                     .v = {{-100, 1250, -100}, {100, 1250, -100}, {100, 1250, 100}, {-100, 1250, 100}}};
     qnode_t node = {.r = {-100, 100, 1250, 1250, -100, 100}, .np = 1};
     cobj_t entry = {.type = type, .moving = moving, .np = 1, .box = {-100, 100, 1250, 1250, -100, 100}};
+    if (moving) {
+        for (int i = 0; i < face.n; i++) face.v[i][1] += 500;
+        if (moving == 1) node.r[3] += 500;
+    }
     int part_index = 0, stamp = 0;
     cell_t cell = {.idx = &part_index, .n = 1};
     float moved_box[1][6] = {{-100, 1750, -100, 100, 1750, 100}};
     terrain_t terrain = {.x0 = -100, .z0 = -100, .cs = 200, .gw = 1, .gh = 1,
                          .stamp = &stamp, .nparts = 1, .co = &entry, .nco = 1, .cp = &face,
                          .ccell = &cell, .qn = &node, .qidx = &part_index,
-                         .mov = &part_index, .mov_box = moved_box, .nmov = moving};
+                         .mov = &part_index, .mov_box = moved_box, .nmov = moving != 0};
     s.world = &world;
     s.terrain = &terrain;
     const float height = moving ? 1750.0f : 1250.0f;
-    const float start[3] = {0, height + (from_back ? -250.0f : 250.0f), 0};
-    const float delta[3] = {0, from_back ? 500.0f : -500.0f, 0};
+    const float span = moving == 3 ? 750.0f : 250.0f;
+    const float start[3] = {0, height + (from_back ? -span : span), 0};
+    const float delta[3] = {0, from_back ? 2 * span : -2 * span, 0};
+    if (!projectile) {
+        float end[3] = {0, start[1] + delta[1], 0}, box[6], sphere[4], normal[3];
+        eseg_t g;
+        eseg_set(&g, start, end);
+        return cobj_now(&s, &entry, box, sphere) &&
+               cobj_seg(&s, &entry, box, sphere, 0.0f, &g, normal) ? g.len / (2 * span) : -1;
+    }
     int hit_part = -1;
     float t = 2;
     return shot_objects(&s, start, delta, &t, &hit_part, 1, NULL) && hit_part == 0 ? t : -1;
@@ -866,7 +878,7 @@ int shim_class2_contact(const int32_t *before, const int32_t *after, const int32
     return 1;
 }
 
-int shim_contact_retry(const int32_t *before, const int32_t *after, int scenery, int32_t *out)
+int shim_contact_retry(const int32_t *before, const int32_t *after, int scenery, int player, int32_t *out)
 {
     world_actor actors[2] = {{0}, {0}};
     combat_unit units[2] = {{0}, {.y = 25000.0f}};
@@ -878,14 +890,16 @@ int shim_contact_retry(const int32_t *before, const int32_t *after, int scenery,
     terrain_t terrain = {.co = &entry, .nco = 1, .nparts = 1, .stamp = &stamp};
     msim sim = {.actors = actors, .units = units, .radius = radii, .actor_count = 2,
                 .centre_h = heights, .world = &world, .terrain = scenery ? &terrain : NULL,
-                .player_unit = {.destroyed = 1}};
+                .player_unit = {.destroyed = !player}, .player_radius = 2500.0f};
+    units[0].destroyed = player;
     const float start[3] = {(float)before[0], (float)before[1], (float)before[2]};
     const float end[3] = {(float)after[0], (float)after[1], (float)after[2]};
     const float other[3] = {4437, 25000, 90977};
     float projected[3];
     actors[1].mech.origin[0] = 4437;
     actors[1].mech.origin[2] = 90977;
-    const int refused = actor_contact_retry(&sim, 0, start, end, other, radii[0] + radii[1], start[1], projected);
+    const int refused = msim_unit_contact_retry(&sim, player ? -1 : 0, start, end, other,
+                                                  radii[0] + radii[1], player ? 721.0f : start[1], projected);
     for (int i = 0; i < 3; i++) out[i] = (int32_t)projected[i];
     return refused;
 }
@@ -1006,6 +1020,69 @@ int shim_scenery_sphere_contact(const int32_t destination[3], int32_t mover_radi
         result[axis + 3] = (int32_t)(normal[axis] * 65536.0f);
     }
     return 1;
+}
+
+void shim_camera_jolt(const int32_t direction[3], const int32_t *steps, int count, int32_t *result)
+{
+    msim_camera_jolt jolt = {0};
+    int32_t now = 1000;
+    msim_camera_jolt_start(&jolt, direction, now);
+    for (int i = 0; i < count; i++) {
+        if (i != 0) now += steps[i];
+        result[5 * i] = msim_camera_jolt_step(&jolt, now, steps[i], result + 5 * i + 1);
+    }
+}
+
+int shim_scenery_box_segment(const int32_t start[3], const int32_t delta[3],
+                             const int32_t bounds[6], int32_t result[7])
+{
+    msim scene = {0};
+    cobj_t object = {.type = 1};
+    float from[3], to[3], box[6], normal[3];
+    eseg_t segment;
+    for (int axis = 0; axis < 3; axis++) {
+        from[axis] = (float)start[axis];
+        to[axis] = (float)(start[axis] + delta[axis]);
+    }
+    for (int i = 0; i < 6; i++) box[i] = (float)bounds[i];
+    eseg_set(&segment, from, to);
+    segment.walk_length = dos_segment_direction(delta, 0, segment.walk_dir);
+    if (!cobj_seg(&scene, &object, box, NULL, 0.0f, &segment, normal)) return 0;
+    result[0] = segment.walk_length;
+    for (int axis = 0; axis < 3; axis++) {
+        result[1 + axis] = (int32_t)segment.e[axis];
+        result[4 + axis] = (int32_t)(normal[axis] * 65536.0f);
+    }
+    return 1;
+}
+
+int shim_scenery_box_impact(const int32_t start[3], const int32_t delta[3],
+                            const int32_t velocity[3], int32_t result[6])
+{
+    cobj_t object = {.type = 1, .sph = {0, 0, 0, 3465},
+                     .box = {-2000, 2000, -2000, 2000, -2000, 2000}};
+    int stamp = 0, index = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    terrain_t terrain = {.co = &object, .nco = 1, .ccell = &cell, .nparts = 1,
+                         .stamp = &stamp, .x0 = -4000, .z0 = -4000, .cs = 8000, .gw = 1, .gh = 1};
+    mech3d_part part = {0};
+    mech3d world = {.parts = &part, .part_count = 1};
+    msim scene = {.world = &world, .terrain = &terrain};
+    float x = (float)(start[0] + delta[0]), z = (float)(start[2] + delta[2]), dy = (float)delta[1];
+    float speed = (float)velocity[2] * (182.0f / 65536.0f);
+    float across = (float)velocity[0] * (182.0f / 65536.0f), vy = (float)velocity[1] / 65536.0f;
+    const float y = (float)start[1] - 675.0f;
+    const int hit = !msim_can_move(&scene, (float)start[0], (float)start[2], x, z, y, dy, 675, 600);
+    if (hit)
+        msim_world_impact3(&scene, (float)start[0], (float)start[2], &x, &z, y, &dy,
+                           675, 600, 0, &speed, &across, &vy);
+    result[0] = (int32_t)lrintf(x);
+    result[1] = start[1] + (int32_t)lrintf(dy);
+    result[2] = (int32_t)lrintf(z);
+    result[3] = (int32_t)lrintf(across * (65536.0f / 182.0f));
+    result[4] = (int32_t)lrintf(vy * 65536.0f);
+    result[5] = (int32_t)lrintf(speed * (65536.0f / 182.0f));
+    return hit;
 }
 
 void shim_scenery_wall_contact(const int32_t start[2], const int32_t move[2],

@@ -557,13 +557,43 @@ def seg_poly(rep, rnd, n):
 
 @test
 def shot_terrain(rep, rnd, n):
-    """The world collision search must send projectiles through terrain polygon tests."""
+    """GBL 0x1d720 tests fixed type-5 node bounds and current world vertices."""
+    e = gblemu.Emu()
     L = lib('msim')
     L.shim_shot_terrain.restype = ctypes.c_float
-    for moving, kind in ((0, 2), (0, 5), (0, 7), (1, 5)):
+    node = e.alloc(0x30)
+    geo = e.alloc(0x18 + 4 * 0x2c)
+    poly = e.alloc(0x44)
+    seg = e.alloc(0x38)
+    e.w32(node + 0x18, 1)
+    e.w32(node + 0x2c, poly)
+    e.w16(poly + 2, 4)
+    e.w32(poly + 4, 0x40)
+    e.w32(poly + 0x18, 1 << 29)
+    for moving, kind in ((0, 2), (0, 5), (0, 7), (1, 5), (2, 5), (3, 5)):
+        height = 1750 if moving else 1250
+        span = 750 if moving == 3 else 250
+        for i, bound in enumerate((-100, 100, 1250, 1750 if moving == 1 else 1250, -100, 100)):
+            e.w32(node + 4 * i, bound)
+        for i, (x, z) in enumerate(((-100, -100), (100, -100), (100, 100), (-100, 100))):
+            e.w8(poly + 0x40 + i, i)
+            for j, coordinate in enumerate((x, height, z)):
+                e.w32(geo + 0x18 + i * 0x2c + 0xc + j * 4, coordinate)
         for back in (0, 1):
-            t = L.shim_shot_terrain(moving, kind, back)
-            rep.check(t == (-1 if back else 0.5), f'moving={moving}, type={kind}, back={back}: got {t}')
+            start, end = (height - span, height + span) if back else (height + span, height - span)
+            e.w32(seg + 4, start)
+            e.w32(seg + 16, end)
+            e.w32(seg + 28, end - start)
+            e.w32(seg + 0x34, 0)
+            e.call(0x1dbb0, eax=seg)
+            if kind == 5:
+                hit = e.call(0x1d720, eax=node, edx=geo, ebx=seg)
+            else:
+                hit = e.call(0x1c9f0, eax=poly, edx=geo + 0x18, ebx=seg)
+            expected = (e.rs32(seg + 16) - start) / (end - start) if hit else -1
+            for projectile in (0, 1):
+                t = L.shim_shot_terrain(moving, kind, back, projectile)
+                rep.check(t == expected, f'moving={moving}, type={kind}, back={back}, shot={projectile}: DOS {expected}, port {t}')
 
 @test
 def scenery_fire_heat(rep, rnd, n):
@@ -2263,7 +2293,7 @@ def actor_contact_retry(rep, rnd, n):
     e = gblemu.Emu()
     retry = lib('msim').shim_contact_retry
     I3 = ctypes.c_int32 * 3
-    retry.argtypes = (I3, I3, ctypes.c_int, I3)
+    retry.argtypes = (I3, I3, ctypes.c_int, ctypes.c_int, I3)
     own, other, ctl, other_ctl, dent, found, scenery_id = (e.alloc(0x200) for _ in range(7))
     e.w32(0xa6658, 2)
     start = (4437, 18470, 90977)
@@ -2307,9 +2337,10 @@ def actor_contact_retry(rep, rnd, n):
             expected = tuple(e.rs32(frame + offset) for offset in (0x22, 0x26, 0x2a))
             refused = e.rs32(frame + 0x2e) == 2
             out = I3()
-            port = retry(I3(*start), I3(*end), scenery, out)
-            rep.check((port, tuple(out)) == (refused, expected),
-                      f'move {dx}, {dz}, scenery {scenery}: DOS {(refused, expected)}, port {(port, tuple(out))}')
+            for player in (0, 1):
+                port = retry(I3(*start), I3(*end), scenery, player, out)
+                rep.check((port, tuple(out)) == (refused, expected),
+                          f'move {dx}, {dz}, scenery {scenery}, player {player}: DOS {(refused, expected)}, port {(port, tuple(out))}')
 
 
 @test
@@ -2949,6 +2980,152 @@ def scenery_sphere_contact(rep, rnd, n):
         result = I6()
         actual = tuple(result) if project(I3(*destination), radius, I4(*bounds), result) else None
         rep.check(actual == want, f'destination {destination}, radius {radius}, sphere {bounds}: DOS {want}, port {actual}')
+
+
+@test
+def camera_jolt(rep, rnd, n):
+    """GBL 0x28ff0 and 0x406b0 generate the camera's whole-tick impact offsets."""
+    from unicorn.x86_const import UC_X86_REG_FPCW
+
+    e = gblemu.Emu()
+    e.uc.reg_write(UC_X86_REG_FPCW, 0x127f)   # The original C runtime's x87 control word.
+    camera = e.alloc(0x200)
+    e.w32(0xa795c, camera)
+    e.w32(0xa669c, 1)
+    I = ctypes.c_int32
+    run = lib('msim').shim_camera_jolt
+    run.argtypes = (I * 3, ctypes.POINTER(I), ctypes.c_int, ctypes.POINTER(I))
+    run.restype = None
+    samples = [((0, 620800, 0), [step] * 70) for step in (2, 3, 6, 12, 36, 32, 90)]
+    for _ in range(n):
+        direction = tuple(rnd.randint(-4 * 65536, 4 * 65536) for _ in range(3))
+        samples.append((direction, rnd.choices((1, 2, 3, 6, 12, 17, 32, 55), k=40)))
+    for direction, steps in samples:
+        e.w32(0xa7a0c, 0)
+        for axis in range(6):
+            e.w32(camera + 4 * axis, 0)
+        now = 1000
+        e.w32(NOW, now)
+        e.call(0x28ff0, eax=direction[0], edx=direction[1], ebx=direction[2])
+        result = (I * (5 * len(steps)))()
+        run((I * 3)(*direction), (I * len(steps))(*steps), len(steps), result)
+        for i, step in enumerate(steps):
+            if i:
+                now += step
+            e.w32(NOW, now)
+            e.w32(TICKS, step)
+            active = e.call(0x406b0)
+            offsets = [e.rs32(camera + offset) for offset in (0, 4, 8, 0x10)] if active else [0] * 4
+            want = (active, *offsets)
+            actual = tuple(result[5 * i:5 * i + 5])
+            rep.check(actual == want, f'direction {direction}, frame {i}, step {step}: DOS {want}, port {actual}')
+
+
+@test
+def scenery_box_segment(rep, rnd, n):
+    """GBL 0x1eeb0 clips a segment to a box with fixed-point lengths and axis normals."""
+    e = gblemu.Emu()
+    obj, box, seg = e.alloc(0x78), e.alloc(0x18), e.alloc(0x38)
+    e.w16(obj, 0x200)   # The world bounds are cached.
+    e.w32(obj + 0x44, box)
+    I3, I6, I7 = (ctypes.c_int32 * size for size in (3, 6, 7))
+    clip = lib('msim').shim_scenery_box_segment
+    clip.argtypes = (I3, I3, I6, I7)
+    samples = [
+        ((29359, 780, -32833), (-709, -12, -54), (27001, 28654, 0, 7000, -40000, -32000)),
+        ((10, 10, 10), (15, 0, 0), (0, 100, 0, 100, 0, 100)),
+        ((-100, -100, -100), (150, 150, 150), (0, 100, 0, 100, 0, 100)),
+        ((-100, 100, 100), (100, 0, 0), (0, 100, 0, 100, 0, 100)),
+    ]
+    for case in range(n * 8):
+        centre = [rnd.randint(-50000, 50000) for _ in range(3)]
+        sizes = [rnd.randint(0, 1800) for _ in range(3)]
+        bounds = [v for c, w in zip(centre, sizes) for v in (c - w, c + w)]
+        start = [c + rnd.randint(-3000, 3000) for c in centre]
+        delta = [c - v + rnd.randint(-2600, 2600) for c, v in zip(centre, start)]
+        if case % 4 == 0:
+            delta[case % 3] = rnd.choice((-1, 0, 1))
+        if any(delta):
+            samples.append((start, delta, bounds))
+    for start, delta, bounds in samples:
+        for i, value in enumerate(bounds):
+            e.w32(box + 4 * i, value)
+        for i, (value, change) in enumerate(zip(start, delta)):
+            e.w32(seg + 4 * i, value)
+            e.w32(seg + 12 + 4 * i, value + change)
+            e.w32(seg + 24 + 4 * i, change)
+        e.w32(seg + 0x34, 0)
+        e.call(0x1dbb0, eax=seg)
+        hit = e.call(0x1eeb0, eax=obj, edx=seg)
+        want = (e.rs32(seg + 0x30), *(e.rs32(seg + 12 + 4 * i) for i in range(3)),
+                *(e.rs32(0xa5ee4 + 4 * i) for i in range(3))) if hit else None
+        out = I7()
+        got = tuple(out) if clip(I3(*start), I3(*delta), I6(*bounds), out) else None
+        rep.check(got == want, f'box {bounds}, start {start}, delta {delta}: DOS {want}, port {got}')
+
+
+@test
+def scenery_box_impact(rep, rnd, n):
+    """GBL 0x1fef0 uses the clipped box ray even when entry is zero."""
+    e = gblemu.Emu()
+    head, obj, box, unit, control, scenery, unit_hit, out = (
+        e.alloc(nbytes) for nbytes in (0x78, 0x78, 0x18, 0x80, 0x200, 4, 4, 12))
+    e.w32(0xa5f6c, head)
+    e.w32(head + 0x10, obj)
+    e.w16(obj, 0x200)
+    e.w32(obj + 0x24, 1)
+    e.w32(obj + 0x44, box)
+    e.w32(obj + 0x40, 3465)
+    e.w32(control, unit)
+    e.w32(control + 0xa4, 2)
+    e.w32(control + 0xec, 600)
+    e.w32(control + 0xd0, 675)
+    e.stub(0x20320, pops=4)
+    e.stub(0x207c0, pops=4)
+    for i, coordinate in enumerate((-2000, 2000) * 3):
+        e.w32(box + 4 * i, coordinate)
+    impact = lib('msim').shim_scenery_box_impact
+    I3, I6 = ctypes.c_int32 * 3, ctypes.c_int32 * 6
+    impact.argtypes = (I3, I3, I3, I6)
+
+    def move(change):
+        e.w32(scenery, 0)
+        count = e.call(0x1fef0, eax=control, edx=scenery, ebx=unit_hit, ecx=change[0],
+                       stack=(*change[1:], out, out + 4, out + 8))
+        return count, e.r32(scenery), tuple(e.rs32(out + 4 * axis) for axis in range(3))
+
+    cases = [
+        ((2000, 200, 500), (-10, 1, 3), (-90000, 10000, 40000)),
+        ((1000, 200, 500), (-10, 1, 3), (-90000, 10000, 40000)),
+        ((2600, 200, 500), (-10, 1, 3), (-90000, 10000, 40000)),
+        ((2000, -2000, 500), (1, 0, 2), (-90000, 0, 40000)),
+        ((2000, 2001, 500), (-10, -4, 3), (-90000, -24000, 40000)),
+    ]
+    for _ in range(n):
+        start = (rnd.randint(1600, 2450), rnd.randint(-1750, 1750), rnd.randint(-1750, 1750))
+        delta = (-rnd.randint(2, 250), rnd.randint(-90, 90), rnd.randint(-90, 90))
+        velocity = tuple(value * 4700 for value in delta)
+        cases.append((start, delta, velocity))
+    for start, delta, velocity in cases:
+        e.w32(control + 0xa8, 0)
+        for i, (coordinate, speed) in enumerate(zip(start, velocity)):
+            e.w32(unit + 0x50 + 4 * i, coordinate)
+            e.w32(control + 0x104 + 4 * i, speed)
+        hit, obj1, dest = move(delta)
+        if hit:
+            rebound = tuple(e.rs32(control + 0xf8 + 4 * i) for i in range(3))
+            hit2, obj2, _ = move(tuple(b - a for a, b in zip(start, dest)))
+            if hit2:
+                rebound = tuple(v * 2 for v in rebound)
+                if obj2 != obj1:
+                    dest = start
+        else:
+            rebound = velocity
+        port = I6()
+        port_hit = impact(I3(*start), I3(*delta), I3(*velocity), port)
+        expected = (bool(hit), dest + rebound)
+        actual = (bool(port_hit), tuple(port))
+        rep.check(actual == expected, f'start {start}, delta {delta}: DOS {expected}, port {actual}')
 
 
 @test

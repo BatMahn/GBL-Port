@@ -82,6 +82,13 @@ typedef struct {
 /* the engine's integer servo (0x1003b700 set-up, 0x1003b740 step): value += (now - t) x (target - value) / tau in ticks,
  * integer arithmetic, snapped to the target when the step would reach or pass it; t = now on every step */
 typedef struct { int32_t t, target, value, tau; } msim_iservo;
+/* Camera shake from a DOS impact. Position is in cm, pitch is in 16.16 degrees. */
+typedef struct {
+    int32_t key[4], offset[4], stamp, elapsed;
+    int active, phase;
+} msim_camera_jolt;
+void msim_camera_jolt_start(msim_camera_jolt *jolt, const int32_t direction[3], int32_t now);
+int msim_camera_jolt_step(msim_camera_jolt *jolt, int32_t now, int32_t ticks, int32_t offset[4]);
 /* a unit's aim range (0x10018a20 set-up, 0x10044810 step): range = unit +0xa8 servo (value +0xb0: the aim ray's hit
  * range, drifting back to 50000 with tau 20 s), conv = unit +0x98 servo (value +0xa0, target +0x9c = +0xb0, tau 0.2 s):
  * the shots converge on the aim ray at conv.value (0x100448e0) */
@@ -448,6 +455,8 @@ int  msim_unit_inside(const msim *s, int self, int other, const float p1[3], flo
  * projected onto the sphere (centre q, r1 + r2 = rr) of the move's end p1 is tested again; the end lies on the sphere, so
  * whether it is "inside" (refused: the velocity doubled, 0x102473d4) is decided by rounding - the engine's own arithmetic
  * emulated here (DOS whole cm: ~12 % of contacts). 1: refused. */
+int  msim_unit_contact_retry(const msim *s, int self, const float start[3], const float end[3],
+                             const float centre[3], float sum, float height, float projected[3]);
 int  msim_contact_retest(const float p1[3], const float q[3], float rr, float projected[3]);
 float msim_contact_bounce_speed(const float v[3], const float other[3]);
 /* the representation actor k is drawn and collided at (0-3; see col_repr) and its collision model, posed as the unit */

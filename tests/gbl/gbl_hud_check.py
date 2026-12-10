@@ -46,14 +46,14 @@ def userstar(path, skel, mek, bwd_id, mek_id):
         f.write(b'BWD\0' + struct.pack('<II', 12 + len(body), 0x5c) + body)
 
 
-def run(inst, extra, titanium=None):
+def run(inst, extra, titanium=None, scene='BASSSCN1'):
     e = {k: v for k, v in os.environ.items() if not k.startswith('MW2_')}
     e.update({'MW2_INSTALL_DIR': inst, 'MW2_CD_DIR': os.path.join(GAME, 'cd'), 'MW2_CD_DATA': 'GBL',
               'MW2_EDITION': 'dos', 'SDL_VIDEODRIVER': 'offscreen', 'SDL_AUDIODRIVER': 'dummy', 'MW2_NO_STARTUP': '1',
               'MW2_SIZE': '640x480', 'MW2_AUTOPILOT': '1.5,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm')})
     e.update(extra)
     prj = os.path.join(inst, 'MW2.PRJ')
-    p = subprocess.run([GLVIEW, prj, titanium or prj, 'titanium' if titanium else 'dos', '@', 'BASSSCN1'],
+    p = subprocess.run([GLVIEW, prj, titanium or prj, 'titanium' if titanium else 'dos', '@', scene],
                        env=e, cwd=REPO, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, timeout=180)
     return p.stdout.decode('latin-1')
@@ -149,6 +149,31 @@ def main():
                   '%d black, %d red outline, %d blue outline pixels' % (black, red, blue))
         else:
             check('Titanium Image Enhancement capture', False, out[-1000:])
+    # A custom PROV launch with no NPCs must still advance and draw the cockpit.
+    prov = next((p for p in (os.path.join(src, 'PROVSCN1.BWD'),
+                            os.path.join(GAME, 'cd', 'GBL', 'PROVSCN1.BWD')) if os.path.isfile(p)), None)
+    if prov:
+        staged = os.path.join(inst, 'PROVSCN1.BWD')
+        if os.path.lexists(staged):
+            os.unlink(staged)
+        os.symlink(os.path.realpath(prov), staged)
+        empty = b'BWD\0' + struct.pack('<II', 52, 28) + b'REV\0' + struct.pack('<I', 12) + b'1.22'
+        empty += b'DTBL' + struct.pack('<I', 28) + bytes(20)
+        sp = os.path.join(inst, 'USERSTAR.BWD')
+        if os.path.lexists(sp):
+            os.unlink(sp)
+        userstar(sp, 'timbrwlf', 'tbr00std', 38, 105)
+        for slot in range(1, 6):
+            star = os.path.join(inst, 'EN%02dSTAR.BWD' % slot)
+            if os.path.lexists(star):
+                os.unlink(star)
+            with open(star, 'wb') as f:
+                f.write(empty)
+        out = run(inst, {'MW2_STATE_DUMP': '1.3', 'MW2_LIST_ACTORS': '1', 'MW2_TEST_SPARSE': '1'}, scene='PROVSCN1')
+        now = re.search(r'^STATE final .*? now=(\d+)', out, re.M)
+        check('mission clock advances without NPCs',
+              now is not None and int(now[1]) >= 1400 and not re.search(r'^actor \d+', out, re.M), out[-1000:])
+
     shutil.rmtree(work, ignore_errors=True)
     print('%d failed' % fails if fails else 'all passed')
     return 1 if fails else 0

@@ -2051,18 +2051,6 @@ static void on_player_down(void *u)
     if (g_sim.player_unit.down_in_update || g_sim.player_unit.intact_out) return;
     if (g_camode != 1 && g_camode != 4) g_camode = 1;
 }
-/* the engine's servo (0x1003b7a0 sets it up: {time, target, value, tau = seconds x 181 ticks, wrap}): each call moves
- * the value by (now - time) x (target - value) / tau, never past the target; 0x1003b900 is the same for an angle (the
- * difference taken the short way round, the result wrapped) */
-typedef struct { int32_t t; float target, value, tau; } cam_servo;
-static float servo(cam_servo *s, float target, int32_t now)
-{
-    float diff = target - s->value, step = (float)(now - s->t) * 0.182f * diff / s->tau;
-    s->target = target; s->t = now;
-    if (fabsf(diff) < 1e-7f || fabsf(step) >= fabsf(diff)) s->value = target;
-    else s->value += step;
-    return s->value;
-}
 static int32_t orbit_wrap(int32_t angle)
 {
     angle %= 0x1680000;
@@ -2077,52 +2065,8 @@ static int32_t orbit_angle_servo(int32_t value, int32_t target, int32_t ticks)
     const int32_t step = msim_fixed_servo(0, delta, 36, ticks);
     return delta != 0 && step == delta ? orbit_wrap(target) : (value + step) % 0x1680000;
 }
-/* the camera jolt (engine 0x1001c120 -> 0x1002daf0 keyframes, run by 0x1002d7c0 / 0x1002d920 each frame): started only
- * while none runs (0x1002db60). The direction (x, y, z) is normalised; the angle (camera +0x10, the pitch, positive up)
- * = y x 30 when x and z are 0, else (y - z) x 5 (+0x10 positive = nose DOWN: a landing nods the view down 30, then up 15);
- * the offsets = the direction x -25 cm. Three keyframes: the offsets /
- * angle over 0.2 s, then -0.5 x them over 0.5 s, then 0 over 0.2 s (durations x 181 ticks, truncated: 36 / 90 / 36);
- * each keyframe's servo (0x1003b7a0, tau = its duration) starts from where the last one left off, and a keyframe
- * ends when the frame ticks summed since it began reach its duration. The camera is the base view + the servos
- * while it runs. DOSBox YELLSCN1 (31-tick frames): the first keyframe passes before its servo moves (started with
- * dt 0, over after the next frame), so only the -15 / +12.5 keyframe shows - the view tilts up 4 / 7 / 10 degrees
- * over three frames and snaps back (measured horizon 37 / 64 / 89 px at 1024x768; this model at those frame times:
- * 5.2 / 8.6 / 10.8 degrees). At 30 fps all three keyframes show */
-static float g_jolt_view[4];   /* this frame's jolt offsets */
-static struct { int n, cur, active; int32_t acc, prev; float key[3][4]; int32_t dur[3]; cam_servo s[4]; float off[4]; } g_jolt;
-static void jolt_key(int k, int32_t now)
-{
-    int c;
-    for (c = 0; c < 4; c++) { g_jolt.s[c].t = now; g_jolt.s[c].target = g_jolt.key[k][c]; g_jolt.s[c].tau = (float)g_jolt.dur[k]; g_jolt.s[c].value = g_jolt.off[c]; }
-}
-static void jolt_start(float x, float y, float z, int32_t now)
-{
-    float l = sqrtf(x * x + y * y + z * z), a;
-    int c;
-    if (g_jolt.active) return;
-    if (l > 1e-4f) { x /= l; y /= l; z /= l; }
-    a = (x == 0.0f && z == 0.0f) ? y * 30.0f : (y - z) * 5.0f;
-    g_jolt.key[0][0] = x * -25.0f; g_jolt.key[0][1] = y * -25.0f; g_jolt.key[0][2] = z * -25.0f; g_jolt.key[0][3] = a;
-    for (c = 0; c < 4; c++) { g_jolt.key[1][c] = -0.5f * g_jolt.key[0][c]; g_jolt.key[2][c] = 0.0f; g_jolt.off[c] = 0.0f; }
-    g_jolt.dur[0] = 36; g_jolt.dur[1] = 90; g_jolt.dur[2] = 36;
-    g_jolt.n = 3; g_jolt.cur = 0; g_jolt.acc = 0; g_jolt.prev = now; g_jolt.active = 1;
-    jolt_key(0, now);
-}
-/* once a frame: advance (0x1002d7c0) and return the offsets (x, y, z cm, pitch degrees); 0 when none runs */
-static int jolt_step(int32_t now, float off[4])
-{
-    int c;
-    if (!g_jolt.active) { off[0] = off[1] = off[2] = off[3] = 0.0f; return 0; }
-    g_jolt.acc += (int32_t)lrintf((float)(now - g_jolt.prev) * 0.182f);
-    g_jolt.prev = now;
-    if (g_jolt.acc >= g_jolt.dur[g_jolt.cur]) {
-        g_jolt.acc = 0;
-        if (++g_jolt.cur >= g_jolt.n) { g_jolt.active = 0; off[0] = off[1] = off[2] = off[3] = 0.0f; return 0; }
-        jolt_key(g_jolt.cur, now);
-    }
-    for (c = 0; c < 4; c++) off[c] = g_jolt.off[c] = servo(&g_jolt.s[c], g_jolt.key[g_jolt.cur][c], now);
-    return 1;
-}
+static msim_camera_jolt g_jolt;
+static float g_jolt_view[4];
 /* The red palette flash (engine 0x1002ad50 / 0x1002acf0, DOS 0x3e7d0 / 0x3e760): a fade of the palette to the mission's
  * PALG slot 0x11 (every colour pure red but the grey ramp 0xf0-0xff) over dur / 2 ticks (the frames counted from the
  * frame's ticks when it starts), then back to the palette before:
@@ -4388,7 +4332,9 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
     mech3d m;
     g_snd_ok = 0; g_snd_pit = 1;   /* no camera yet: the sounds hear the cockpit eye (snd_listener) */
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); g_have_mech = 0; }
-    if (g_actors) { if (g_sim_ok) msim_free(&g_sim); g_sim_ok = 0; world3d_free_actors(g_actors, g_actor_count); g_actors = NULL; g_actor_count = 0; }
+    if (g_sim_ok) { msim_free(&g_sim); g_sim_ok = 0; }
+    world3d_free_actors(g_actors, g_actor_count);
+    g_actors = NULL; g_actor_count = 0;
     g_have_anim = 0;
     if (g_world) {
         char scene[16];
@@ -4404,6 +4350,8 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_exit_fade_t0 = -1;
         g_radar_ri[0] = g_radar_ri[1] = g_radar_ri[2] = 2;   /* the radar descriptors' ranges reset at the load (1.0 km) */
         g_camode = g_cam_last = g_cam_prev = 0;
+        memset(&g_jolt, 0, sizeof g_jolt);
+        memset(g_jolt_view, 0, sizeof g_jolt_view);
         g_cam_zoom = 1.0f;
         g_ej_pending = 0;
         g_orb_d = g_orb_h = 0; g_orb_ang = 0xb40000; g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
@@ -5060,6 +5008,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
         }
         float fx = g_pl_frac[0], fz = g_pl_frac[1];   /* the sub-cm rest of the last move, used once */
         g_pl_frac[0] = g_pl_frac[1] = 0;
+        int large_contact = 0;
         float dy_sub = g_pl_imp3 ? g_pl_vy3 * dt * 182.0f : g_pl_dt > 0.0f ? g_pl_dy_frame * dt / g_pl_dt : 0.0f;
         {   /* mech-mech contact in 3D, as the AI's (msim.c; engine 0x1000ba20 spheres, 0x1000c160 / 0x1000c1f0):
              * landing on top of a mech (normal y above 0.7071, feet within 10 m of the terrain) sets the player
@@ -5079,10 +5028,13 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
              * its direction - the engine's push-out (0x1000ba20) */
             if (hit == -2 && g_sim_ok && tests && g_pl_contact < -2 && msim_unit_inside(&g_sim, -1, -g_pl_contact - 3, p1, n, c, &rr, ov)) { hit = -g_pl_contact - 3; pushout = 1; }
             if (hit >= 0) {
-                /* the second try (GBL 0x27479, base DOS 0x27109): refused by rounding, the velocity doubled (msim_contact_retest) */
+                /* GBL 0x27479 retries the projected move. Scenery cancels the move. */
                 const int large = g_sim.radius && g_sim.radius[hit] >= 5000.0f && !pushout;
                 float projected[3];
-                const float vx2 = msim_contact_retest(p1, c, rr, large ? projected : NULL) ? 2.0f : 1.0f;
+                const int refused = large ? msim_unit_contact_retry(&g_sim, -1, p0, p1, c, rr, ch, projected)
+                                          : msim_contact_retest(p1, c, rr, NULL);
+                const float vx2 = refused ? 2.0f : 1.0f;
+                large_contact = large;
                 touched = 1;
                 /* GBL 0x21a80: the player in contact (+0xa8) with an enemy unit (+0x7c, alliance 1 by 0x2b5c0) is recorded
                  * as attacking it (0x23970) - as a hit is */
@@ -5170,7 +5122,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
             } else g_pl_contact = -2;
         }
         /* tested airborne too, in 3D (0x10019310 runs 0x1000b5e0 on every move with the frame's vertical part) */
-        if (!tests || msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz, g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius)) {
+        if (!tests || large_contact || msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz, g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius)) {
             g_pl_dy_done += dy_sub;
             g_pl.origin[0] = (int32_t)lrintf(nx);
             g_pl.origin[2] = (int32_t)lrintf(nz);
@@ -6699,7 +6651,7 @@ int main(int argc, char **argv)
             mech3d_pose(&g_mech, &g_anim, (float)first + fmodf((float)SDL_GetTicks() / 1000.0f * g_kps, (float)count));
             glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
         }
-        if (g_world && g_actors) {
+        if (g_world && (g_sim_ok || g_actors)) {
             /* actors: animate (walking only while P is on), move along their heading */
             static Uint32 aprev, skip_seen;
             Uint32 now = SDL_GetTicks();
@@ -7301,7 +7253,9 @@ int main(int argc, char **argv)
                          * the flag inverted: full in the cockpit) */
                         const float feet[3] = {(float)g_pl.origin[0], g_sim.player_unit.y, (float)g_pl.origin[2]};
                         snd_at(g_sim.player_unit.landed_vy >= -16.154f ? 0xe6 : 0xe5, feet, 0, snd_cockpit());
-                        jolt_start(0.0f, -g_sim.player_unit.landed_vy, 0.0f, g_sim.now);
+                        const int32_t direction[3] = {0, (int32_t)lrintf(-g_sim.player_unit.landed_vy * 65536.0f), 0};
+                        const int32_t tick = (int32_t)(((int64_t)g_sim.now + frame_ms) * 182 / 1000);
+                        msim_camera_jolt_start(&g_jolt, direction, tick);
                     }
                     {   /* the nav's visited flag 0x20 (RRNP on the radar, the autopilot skips it, the objectives' "visited"
                          * test) is set in three places only, each with MECNAVPT 0xe7 when new: the autopilot's arrival and the
@@ -7560,9 +7514,15 @@ int main(int argc, char **argv)
                     v.look_pitch = g_pitch - 8.0f;
                 }
                 {   /* the camera jolt (0x1002d7c0): the base view + its servos */
-                    float jo[4];
                     static int32_t jolt_at = -1;
-                    if (g_sim.now != jolt_at) { jolt_at = g_sim.now; jolt_step(g_sim.now, jo); g_jolt_view[0] = jo[0]; g_jolt_view[1] = jo[1]; g_jolt_view[2] = jo[2]; g_jolt_view[3] = jo[3]; }
+                    if (g_sim.now != jolt_at) {
+                        jolt_at = g_sim.now;
+                        const int32_t tick = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+                        int32_t offset[4];
+                        msim_camera_jolt_step(&g_jolt, tick, g_mission_frame_ticks, offset);
+                        for (int axis = 0; axis < 3; axis++) g_jolt_view[axis] = (float)offset[axis];
+                        g_jolt_view[3] = (float)offset[3] / 65536.0f;
+                    }
                     v.eye[0] += g_jolt_view[0]; v.eye[1] += g_jolt_view[1]; v.eye[2] += g_jolt_view[2]; v.look_pitch -= g_jolt_view[3];   /* camera +0x10 positive = down */
                 }
             }
@@ -9840,7 +9800,8 @@ int main(int argc, char **argv)
     if (g_world) write_results();   /* left early: the shell still gets a result */
     music_stop();
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); }
-    if (g_actors) { if (g_sim_ok) msim_free(&g_sim); world3d_free_actors(g_actors, g_actor_count); }
+    if (g_sim_ok) msim_free(&g_sim);
+    world3d_free_actors(g_actors, g_actor_count);
     if (g_pl_ok) mech3d_free(&g_pl);
     sfx_destroy(g_sfx);
     glr_destroy(r);
