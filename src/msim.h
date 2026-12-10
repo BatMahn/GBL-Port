@@ -170,8 +170,6 @@ typedef struct {
                                   * (the engine's positions are floats / 16.16; integer cm lost the slow slide round a mech) */
     float       *across;          /* per actor: the ground velocity across the heading (cm/s, + right) a contact or a wall impact
                                      * left, easing off at 1/45 a tick (engine 0x10019310's one velocity vector) */
-    float       *contact_acc;     /* per actor: in contact with a mech or a wall, the time (s) not yet run in 1/30 s moves */
-    int         *contact_hold;    /* per actor: 1/30 s moves left in contact mode without a touch (msim_step) */
     int          no_player_muzzle;   /* the viewer's cockpit: the player's own flashes would fill the view */
     void        *shot_user;
     unsigned     player_class;   /* USERSTAR GPS +0x18: UserStar's class for the objective nodes */
