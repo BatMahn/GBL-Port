@@ -1701,11 +1701,11 @@ static void sat_lods(const float cam[3], float b8, int out[65])
         else out[i] = d >= t2 ? 3 : 2;
     }
 }
-static void sat_draw(int w, int h, int dos_vga, const float *eye)
+static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *eye)
 {
     const int mw = !dos_vga && (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;
     const int32_t aspect = dos_vga ? 0xd555 : 0xffff;
-    const uint32_t zoom = (uint32_t)lrintf((g_zoom > 1 ? g_zoom : 1.0f) * 65536.0f);
+    const uint32_t zoom = (uint32_t)lrintf(camera_zoom * 65536.0f);
     const size_t np = (size_t)w * (size_t)h;
     const float px = eye ? eye[0] : g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0];
     const float pz = eye ? eye[2] : g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
@@ -7661,9 +7661,10 @@ int main(int argc, char **argv)
                     const float scale = g_sim_kind == 3 ?
                         dos_lod_scale(width, ((double)height * 4.0 / 3.0) * zoom / (width * aspect)) :
                         2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;
-                    /* The camera is current, but DOS recalculates the
-                     * zoom-derived detail scale after this frame's relinks. */
-                    msim_view_lods(&g_sim, eye, g_sim_b8 > 0 ? g_sim_b8 : scale);
+                    /* The normal view projects after its detail pass. The map
+                     * projects first and relinks with its new scale (0x11a68). */
+                    const float current = g_satmap && g_sim_kind == 3 ? dos_lod_scale(width, zoom) : scale;
+                    msim_view_lods(&g_sim, eye, g_satmap ? current : g_sim_b8 > 0 ? g_sim_b8 : scale);
                     g_sim_b8 = scale;
                 }
             }
@@ -8484,7 +8485,7 @@ int main(int argc, char **argv)
             static const float black[4] = {0, 0, 0, 1};
             rb_viewport(0, 0, w, h);
             rb_clear(black, 1, 1);
-            sat_draw(w, h, v.dos_vga, g_drone_map_camera ? v.eye : NULL);
+            sat_draw(w, h, v.dos_vga, g_camode ? g_cam_zoom : g_zoom, g_drone_map_camera ? v.eye : NULL);
         } else {
             g_sat_drawn = 0;
             glr_draw(r, &v, w, h);
