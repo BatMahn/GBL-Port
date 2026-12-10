@@ -1422,7 +1422,10 @@ static void wp_mul(const wp_xf *a, const wp_xf *b, wp_xf *o)
     int i, j;
     for (i = 0; i < 3; i++) {
         for (j = 0; j < 3; j++) r.R[i * 3 + j] = a->R[i * 3] * b->R[j] + a->R[i * 3 + 1] * b->R[3 + j] + a->R[i * 3 + 2] * b->R[6 + j];
-        r.t[i] = a->R[i * 3] * b->t[0] + a->R[i * 3 + 1] * b->t[1] + a->R[i * 3 + 2] * b->t[2] + a->t[i];
+        /* DOS rounds a child's rotated translation before adding the parent origin. */
+        const double translation = (double)a->R[i * 3] * b->t[0] + (double)a->R[i * 3 + 1] * b->t[1] +
+                                   (double)a->R[i * 3 + 2] * b->t[2];
+        r.t[i] = a->t[i] + (float)floor(translation + 0.5);
     }
     *o = r;
 }
