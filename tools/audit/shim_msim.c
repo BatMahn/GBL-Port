@@ -493,7 +493,8 @@ float shim_shot_terrain(int moving, int type, int from_back, int projectile)
     cpoly_t face = {.n = 4, .dn = {0, 1 << 29, 0},
                     .v = {{-100, 1250, -100}, {100, 1250, -100}, {100, 1250, 100}, {-100, 1250, 100}}};
     qnode_t node = {.r = {-100, 100, 1250, 1250, -100, 100}, .np = 1};
-    cobj_t entry = {.type = type, .moving = moving, .np = 1, .box = {-100, 100, 1250, 1250, -100, 100}};
+    cobj_t entry = {.type = type, .moving = moving, .np = 1, .box = {-100, 100, 1250, 1250, -100, 100},
+                    .sph = {0, 1250, 0, 500}, .lsph = {0, 1750, 0, 500}};
     if (moving) {
         for (int i = 0; i < face.n; i++) face.v[i][1] += 500;
         if (moving == 1) node.r[3] += 500;
@@ -521,6 +522,35 @@ float shim_shot_terrain(int moving, int type, int from_back, int projectile)
     int hit_part = -1;
     float t = 2;
     return shot_objects(&s, start, delta, &t, &hit_part, 1, NULL) && hit_part == 0 ? t : -1;
+}
+
+int shim_projectile_scenery(const int32_t start[3], const int32_t delta[3],
+                           const int32_t objects[4][11], int count, int mode, int32_t contact[3])
+{
+    cobj_t entries[4] = {0};
+    mech3d_part parts[4] = {0};
+    int index[] = {0, 1, 2, 3}, stamps[4] = {0};
+    cell_t cell = {.idx = index, .n = count};
+    mech3d world = {.parts = parts, .part_count = count};
+    terrain_t terrain = {.co = entries, .nco = count, .ccell = &cell, .nparts = count, .stamp = stamps,
+                         .x0 = -100000, .z0 = -100000, .cs = 200000, .gw = 1, .gh = 1};
+    msim scene = {.world = &world, .terrain = &terrain};
+    for (int i = 0; i < count; i++) {
+        entries[i].part = i;
+        entries[i].type = parts[i].coll = objects[i][0];
+        entries[i].root = -1;
+        for (int k = 0; k < 6; k++) entries[i].box[k] = (float)objects[i][k + 1];
+        for (int k = 0; k < 4; k++) entries[i].sph[k] = (float)objects[i][k + 7];
+    }
+    float from[3], move[3], point[3], best = INFINITY;
+    for (int axis = 0; axis < 3; axis++) {
+        from[axis] = (float)start[axis];
+        move[axis] = (float)delta[axis];
+    }
+    int part;
+    if (!shot_objects(&scene, from, move, &best, &part, mode, point)) return -1;
+    for (int axis = 0; axis < 3; axis++) contact[axis] = (int32_t)lrintf(point[axis]);
+    return part;
 }
 
 int shim_ordnance_candidate(int weapon, int owner)

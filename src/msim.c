@@ -4351,7 +4351,7 @@ int msim_inspect(msim *s, int actor, int thing)
     int was_inspected;
     const int is_unit = actor >= 0 && actor < s->actor_count;
     if (is_unit) {
-        if (!s->inspected || s->units[actor].destroyed) return 0;
+        if (!s->inspected) return 0;
         was_inspected = s->inspected[actor];
         point[0] = (float)s->actors[actor].mech.origin[0];
         point[2] = (float)s->actors[actor].mech.origin[2];
@@ -5287,11 +5287,8 @@ typedef struct { int *idx; int n, cap; } cell_t;
 typedef struct {
     box_t *wall; int nwall;    /* type 1: XZ boxes, no height limit (engine 0x1000d520) */
     float x0, z0, cs; int gw, gh;
-    int nsolid;                /* fixed objects of collision types 0, 1, 2, 5, 7 */
     /* Projectile boxes and spheres, indexed by 50 m cell.
      * Polygon surfaces use the collision list. */
-    int *obj; float (*obj_box)[6]; float (*obj_sph)[4]; int nobj;
-    cell_t *ocell;
     int *thing_of;             /* per world part: the bld entry it is the intact object of, -1 */
     int *stamp; int stamp_now; int nparts;
     /* parts carried / animated by object tasks (`moving`): the same collision list in the engine - each object's collision
@@ -5317,9 +5314,8 @@ static void terrain_free(terrain_t *t)
 {
     int i;
     if (!t) return;
-    for (i = 0; t->ocell && i < t->gw * t->gh; i++) free(t->ocell[i].idx);
     free(t->wall);
-    free(t->obj); free(t->obj_box); free(t->obj_sph); free(t->ocell); free(t->thing_of); free(t->stamp);
+    free(t->thing_of); free(t->stamp);
     for (i = 0; t->ccell && i < t->gw * t->gh; i++) free(t->ccell[i].idx);
     free(t->ccell); free(t->co); free(t->cp); free(t->qn); free(t->qidx);
     free(t->mov); free(t->mov_box); free(t);
@@ -5327,6 +5323,7 @@ static void terrain_free(terrain_t *t)
 
 static void terrain_release(void *t) { terrain_free((terrain_t *)t); }
 
+static int32_t dos_piece_sphere(const mech3d_part *part, int32_t centre[3]);
 static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq);
 static terrain_t *terrain_build(const mech3d *w, const int *seq, int nseq)
 {
@@ -5338,7 +5335,7 @@ static terrain_t *terrain_build(const mech3d *w, const int *seq, int nseq)
         const mech3d_part *p = &w->parts[i];
         const wtb_object *o;
         float bmn[3] = {1e30f, 1e30f, 1e30f}, bmx[3] = {-1e30f, -1e30f, -1e30f};
-        if ((p->coll != 0 && p->coll != 1 && p->coll != 2 && p->coll != 5 && p->coll != 7) || p->model.object_count < 1 || p->hidden || p->moving) continue;
+        if (p->coll < 0 || p->coll > 9 || p->coll == 4 || p->model.object_count < 1 || p->hidden || p->moving) continue;
         o = &p->model.objects[0];
         for (k = 0; k < o->vert_count; k++) {
             float q[3];
@@ -5346,46 +5343,12 @@ static terrain_t *terrain_build(const mech3d *w, const int *seq, int nseq)
             for (j = 0; j < 3; j++) { if (q[j] < bmn[j]) bmn[j] = q[j]; if (q[j] > bmx[j]) bmx[j] = q[j]; }
         }
         if (bmn[0] > bmx[0]) continue;
-        t->nsolid++;   /* counted: the collision list's fixed entries (clist_build) */
         if (p->coll == 1) {   /* engine type 1 (0x1000d520): an XZ box (msim_wall_at, tools) */
             if (t->nwall == capw) { capw = capw ? capw * 2 : 64; t->wall = realloc(t->wall, (size_t)capw * sizeof *t->wall); }
             t->wall[t->nwall].minx = bmn[0]; t->wall[t->nwall].maxx = bmx[0]; t->wall[t->nwall].minz = bmn[2]; t->wall[t->nwall].maxz = bmx[2];
             t->wall[t->nwall].top = bmx[1];
             t->nwall++;
         }
-        if (bmn[0] < minx) minx = bmn[0];
-        if (bmx[0] > maxx) maxx = bmx[0];
-        if (bmn[2] < minz) minz = bmn[2];
-        if (bmx[2] > maxz) maxz = bmx[2];
-    }
-    for (i = 0; i < w->part_count; i++) {   /* the projectiles' objects */
-        const mech3d_part *p = &w->parts[i];
-        const wtb_object *o;
-        float bmn[3] = {1e30f, 1e30f, 1e30f}, bmx[3] = {-1e30f, -1e30f, -1e30f}, c[3], r2 = 0;
-        if (p->coll < 0 || p->coll > 9 || p->coll == 2 || p->coll == 4 || p->coll == 5 || p->coll == 7 ||
-            p->model.object_count < 1 || p->hidden || p->moving) continue;
-        o = &p->model.objects[0];
-        if (o->vert_count < 1) continue;
-        for (k = 0; k < o->vert_count; k++) {
-            float q[3];
-            part_vertex(p, &o->verts[k], q);
-            for (j = 0; j < 3; j++) { if (q[j] < bmn[j]) bmn[j] = q[j]; if (q[j] > bmx[j]) bmx[j] = q[j]; }
-        }
-        for (j = 0; j < 3; j++) c[j] = (bmn[j] + bmx[j]) * 0.5f;
-        for (k = 0; k < o->vert_count; k++) {
-            float q[3], d2;
-            part_vertex(p, &o->verts[k], q);
-            d2 = (q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1]) + (q[2] - c[2]) * (q[2] - c[2]);
-            if (d2 > r2) r2 = d2;
-        }
-        t->obj = realloc(t->obj, (size_t)(t->nobj + 1) * sizeof *t->obj);
-        t->obj_box = realloc(t->obj_box, (size_t)(t->nobj + 1) * sizeof *t->obj_box);
-        t->obj_sph = realloc(t->obj_sph, (size_t)(t->nobj + 1) * sizeof *t->obj_sph);
-        if (!t->obj || !t->obj_box || !t->obj_sph) { terrain_free(t); return NULL; }
-        t->obj[t->nobj] = i;
-        for (j = 0; j < 3; j++) { t->obj_box[t->nobj][j] = bmn[j]; t->obj_box[t->nobj][3 + j] = bmx[j]; t->obj_sph[t->nobj][j] = c[j]; }
-        t->obj_sph[t->nobj][3] = sqrtf(r2);
-        t->nobj++;
         if (bmn[0] < minx) minx = bmn[0];
         if (bmx[0] > maxx) maxx = bmx[0];
         if (bmn[2] < minz) minz = bmn[2];
@@ -5406,27 +5369,14 @@ static terrain_t *terrain_build(const mech3d *w, const int *seq, int nseq)
         }
     }
     t->nparts = w->part_count;
-    if (!t->nwall && !t->nsolid && !t->nobj && !t->nmov) { terrain_free(t); return NULL; }
     t->cs = 5000.0f;
     t->x0 = minx; t->z0 = minz;
     if (!(maxx >= minx) || !(maxz >= minz) || maxx - minx > 4.0e8f || maxz - minz > 4.0e8f) { terrain_free(t); return NULL; }
     t->gw = (int)((maxx - minx) / t->cs) + 1; t->gh = (int)((maxz - minz) / t->cs) + 1;
     if (t->gw > 4096) t->gw = 4096;
     if (t->gh > 4096) t->gh = 4096;
-    t->ocell = calloc((size_t)t->gw * (size_t)t->gh, sizeof *t->ocell);
     t->stamp = calloc((size_t)(w->part_count > 0 ? w->part_count : 1), sizeof *t->stamp);
-    if (!t->ocell || !t->stamp) { terrain_free(t); return NULL; }
-    for (i = 0; i < t->nobj; i++) {   /* each object in the cells its sphere's square covers */
-        const float *sp = t->obj_sph[i];
-        int cx0 = (int)((sp[0] - sp[3] - t->x0) / t->cs), cx1 = (int)((sp[0] + sp[3] - t->x0) / t->cs);
-        int cz0 = (int)((sp[2] - sp[3] - t->z0) / t->cs), cz1 = (int)((sp[2] + sp[3] - t->z0) / t->cs), cx, cz;
-        if (cx0 < 0) cx0 = 0;
-        if (cz0 < 0) cz0 = 0;
-        if (cx1 >= t->gw) cx1 = t->gw - 1;
-        if (cz1 >= t->gh) cz1 = t->gh - 1;
-        for (cz = cz0; cz <= cz1; cz++)
-            for (cx = cx0; cx <= cx1; cx++) cell_add(&t->ocell[cz * t->gw + cx], i);
-    }
+    if (!t->stamp) { terrain_free(t); return NULL; }
     clist_build(t, w, seq, nseq);
     return t;
 }
@@ -5769,8 +5719,19 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         int cx0, cx1, cz0, cz1, cx, cz;
         if (c->moving) continue;
         const float *box = c->root >= 0 ? t->qn[c->root].r : c->box;
-        cx0 = (int)((box[0] - t->x0) / t->cs); cx1 = (int)((box[1] - t->x0) / t->cs);
-        cz0 = (int)((box[4] - t->z0) / t->cs); cz1 = (int)((box[5] - t->z0) / t->cs);
+        const int sphere_only = c->type == 3 || c->type == 6 || c->type == 8 || c->type == 9;
+        float limits[4] = {box[0], box[1], box[4], box[5]};
+        if (sphere_only) {
+            int32_t centre[3];
+            const int32_t radius = dos_piece_sphere(&w->parts[c->part], centre);
+            const float x = radius ? (float)centre[0] : c->sph[0];
+            const float z = radius ? (float)centre[2] : c->sph[2];
+            const float reach = radius ? (float)radius : c->sph[3];
+            limits[0] = x - reach; limits[1] = x + reach;
+            limits[2] = z - reach; limits[3] = z + reach;
+        }
+        cx0 = (int)((limits[0] - t->x0) / t->cs); cx1 = (int)((limits[1] - t->x0) / t->cs);
+        cz0 = (int)((limits[2] - t->z0) / t->cs); cz1 = (int)((limits[3] - t->z0) / t->cs);
         if (cx0 < 0) cx0 = 0;
         if (cz0 < 0) cz0 = 0;
         if (cx1 >= t->gw) cx1 = t->gw - 1;
@@ -6241,7 +6202,6 @@ static int clist_seg(const msim *s, const float p0[3], const float p1[3], int wa
     return 1;
 }
 
-static int32_t dos_piece_sphere(const mech3d_part *part, int32_t centre[3]);
 
 /* GBL 0x207c0 projects the new unit centre onto the first overlapping
  * type 6 sphere in list order, using the DOS length and whole centimetres. */
@@ -6444,127 +6404,68 @@ int msim_wall_at(const msim *s, float x, float z, float n[3])
     return 0;
 }
 
-/* the projectile segment o..o+dv against the world objects (see combat_step): the nearest hit's fraction and part */
-/* one collision-list object against the step o..o+dv (0x100103e0): its bounding sphere sp, world box bx; *tt the hit */
-static int shot_one(msim *s, int pi, const float *sp, const float *bx, const float o[3], const float dv[3], float len, float *tt)
-{
-    const terrain_t *t = (const terrain_t *)s->terrain;
-    const mech3d_part *bp = &s->world->parts[pi];
-    float cxs, cys, czs, c2, pr, ent, t0 = 0.0f, t1 = 1.0f;
-    int j, out = 0;
-    if (bp->hidden) return 0;
-    if (t && t->thing_of && pi < t->nparts && t->thing_of[pi] >= 0 && s->bld[t->thing_of[pi]].hp <= 0) return 0;
-    /* 0x10029db0: inside -> 10 cm, else (projection - radius), past the step's end -> no hit */
-    cxs = sp[0] - o[0]; cys = sp[1] - o[1]; czs = sp[2] - o[2];
-    c2 = cxs * cxs + cys * cys + czs * czs - sp[3] * sp[3];
-    if (sp[3] < 1e-7f) return 0;
-    if (c2 < 0) ent = 10.0f;
-    else {
-        pr = (cxs * dv[0] + cys * dv[1] + czs * dv[2]) / len;
-        if (pr < 0 || pr * pr - c2 < 0) return 0;
-        ent = pr - sp[3];
-        if (ent < 0) ent = 0;
-        if (ent >= len) return 0;
-    }
-    if (bp->coll == 3 || bp->coll == 6 || bp->coll == 8 || bp->coll == 9) { *tt = ent / len < 1.0f ? ent / len : 1.0f; return 1; }
-    for (j = 0; j < 3 && !out; j++) {   /* the world box */
-        if (fabsf(dv[j]) < 1e-6f) { if (o[j] < bx[j] || o[j] > bx[3 + j]) out = 1; continue; }
-        {
-            float ta = (bx[j] - o[j]) / dv[j], tc = (bx[3 + j] - o[j]) / dv[j];
-            if (ta > tc) { float tq = ta; ta = tc; tc = tq; }
-            if (ta > t0) t0 = ta;
-            if (tc < t1) t1 = tc;
-            if (t0 > t1) out = 1;
-        }
-    }
-    if (out) return 0;
-    *tt = t0;
-    return 1;
-}
-
+/* GBL 0x51873 searches the same scenery list as the unit probes. It
+ * rejects a distant bounding sphere before clipping the actual shape. */
 static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3])
 {
-    terrain_t *t = (terrain_t *)s->terrain;
-    float len = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]), lo[2], hi[2];
-    int cx0, cx1, cz0, cz1, cx, cz, found = 0;
-    if (!s->world || len <= 0) return 0;
-    if (t && t->co) {
-        /* GBL 0x1f310 tests model faces from the front, in authored order.
-         * Type 5 uses the terrain quadtree. */
-        const float end[3] = {o[0] + dv[0], o[1] + dv[1], o[2] + dv[2]};
-        int candidates[4096];
-        const int count = clist_near(s, o[0], o[2], end[0], end[2], candidates, 4096);
-        for (int k = 0; k < count; k++) {
-            const cobj_t *c = &t->co[candidates[k]];
-            if ((c->type != 2 && c->type != 5 && c->type != 7) || s->world->parts[c->part].hidden) continue;
-            const int thing = shot_thing(s, c->part);
-            if (thing >= 0 && s->bld[thing].hp <= 0) continue;
-            float normal[3], box[6], sphere[4];
-            if (!cobj_now(s, c, box, sphere)) continue;
-            eseg_t g;
-            eseg_set(&g, o, end);
-            g.projectile_step = projectile_step;
-            const int hit = cobj_seg(s, c, box, sphere, 0.0f, &g, normal);
-            if (hit && g.len / len < *tb) {
-                *tb = g.len / len;
-                *part = c->part;
-                if (contact) memcpy(contact, g.e, sizeof g.e);
-                found = 1;
-            }
-        }
+    const terrain_t *t = (const terrain_t *)s->terrain;
+    if (!s->world || !t || !t->co) return 0;
+    int32_t start[3], delta[3], direction[3];
+    float from[3], to[3];
+    for (int axis = 0; axis < 3; axis++) {
+        start[axis] = (int32_t)lrintf(o[axis]);
+        const int32_t end = (int32_t)lrintf(o[axis] + dv[axis]);
+        delta[axis] = end - start[axis];
+        from[axis] = (float)start[axis];
+        to[axis] = (float)end;
     }
-    if (s->paths) {   /* carried parts (path tasks): their sphere and box as they are now */
-        int q;
-        for (q = 0; q < s->world->part_count; q++) {
-            const mech3d_part *p = &s->world->parts[q];
-            float bx[6], sp[4], r2 = 0, tt;
-            int k, j;
-            if (!p->moving || p->hidden || p->coll < 0 || p->coll > 9 ||
-                p->coll == 2 || p->coll == 4 || p->coll == 5 || p->coll == 7) continue;
-            if (part_box(p, bx, bx + 3) != 0) continue;
-            for (j = 0; j < 3; j++) sp[j] = (bx[j] + bx[3 + j]) * 0.5f;
-            if ((sp[0] - o[0]) * (sp[0] - o[0]) + (sp[2] - o[2]) * (sp[2] - o[2]) > (len + 30000.0f) * (len + 30000.0f)) continue;
-            for (k = 0; k < p->model.objects[0].vert_count; k++) {
-                float w[3], d2;
-                part_vertex(p, &p->model.objects[0].verts[k], w);
-                d2 = (w[0] - sp[0]) * (w[0] - sp[0]) + (w[1] - sp[1]) * (w[1] - sp[1]) + (w[2] - sp[2]) * (w[2] - sp[2]);
-                if (d2 > r2) r2 = d2;
-            }
-            sp[3] = sqrtf(r2);
-            if (shot_one(s, q, sp, bx, o, dv, len, &tt) && tt < *tb) {
-                *tb = tt; *part = q; found = 1;
-                if (contact) for (int axis = 0; axis < 3; axis++) contact[axis] = o[axis] + dv[axis] * tt;
-            }
+    const int32_t length = dos_segment_direction(delta, projectile_step, direction);
+    if (length <= 0) return 0;
+    eseg_t seg;
+    eseg_set(&seg, from, to);
+    seg.walk_length = length;
+    memcpy(seg.walk_dir, direction, sizeof direction);
+    int candidates[4096], found = 0;
+    const int count = clist_near(s, from[0], from[2], to[0], to[2], candidates, 4096);
+    int32_t best = INT32_MAX;
+    for (int i = 0; i < count; i++) {
+        const cobj_t *c = &t->co[candidates[i]];
+        const mech3d_part *p = &s->world->parts[c->part];
+        if (p->hidden) continue;
+        const int thing = shot_thing(s, c->part);
+        if (thing >= 0 && s->bld[thing].hp <= 0) continue;
+        float box[6], sphere[4], point[3], normal[3];
+        if (!cobj_now(s, c, box, sphere)) continue;
+        int32_t centre[3];
+        int32_t radius = dos_piece_sphere(p, centre);
+        if (!radius) {
+            for (int axis = 0; axis < 3; axis++) centre[axis] = (int32_t)lrintf(sphere[axis]);
+            radius = (int32_t)lrintf(sphere[3]);
         }
+        const int32_t entry = dos_sphere_entry(start, delta, length, centre, radius);
+        if (entry >= best) continue;
+        int32_t clipped;
+        if (c->type == 3 || c->type == 6 || c->type == 8 || c->type == 9) {
+            clipped = entry ? entry : length;
+            for (int axis = 0; axis < 3; axis++)
+                point[axis] = entry ? from[axis] + (float)projectile_mul_round(entry, direction[axis]) : to[axis];
+        } else {
+            eseg_t g = seg;
+            if (!cobj_seg(s, c, box, sphere, 0.0f, &g, normal)) continue;
+            clipped = c->type <= 1 ? g.walk_length : approx_len3_dos((int32_t)g.d[0], (int32_t)g.d[1], (int32_t)g.d[2]);
+            memcpy(point, g.e, sizeof point);
+        }
+        const float fraction = (float)clipped / (float)length;
+        if (clipped >= best || fraction >= *tb) continue;
+        best = clipped;
+        *tb = fraction;
+        *part = c->part;
+        if (contact) memcpy(contact, point, sizeof point);
+        found = 1;
     }
-    if (!t || !t->ocell) return found;
-    terrain_next_stamp(t);
-    lo[0] = fminf(o[0], o[0] + dv[0]); hi[0] = fmaxf(o[0], o[0] + dv[0]);
-    lo[1] = fminf(o[2], o[2] + dv[2]); hi[1] = fmaxf(o[2], o[2] + dv[2]);
-    cx0 = (int)floorf((lo[0] - t->x0) / t->cs); cx1 = (int)floorf((hi[0] - t->x0) / t->cs);
-    cz0 = (int)floorf((lo[1] - t->z0) / t->cs); cz1 = (int)floorf((hi[1] - t->z0) / t->cs);
-    if (cx1 < 0 || cz1 < 0 || cx0 >= t->gw || cz0 >= t->gh) return found;
-    if (cx0 < 0) cx0 = 0;
-    if (cz0 < 0) cz0 = 0;
-    if (cx1 >= t->gw) cx1 = t->gw - 1;
-    if (cz1 >= t->gh) cz1 = t->gh - 1;
-    for (cz = cz0; cz <= cz1; cz++)
-        for (cx = cx0; cx <= cx1; cx++) {
-            const cell_t *c = &t->ocell[cz * t->gw + cx];
-            int k;
-            for (k = 0; k < c->n; k++) {
-                int oi = c->idx[k], pi = t->obj[oi];
-                float tt;
-                if (t->stamp[pi] == t->stamp_now) continue;
-                t->stamp[pi] = t->stamp_now;
-                if (shot_one(s, pi, t->obj_sph[oi], t->obj_box[oi], o, dv, len, &tt) && tt < *tb) {
-                    *tb = tt; *part = pi; found = 1;
-                    if (contact) for (int axis = 0; axis < 3; axis++) contact[axis] = o[axis] + dv[axis] * tt;
-                }
-            }
-        }
     return found;
 }
+
 static int shot_thing(const msim *s, int part)
 {
     const terrain_t *t = (const terrain_t *)s->terrain;

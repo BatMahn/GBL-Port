@@ -596,6 +596,67 @@ def shot_terrain(rep, rnd, n):
                 rep.check(t == expected, f'moving={moving}, type={kind}, back={back}, shot={projectile}: DOS {expected}, port {t}')
 
 @test
+def projectile_scenery(rep, rnd, n):
+    """GBL 0x1c640 chooses the first nearest clipped box or sphere in the collision list."""
+    from unicorn.x86_const import UC_X86_REG_FPCW
+
+    e = gblemu.Emu()
+    e.uc.reg_write(UC_X86_REG_FPCW, 0x037f)
+    head, seg, hit = e.alloc(0x78), e.alloc(0x38), e.alloc(4)
+    objects = [(e.alloc(0x78), e.alloc(0x18)) for _ in range(4)]
+    e.w32(0xa5f6c, head)
+    e.w32(head + 0x10, objects[0][0])
+    for i, (obj, box) in enumerate(objects):
+        e.w16(obj, 0x200)   # Use cached box bounds.
+        e.w32(obj + 0x44, box)
+    I3, I11 = ctypes.c_int32 * 3, ctypes.c_int32 * 11
+    Rows = I11 * 4
+    run = lib('msim').shim_projectile_scenery
+    run.argtypes = (I3, I3, Rows, ctypes.c_int, ctypes.c_int, I3)
+    samples = [
+        ((0, 0, 0), (800, 0, 0), [(1, 200, 300, -500, 500, -500, 500, 250, 0, 0, 710)] * 2),
+        ((0, 0, 0), (10, 1, 2), [(6, -100, 100, -100, 100, -100, 100, 0, 0, 0, 100)]),
+        ((0, 0, 0), (100, 0, 0), [(6, -100, 100, -100, 100, -100, 100, 0, 100, 0, 100)]),
+    ]
+    for _ in range(n * 8):
+        parts = []
+        pos = [rnd.randint(-40000, 40000) for _ in range(3)]
+        step = [rnd.randint(-6500, 6500) for _ in range(3)]
+        for i in range(rnd.randint(1, 4)):
+            angle = rnd.uniform(-0.2, 1.4)
+            centre = [a + round(b * angle) + rnd.randint(-700, 700) for a, b in zip(pos, step)]
+            radius = rnd.randint(1, 2000)
+            half = [rnd.randint(0, radius // 2) for _ in range(3)]
+            bounds = [v for c, w in zip(centre, half) for v in (c - w, c + w)]
+            parts.append((rnd.choice((0, 1, 3, 6)), *bounds, *centre, radius))
+        if any(step):
+            samples.append((pos, step, parts))
+    for i, (pos, step, parts) in enumerate(samples):
+        mode = i % 2
+        for k, fields in enumerate(parts):
+            obj, box = objects[k]
+            e.w32(obj + 0x24, fields[0])
+            e.w32(obj + 0x10, objects[k + 1][0] if k + 1 < len(parts) else 0)
+            for j, value in enumerate(fields[1:7]):
+                e.w32(box + j * 4, value)
+            for j, value in enumerate(fields[7:]):
+                e.w32(obj + 0x34 + j * 4, value)
+        for axis, (value, change) in enumerate(zip(pos, step)):
+            for offset, coordinate in ((0, value), (12, value + change), (24, change)):
+                e.w32(seg + offset + axis * 4, coordinate)
+        e.w32(seg + 0x34, 0)
+        d = sorted(map(abs, step))
+        e.call(0x1dc40 if mode and d[2] + (d[0] + d[1]) // 4 > 3000 else 0x1dbb0, eax=seg)
+        found = e.call(0x1c640, eax=seg, edx=hit, ebx=-1)
+        expected = (next(k for k, (obj, _) in enumerate(objects) if obj == e.r32(hit)),
+                    tuple(e.rs32(seg + 12 + 4 * axis) for axis in range(3))) if found else None
+        point = I3()
+        winner = run(I3(*pos), I3(*step), Rows(*(I11(*row) for row in parts)), len(parts), mode, point)
+        actual = (winner, tuple(point)) if winner >= 0 else None
+        rep.check(actual == expected, f'case {i}, origin {pos}, delta {step}: DOS {expected}, port {actual}')
+
+
+@test
 def scenery_fire_heat(rep, rnd, n):
     """Ground fires stack their heat inside the original 3D reach."""
     e = gblemu.Emu()
