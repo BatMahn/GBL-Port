@@ -2983,6 +2983,45 @@ def scenery_sphere_contact(rep, rnd, n):
 
 
 @test
+def objective_reach(rep, rnd, n):
+    """GBL 0x16280 tests the full 3D radius and the player's scripted visit flag."""
+    e = gblemu.Emu()
+    player, token = e.alloc(0x200), e.alloc(4)
+    nav = 0x10a480
+    e.w32(0x10cecc, 0)
+    e.w32(0x10a390, player)
+    e.w32(PLAYER, 0)
+    e.w16(token, 0x100)
+    e.stub(0x41740, pops=4)
+    I3 = ctypes.c_int32 * 3
+    reach = lib('msim').shim_objective_reach
+    reach.argtypes = (I3, I3, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int))
+    cases = [((0, 0, 0), (x, 675, z), radius)
+             for x, z in ((0, 0), (10000, 0), (0, 20000), (0, 20001), (65536, 0))
+             for radius in (-1, 0, 675, 20000)]
+    cases.append(((0, 0, 0), (65536, 20000, 0), 20000))
+    for _ in range(n * 2):
+        origin = [rnd.randint(-180000, 180000) for _ in range(3)]
+        target = [c + rnd.randint(-20000, 20000) for c in origin]
+        cases.append((origin, target, rnd.randint(100, 40000)))
+    for origin, target, radius in cases:
+        e.w32(nav + 0x10, radius)
+        for axis, (a, b) in enumerate(zip(origin, target)):
+            e.w32(player + 0x50 + 4 * axis, a)
+            e.w32(nav + 0x18 + 4 * axis, b)
+        for online, shown in ((0, 1), (1, 1), (1, 0)):
+            e.w16(player + 0x14, 0x2000 if online else 0)
+            e.w32(nav, shown)
+            e.w32(nav + 0x24, 0)
+            found = e.call(0x16280, eax=token, edx=0)
+            expected = bool(found), bool(e.r8(nav + 0x24) & 0x20)
+            visited = ctypes.c_int()
+            result = reach(I3(*origin), I3(*target), radius, online, shown, ctypes.byref(visited))
+            actual = bool(result), bool(visited.value)
+            rep.check(actual == expected, f'{origin} to {target}, radius {radius}, online={online}, shown={shown}: DOS {expected}, port {actual}')
+
+
+@test
 def camera_jolt(rep, rnd, n):
     """GBL 0x28ff0 and 0x406b0 generate the camera's whole-tick impact offsets."""
     from unicorn.x86_const import UC_X86_REG_FPCW

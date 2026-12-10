@@ -1033,6 +1033,20 @@ void shim_camera_jolt(const int32_t direction[3], const int32_t *steps, int coun
     }
 }
 
+int shim_objective_reach(const int32_t from[3], const int32_t to[3], int32_t radius,
+                         int online, int shown, int *visited)
+{
+    msim scene = {.now = 100, .player_online_at = online ? 100.0f : 200.0f};
+    scene.player[0] = (float)from[0];
+    scene.player_unit.y = (float)from[1];
+    scene.player[2] = (float)from[2];
+    scene.navs[0] = (msim_nav){.shown = shown, .x = (float)to[0], .y = (float)to[1],
+                               .z = (float)to[2], .radius = (float)radius};
+    const int result = tgt_within(&scene, 0, 1, 0);
+    *visited = scene.navs[0].visited;
+    return result;
+}
+
 int shim_scenery_box_segment(const int32_t start[3], const int32_t delta[3],
                              const int32_t bounds[6], int32_t result[7])
 {

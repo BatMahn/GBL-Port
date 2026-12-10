@@ -2934,11 +2934,9 @@ static float player_nav_drive(int32_t now, float feet)
 
     const float x = (float)g_pl.origin[0], z = (float)g_pl.origin[2];
     const float dx = g_sim.navs[nav].x - x, dz = g_sim.navs[nav].z - z;
-    const int32_t bearing = glr_dos_atan2((int32_t)lrintf(dx), (int32_t)lrintf(dz));
-    const int32_t projection = fabsf(dx) > fabsf(dz) ? glr_dos_sin(bearing) : glr_dos_cos(bearing);
-    const int32_t longest = (int32_t)lrintf(fabsf(dx) > fabsf(dz) ? dx : dz);
-    const int32_t distance = projection ? (int32_t)((int64_t)longest * (1 << 29) / projection) : 0;
-    if (distance < g_sim.navs[nav].radius) {
+    int32_t range[4];
+    msim_target_geometry((int32_t)lrintf(dx), 0, (int32_t)lrintf(dz), range);
+    if (range[2] < g_sim.navs[nav].radius) {
         const int next = nav_step(nav, 1);
         if (!g_nav_seen[nav]) {
             g_nav_seen[nav] = 1;
@@ -4354,6 +4352,18 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_ej_pending = 0;
         g_orb_d = g_orb_h = 0; g_orb_ang = 0xb40000; g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
+        g_nav_sel = -1;
+        memset(g_nav_seen, 0, sizeof g_nav_seen);
+        const char *seen = getenv("MW2_TEST_NAVSEEN");
+        while (seen && *seen) {   /* TEST ONLY: navs already visited */
+            const int nav = atoi(seen);
+            if (nav >= 0 && nav < g_sim.nav_count && nav < 256) {
+                g_nav_seen[nav] = 1;
+                g_sim.navs[nav].visited = 1;
+            }
+            seen = strchr(seen, ',');
+            if (seen) seen++;
+        }
         int0_capture();   /* the starting structure (damage levels) */
         if (g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* with the drop screen: when it fades (main loop) */
         g_sim.log = sim_log;
@@ -7271,11 +7281,7 @@ int main(int argc, char **argv)
                          * nothing (the port's every-frame test of every shown nav with a 60 m minimum radius was not the
                          * engine's) */
                         unsigned char *seen = g_nav_seen;
-                        static const msim *seen_for;
                         int nv;
-                        if (seen_for != &g_sim) { memset(g_nav_seen, 0, sizeof g_nav_seen); seen_for = &g_sim;
-                            if (getenv("MW2_TEST_NAVSEEN")) { const char *q = getenv("MW2_TEST_NAVSEEN"); while (*q) { int k = atoi(q); if (k >= 0 && k < 256) { g_nav_seen[k] = 1; if (k < g_sim.nav_count) g_sim.navs[k].visited = 1; } while (*q && *q != ',') q++; if (*q) q++; } }   /* TEST ONLY: navs already visited */
-                        }
                         for (nv = 0; nv < g_sim.nav_count && nv < 256; nv++)
                             if (g_sim.navs[nv].visited && !seen[nv]) { seen[nv] = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }   /* (0xe7, 0x64, 0x40, 5, 0x50) */
                         /* the selector's upkeep (every frame) with a nav selected and the autopilot off (+0xc0 != 1; with it on
@@ -7284,8 +7290,11 @@ int main(int argc, char **argv)
                          * selectable nav (as NEXT_NAVPOINT, wrapping) - the walked-to nav hands the marker on to the next */
                         nv = g_nav_sel;
                         if (!g_autopilot && nv >= 0 && nv < g_sim.nav_count && nv < 256 && g_sim.navs[nv].selectable) {
-                            float ddx = g_sim.navs[nv].x - (float)g_pl.origin[0], ddz = g_sim.navs[nv].z - (float)g_pl.origin[2];
-                            if (sqrtf(ddx * ddx + ddz * ddz) < g_sim.navs[nv].radius) {
+                            int32_t range[4];
+                            const int32_t dx = (int32_t)lrintf(g_sim.navs[nv].x) - g_pl.origin[0];
+                            const int32_t dz = (int32_t)lrintf(g_sim.navs[nv].z) - g_pl.origin[2];
+                            msim_target_geometry(dx, 0, dz, range);
+                            if (range[2] < g_sim.navs[nv].radius) {
                                 if (!seen[nv]) { seen[nv] = 1; g_sim.navs[nv].visited = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }
                                 g_nav_sel = nav_step(nv, 1);
                                 g_tgt_any = 0;

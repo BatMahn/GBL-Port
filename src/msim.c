@@ -285,9 +285,15 @@ static int tgt_within(msim *s, int table, int type, int idx)
         const mech3d_part *p = &s->world->parts[s->bld[idx].intact];
         target[0] = (float)p->pos[0]; target[1] = (float)p->pos[1]; target[2] = (float)p->pos[2];
     }
-    const double dx = (double)origin[0] - target[0], dy = (double)origin[1] - target[1];
-    const double dz = (double)origin[2] - target[2];
-    if (dx * dx + dy * dy + dz * dz > (double)radius * radius) return 0;
+    /* GBL subtracts the squared radius with a 64-bit borrow, then tests
+     * the low word for equality when the subtraction did not borrow. */
+    uint64_t distance = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        const int64_t delta = (int32_t)((uint32_t)lrintf(origin[axis]) - (uint32_t)lrintf(target[axis]));
+        distance += (uint64_t)(delta * delta);
+    }
+    const uint64_t r = (uint64_t)lrintf(radius), limit = r * r;
+    if (distance > limit && (uint32_t)(distance - limit) != 0) return 0;
     /* GBL 0x16280: the player's side has been there (nav flag 0x20, with MECNAVPT 0xe7 the first time - glview) when the
      * table's unit is the player, the player is up (unit +0x15 & 0x20: set at the first power-up, kept while shut down,
      * cleared while starting and when destroyed) and the nav has NAVP +16 set; inside the radius during the start-up
@@ -4341,32 +4347,32 @@ static int thing_model_radius(const mech3d_part *p)
 
 int msim_inspect(msim *s, int actor, int thing)
 {
-    float dx, dz, r;
-    /* engine 0x1001d510 (DOS 0x2a7xx): the horizontal distance (+0xc0, 0x1001d970) against the radius + 200 m; 1 inspected,
-     * 2 out of range, 3 inspected before */
-    if (actor >= 0 && actor < s->actor_count) {
-        if (!s->inspected) return 0;
-        if (s->inspected[actor]) return 3;                                 /* inspected before (DAT_1024c8ac = 3) */
-        dx = (float)s->actors[actor].mech.origin[0] - s->player[0]; dz = (float)s->actors[actor].mech.origin[2] - s->player[2];
-        r = (s->radius ? s->radius[actor] : 450.0f) + 20000.0f;           /* the unit's radius +0xe8 (MGEO int[6]) + 200 m (0x102474d0) */
-        if (dx * dx + dz * dz >= r * r) return 2;                          /* inspected only while distance < radius + 200 m */
-        s->inspected[actor] = 1;
-        return 1;
+    float point[3], radius;
+    int was_inspected;
+    const int is_unit = actor >= 0 && actor < s->actor_count;
+    if (is_unit) {
+        if (!s->inspected || s->units[actor].destroyed) return 0;
+        was_inspected = s->inspected[actor];
+        point[0] = (float)s->actors[actor].mech.origin[0];
+        point[2] = (float)s->actors[actor].mech.origin[2];
+        radius = s->radius ? s->radius[actor] : 450.0f;
+    } else {
+        if (!thing_point(s, thing, point)) return 0;
+        const struct msim_building *g = &s->bld[thing];
+        was_inspected = g->inspected;
+        radius = (float)thing_model_radius(&s->world->parts[g->intact]);
     }
-    if (thing >= 0 && thing < s->bld_count) {
-        struct msim_building *g = &s->bld[thing];
-        if (g->inspected) return 3;
-        dx = (g->mn[0] + g->mx[0]) * 0.5f - s->player[0]; dz = (g->mn[2] + g->mx[2]) * 0.5f - s->player[2];
-        r = 20000.0f;   /* the thing record's +0x10 + 200 m: the 3Dfx DLL never sets +0x10 (0; the loader 0x1003eb5c and the clear
-                         * 0x10018920 leave it), so 200 m from its point; DOS sets it to the model's bounding radius (0x4fdad) */
-        if (s->world && g->intact >= 0 && g->intact < s->world->part_count)
-            r += (float)thing_model_radius(&s->world->parts[g->intact]);   /* DOS 0x2a8d2: +0x10 + 0x4e20 against +0xc0 */
-        if (getenv("MW2_STATE_DUMP")) printf("INSPECT_THING d=%.0f r=%.0f\n", (double)sqrtf(dx * dx + dz * dz), (double)r);   /* TEST hook (tests/sequences) */
-        if (dx * dx + dz * dz >= r * r) return 2;   /* DOS 0x2a8e3: out of range when radius + 200 m <= the distance */
-        g->inspected = 1;
-        return 1;
-    }
-    return 0;
+    if (was_inspected) return 3;
+    /* GBL 0x2abbb and 0x2ac63 use the selector's whole-centimetre horizontal range. */
+    int32_t geometry[4];
+    msim_target_geometry((int32_t)lrintf(point[0] - s->player[0]), 0,
+                         (int32_t)lrintf(point[2] - s->player[2]), geometry);
+    if (!is_unit && getenv("MW2_STATE_DUMP"))
+        printf("INSPECT_THING d=%d r=%.0f\n", geometry[2], (double)radius + 20000.0);
+    if (geometry[2] >= 20000.0f + radius) return 2;
+    if (is_unit) s->inspected[actor] = 1;
+    else s->bld[thing].inspected = 1;
+    return 1;
 }
 
 void msim_damage_building(msim *s, int b, float dmg) { float p[3] = {0, 0, 0}; if (b >= 0 && b < s->bld_count) building_damage(s, b, dmg, -1, p); }
