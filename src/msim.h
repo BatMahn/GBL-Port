@@ -306,6 +306,7 @@ typedef struct {
     int          pl_pit_ok;        /* model while the view is the cockpit (player_cockpit) */
     mech3d       pl_wreck;         /* representation 1 selected when the player dies */
     int          pl_wreck_ok;
+    msim_camera_jolt player_jolt;  /* the DOS cockpit's current impact animation */
     int          player_cockpit;   /* 1: the camera is in the cockpit (mode 0; the front end sets it, default 1) */
     /* levels of detail in the collision list (3Dfx 0x100267d0 -> 0x10026330 -> 0x10026430, DOS 0x37580 -> 0x37060): a unit's
      * pieces are those of the representation it is DRAWN at - picked each frame by its distance from the camera - so shots,

@@ -2065,7 +2065,6 @@ static int32_t orbit_angle_servo(int32_t value, int32_t target, int32_t ticks)
     const int32_t step = msim_fixed_servo(0, delta, 36, ticks);
     return delta != 0 && step == delta ? orbit_wrap(target) : (value + step) % 0x1680000;
 }
-static msim_camera_jolt g_jolt;
 static float g_jolt_view[4];
 /* The red palette flash (engine 0x1002ad50 / 0x1002acf0, DOS 0x3e7d0 / 0x3e760): a fade of the palette to the mission's
  * PALG slot 0x11 (every colour pure red but the grey ramp 0xf0-0xff) over dur / 2 ticks (the frames counted from the
@@ -4350,7 +4349,6 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_exit_fade_t0 = -1;
         g_radar_ri[0] = g_radar_ri[1] = g_radar_ri[2] = 2;   /* the radar descriptors' ranges reset at the load (1.0 km) */
         g_camode = g_cam_last = g_cam_prev = 0;
-        memset(&g_jolt, 0, sizeof g_jolt);
         memset(g_jolt_view, 0, sizeof g_jolt_view);
         g_cam_zoom = 1.0f;
         g_ej_pending = 0;
@@ -5153,7 +5151,15 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
             g_pl_frac[0] = bx - (float)g_pl.origin[0]; g_pl_frac[1] = bz - (float)g_pl.origin[2];
             if (imp & 2) g_sim.player_unit.blocked = 0;   /* harmless: the contact cleared */
             else {
-                if (!g_sim.player_unit.blocked && g_sfx && sp3 > 200000.0f / 65536.0f) {   /* GBL 0x274bb: over 200000 */
+                if (!g_sim.player_unit.blocked && sp3 > 200000.0f / 65536.0f && view_in_cockpit()) {
+                    /* GBL 0x27683 uses the last contact normal from the movement retry. */
+                    int32_t direction[3];
+                    for (int axis = 0; axis < 3; axis++)
+                        direction[axis] = (int32_t)lrintf(wn[axis] * 65536.0f);
+                    const int32_t tick = (int32_t)((int64_t)g_sim.now * 182 / 1000) + g_mission_frame_ticks;
+                    msim_camera_jolt_start(&g_sim.player_jolt, direction, tick);
+                }
+                if (!g_sim.player_unit.blocked && g_sfx && sp3 > 200000.0f / 65536.0f) {   /* GBL 0x27609: over 200000 */
                     /* engine 0x10019cf8: the impact sound - 0xc8 MECBLDC1 against a destructible object, 0xe5 MECMTNHD
                      * against anything else; AIL volume min(speed, 23.02 cm/tick) x 0.04344 x 200 (0x102473f8 / 0x102473fc:
                      * 200 at 23 cm/tick, clamped at 127 by the mixer - full from 14.6 cm/tick), centred; once per contact
@@ -7255,7 +7261,7 @@ int main(int argc, char **argv)
                         snd_at(g_sim.player_unit.landed_vy >= -16.154f ? 0xe6 : 0xe5, feet, 0, snd_cockpit());
                         const int32_t direction[3] = {0, (int32_t)lrintf(-g_sim.player_unit.landed_vy * 65536.0f), 0};
                         const int32_t tick = (int32_t)(((int64_t)g_sim.now + frame_ms) * 182 / 1000);
-                        msim_camera_jolt_start(&g_jolt, direction, tick);
+                        msim_camera_jolt_start(&g_sim.player_jolt, direction, tick);
                     }
                     {   /* the nav's visited flag 0x20 (RRNP on the radar, the autopilot skips it, the objectives' "visited"
                          * test) is set in three places only, each with MECNAVPT 0xe7 when new: the autopilot's arrival and the
@@ -7440,6 +7446,15 @@ int main(int argc, char **argv)
                 g_sim.player_lock_target = g_tgt_sel >= 0 ? g_tgt_sel : g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : -1;
                 g_sim.radio_busy = g_radio_qn > 0 || g_vq_n > 0;   /* the engine's one queue (DAT_1024f6bc): radio and messages */
                 if (!g_mm_depth && !g_paused) {
+                    if (g_camode == 0) {
+                        /* GBL updates the cockpit view at 0x15e60 before its projectiles at
+                         * 0x15e65 can start a new jolt. Landing and wall impacts are already set. */
+                        const int32_t tick = (int32_t)(((int64_t)g_sim.now + frame_ms) * 182 / 1000);
+                        int32_t offset[4];
+                        msim_camera_jolt_step(&g_sim.player_jolt, tick, g_mission_frame_ticks, offset);
+                        for (int axis = 0; axis < 3; axis++) g_jolt_view[axis] = (float)offset[axis];
+                        g_jolt_view[3] = (float)offset[3] / 65536.0f;
+                    }
                     msim_step(&g_sim, frame_ms);
                     /* GBL 0x28382 boosts the signed speed demand for the
                      * next movement pass using this frame's animation key. */
@@ -7513,17 +7528,9 @@ int main(int argc, char **argv)
                     v.eye[2] = (float)g_pl.origin[2] - cosf(aim) * 2600.0f;
                     v.look_pitch = g_pitch - 8.0f;
                 }
-                {   /* the camera jolt (0x1002d7c0): the base view + its servos */
-                    static int32_t jolt_at = -1;
-                    if (g_sim.now != jolt_at) {
-                        jolt_at = g_sim.now;
-                        const int32_t tick = (int32_t)((int64_t)g_sim.now * 182 / 1000);
-                        int32_t offset[4];
-                        msim_camera_jolt_step(&g_jolt, tick, g_mission_frame_ticks, offset);
-                        for (int axis = 0; axis < 3; axis++) g_jolt_view[axis] = (float)offset[axis];
-                        g_jolt_view[3] = (float)offset[3] / 65536.0f;
-                    }
-                    v.eye[0] += g_jolt_view[0]; v.eye[1] += g_jolt_view[1]; v.eye[2] += g_jolt_view[2]; v.look_pitch -= g_jolt_view[3];   /* camera +0x10 positive = down */
+                if (g_camode == 0) {
+                    for (int axis = 0; axis < 3; axis++) v.eye[axis] += g_jolt_view[axis];
+                    v.look_pitch -= g_jolt_view[3];
                 }
             }
             all.parts = NULL;

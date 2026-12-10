@@ -4994,6 +4994,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
         msim_shot *sh = &s->shots[k];
         const int torpedo = combat_weapon_kind(sh->weapon) == 9;
         float o[3], dv[3], unit_contact[3];
+        double next_velocity[3];
         float tbest = INFINITY;
         int hit_unit = -2, hit_group = 0, hit_node = -1, gone = 0;
         for (int sub = 0; sub < nsub && hit_unit == -2; sub++) {
@@ -5004,6 +5005,9 @@ static void projectile_step(msim *s, int32_t frame_ticks)
              * effect, only when the step's segment hit nothing) */
             sh->age += step;
             sh->life -= step;
+            dv[0] = projectile_axis_step(sh->vx, sh->ax, step, &next_velocity[0]);
+            dv[1] = projectile_axis_step(sh->vy, sh->ay, step, &next_velocity[1]);
+            dv[2] = projectile_axis_step(sh->vz, sh->az, step, &next_velocity[2]);
             if (sh->prox) {
                 /* 0x10044f60: a projectile flagged by the guidance (+0x38 & 0x8000) skips the collision test and hits its
                  * target where it is (the unit's own object, 0x1000f760: its root part's location) */
@@ -5037,10 +5041,6 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                 sh->prox = 0;
             }
             /* 0x516b0: p += (v + a t / 2) t; v += a t (16.16 per tick) */
-            double next_velocity[3];
-            dv[0] = projectile_axis_step(sh->vx, sh->ax, step, &next_velocity[0]);
-            dv[1] = projectile_axis_step(sh->vy, sh->ay, step, &next_velocity[1]);
-            dv[2] = projectile_axis_step(sh->vz, sh->az, step, &next_velocity[2]);
             if (step > 0) shot_units(s, sh->owner, o, dv, &tbest, &hit_unit, &hit_group, &hit_node, unit_contact);
             float debris_contact[3];
             const int hit_debris = step > 0 ? shot_debris(s, o, dv, &tbest, debris_contact) : -1;
@@ -5154,6 +5154,13 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                         hx * cosf(fh) - hz * sinf(fh), hp[1] - s->player_unit.y, hx * sinf(fh) + hz * cosf(fh));
             }
             dealt = combat_hit(tu, sh->weapon, hit_group, incidence, &s->rng);
+            /* GBL 0x51a2c nudges the player's camera along the incoming shot. */
+            if (hit_unit == -1) {
+                int32_t direction[3];
+                for (int i = 0; i < 3; i++)
+                    direction[i] = (int32_t)llrint(next_velocity[i] * 65536.0);
+                msim_camera_jolt_start(&s->player_jolt, direction, sim_ticks(s));
+            }
             {   /* GBL 0x516b0: a projectile with flags 0x80 (NARC) striking a unit sets its beacon bit (+0x20 struct +0x112 |= 1) */
                 const sim_weapon_gx *gx = sim_wx(sh->weapon);
                 if (gx && (gx->flags & 0x80)) tu->narc = 1;
