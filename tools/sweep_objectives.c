@@ -929,7 +929,7 @@ int main(int argc, char **argv)
     prj_archive *a;
     int i, first = 2, nscenes = 0, fails = 0, own_stars = 1;
     const char *stars_dir = NULL;
-    char **scenes = NULL;
+    const char **archive_scenes = NULL;
     if (argc < 2) { fprintf(stderr, "usage: %s MW2.PRJ [-v] [-t max_seconds] [SCENE ...]\n", argv[0]); return 2; }
     for (; first < argc && argv[first][0] == '-'; first++) {
         if (strcmp(argv[first], "-v") == 0) g_verbose = 1;
@@ -964,30 +964,41 @@ int main(int argc, char **argv)
         printf("star files: %s (Timber Wolf, Mad Dog, Stormcrow vs Mad Dog, Stormcrow, Nova)\n", dir);
     }
     dp_add_roots_from_env();
-    if (first < argc) { scenes = argv + first; nscenes = argc - first; }
+    if (first < argc) nscenes = argc - first;
     else {
         int t = prj_find_type(a, "BWD");
-        scenes = calloc((size_t)prj_symbol_count(a, t) + 1, sizeof *scenes);
-        for (i = 0; scenes && i < prj_symbol_count(a, t); i++)
+        archive_scenes = calloc((size_t)prj_symbol_count(a, t) + 1, sizeof *archive_scenes);
+        if (!archive_scenes) {
+            perror("listing archive scenes");
+            prj_close(a);
+            cleanup_stars(stars_dir);
+            return 1;
+        }
+        for (i = 0; i < prj_symbol_count(a, t); i++)
             if (is_scene(prj_symbol_name(a, t, i))) {
                 if (net_arena(prj_symbol_name(a, t, i))) {
                     printf("=== %s\nRESULT %-9s net arena - skipped\n", prj_symbol_name(a, t, i), prj_symbol_name(a, t, i));
                     continue;
                 }
-                scenes[nscenes++] = strdup(prj_symbol_name(a, t, i));
+                archive_scenes[nscenes++] = prj_symbol_name(a, t, i);
             }
     }
-    if (nscenes == 1) { int r = run_scene(a, scenes[0]); prj_close(a); cleanup_stars(stars_dir); return r; }
     for (i = 0; i < nscenes; i++) {
+        const char *scene = archive_scenes ? archive_scenes[i] : argv[first + i];
         pid_t p;
         int st;
+        if (nscenes == 1) {
+            fails = run_scene(a, scene);
+            break;
+        }
         fflush(stdout);
         p = fork();
-        if (p == 0) { int r; setvbuf(stdout, NULL, _IOLBF, 0); alarm(600); r = run_scene(a, scenes[i]); fflush(stdout); _exit(r); }
-        if (p < 0 || waitpid(p, &st, 0) < 0) { printf("RESULT %-9s HARNESS fork/wait failed\n", scenes[i]); fails++; continue; }
-        if (WIFSIGNALED(st)) { printf("RESULT %-9s CRASH signal %d%s\n", scenes[i], WTERMSIG(st), WTERMSIG(st) == SIGALRM ? " (timeout)" : ""); fails++; }
-        else if (WEXITSTATUS(st) != 0) { printf("RESULT %-9s ERROR exit %d\n", scenes[i], WEXITSTATUS(st)); fails++; }
+        if (p == 0) { int r; setvbuf(stdout, NULL, _IOLBF, 0); alarm(600); r = run_scene(a, scene); fflush(stdout); _exit(r); }
+        if (p < 0 || waitpid(p, &st, 0) < 0) { printf("RESULT %-9s HARNESS fork/wait failed\n", scene); fails++; continue; }
+        if (WIFSIGNALED(st)) { printf("RESULT %-9s CRASH signal %d%s\n", scene, WTERMSIG(st), WTERMSIG(st) == SIGALRM ? " (timeout)" : ""); fails++; }
+        else if (WEXITSTATUS(st) != 0) { printf("RESULT %-9s ERROR exit %d\n", scene, WEXITSTATUS(st)); fails++; }
     }
+    free(archive_scenes);
     prj_close(a);
     cleanup_stars(stars_dir);
     return fails ? 1 : 0;
