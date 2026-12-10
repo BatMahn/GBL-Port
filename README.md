@@ -197,8 +197,9 @@ The original's mission cheats work: hold Ctrl, Alt and Shift and type the code. 
 unlimited ammunition, `burr` heat tracking (each on / off), `palex` destroys your target, `kaboom` starts an expanding
 blast at your target, `putz` completes the mission,
 `crillion` infinite jump jets, `merlock` time expansion (quarter speed), `gonzales` makes Ctrl+Alt+F a time compression
-key (8x), `voyeur` turns the rear view forward. `jumbo`, `dorcs`, `tik`, `drone` and `clark` give only their
-messages (or nothing): their other effects are not reproduced.
+key (8x), and `voyeur` turns the rear view forward. `drone` switches to the free-eye camera. Use Ctrl with the
+arrow keys to steer, Z and Shift+Z to move, and C to return to the cockpit. `clark` shows hidden edges in the DOS
+and Enhanced looks. `jumbo`, `dorcs` and `tik` show their original messages.
 If the game runs slowly, start it with `MW2_PERF=1` and it prints the frame rate every 2 seconds, with where each
 frame's time goes (simulation, world, HUD, buffer swap). `MW2_PERF=2` also times the GPU.
 
