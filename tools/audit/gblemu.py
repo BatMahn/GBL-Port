@@ -9,7 +9,8 @@ function's memory footprint is not what it assumed)."""
 import os, struct
 from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_INVALID
 from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_ESI,
-                               UC_X86_REG_EDI, UC_X86_REG_EBP, UC_X86_REG_ESP, UC_X86_REG_EIP)
+                               UC_X86_REG_EDI, UC_X86_REG_EBP, UC_X86_REG_ESP, UC_X86_REG_EIP,
+                               UC_X86_REG_FPCW)
 
 STACK_TOP = 0x00300000
 STACK_BASE = 0x00200000
@@ -26,6 +27,9 @@ class Emu:
         path = path or os.environ.get('GBL_ELF', '/home/claude/gbl/re/mw2gbl.elf')
         self.img = open(path, 'rb').read()
         self.uc = Uc(UC_ARCH_X86, UC_MODE_32)
+        # The DOS runtime uses 53-bit x87 precision (CW 0x127f, measured
+        # at mission entry). Unicorn's zeroed CW selects 24-bit precision.
+        self.uc.reg_write(UC_X86_REG_FPCW, 0x127f)
         self.segs = []
         phoff, phnum = struct.unpack_from('<I', self.img, 28)[0], struct.unpack_from('<H', self.img, 44)[0]
         for i in range(phnum):
