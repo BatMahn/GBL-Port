@@ -54,6 +54,7 @@ typedef struct { int first, n, colour, key; } sat_ent;
 
 struct satmap {
     int w, h, mw, cx, cy;
+    int32_t aspect;
     int32_t eye[3], range, cmpp, xlo, xhi, ylo, yhi, near, far, near4, far4, hmin, hrange;
     int64_t raw[3][3], Rx[3], Ry[3];
     int64_t b8;   /* 16.16 */
@@ -80,13 +81,13 @@ static int64_t r16(int64_t v) { return (v >> 16) + ((v >> 15) & 1); }
 static int64_t tdiv(int64_t n, int64_t d) { int64_t q; if (d == 0) return 0; q = (n < 0 ? -n : n) / (d < 0 ? -d : d); return (n < 0) != (d < 0) ? -q : q; }
 static int32_t w32(int64_t v) { return (int32_t)(uint32_t)(uint64_t)v; }
 
-void satmap_view(satmap *s, int w, int h, int mw, int32_t px, int32_t pz, int32_t range, uint32_t zoom, int lodq,
+void satmap_view(satmap *s, int w, int h, int mw, int32_t aspect, int32_t px, int32_t pz, int32_t range, uint32_t zoom, int lodq,
                  int32_t hmin, int32_t hrange)
 {
     int c;
     uint32_t hw = (uint32_t)(w > 1 ? w >> 1 : 1);
     if (mw < 1) mw = w > 0 ? w : 1;
-    s->w = w; s->h = h; s->mw = mw;
+    s->w = w; s->h = h; s->mw = mw; s->aspect = aspect;
     s->cx = ((w - 1) + 1) >> 1;   /* +0x8c: (x0 + x1 + 1) >> 1 */
     s->cy = ((h - 1) + 1) >> 1;   /* +0x90 */
     s->range = range;
@@ -106,7 +107,7 @@ void satmap_view(satmap *s, int w, int h, int mw, int32_t px, int32_t pz, int32_
     glr_dos_cam_rows(0.0f, -90.0f, 0.0f, s->raw);   /* +0xc / +0x10 / +0x14 = 0, 0x5a0000, 0 */
     for (c = 0; c < 3; c++) {   /* 0x3f790: x row x 0x2000 (+0x9c), y row x (+0x44 >> 3) (+0xa0), round16 */
         s->Rx[c] = r16(0x2000 * s->raw[0][c]);
-        s->Ry[c] = r16((0xffff >> 3) * s->raw[1][c]);
+        s->Ry[c] = r16((aspect >> 3) * s->raw[1][c]);
     }
     s->nobj = 0; s->nrec = 0; s->ne = 0;
 }
@@ -569,7 +570,7 @@ static void rim(const satmap *s, int32_t a, int *ox, int *oy)
     fl |= a >= 0x5a0000 && a <= 0x10e0000 ? 1 : 0;
     fl |= a <= 0xb40000 ? 2 : 0;
     cs = glr_dos_cos(a) >> 13;
-    sn = w32(r16((int64_t)(glr_dos_sin(a) >> 13) * 0xffff));
+    sn = w32(r16((int64_t)(glr_dos_sin(a) >> 13) * s->aspect));
     ovf = cs == 0;
     if (!ovf) { q = w32(tdiv(sn, cs)); ovf = q > 0x7fff || q < -0x8000; }
     if (!ovf) slope = w32(tdiv((int64_t)sn * 65536, cs));

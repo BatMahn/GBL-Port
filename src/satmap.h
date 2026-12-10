@@ -21,7 +21,7 @@ void    satmap_free(satmap *s);
  * original; the 4:3 part of a wider window), the camera straight down over (px, pz) at the descriptor's range (cm, also
  * the camera's height), zoom = the main view's zoom (16.16, 1.0 = 0x10000), lodq = DISPLAY DETAIL's quality (1 / 2),
  * hmin / hrange = the planet's lowest height less 10 m and the height range (DAT_000a59e0 / 59e8, the PLNT chunk) */
-void    satmap_view(satmap *s, int w, int h, int mw, int32_t px, int32_t pz, int32_t range, uint32_t zoom, int lodq,
+void    satmap_view(satmap *s, int w, int h, int mw, int32_t aspect, int32_t px, int32_t pz, int32_t range, uint32_t zoom, int lodq,
                     int32_t hmin, int32_t hrange);
 /* one object (a part) into the walk: kind SATMAP_*, side 0 friendly / 1 enemy / 2 neutral (units and things); link: its
  * place in the object list (the larger walked first, as glr's draw list); its model's level of detail by the camera */

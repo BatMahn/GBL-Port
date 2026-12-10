@@ -1694,10 +1694,10 @@ static void sat_lods(const float cam[3], float b8, int out[65])
         else out[i] = d >= t2 ? 3 : 2;
     }
 }
-static void sat_draw(int w, int h)
+static void sat_draw(int w, int h, int dos_vga)
 {
-    const int mw = (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;   /* the 4:3 part of a wider window (ASSUMED: the map
-                                                                        * at the same scale, wider) */
+    const int mw = !dos_vga && (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;
+    const int32_t aspect = dos_vga ? 0xd555 : 0xffff;
     const uint32_t zoom = (uint32_t)lrintf((g_zoom > 1 ? g_zoom : 1.0f) * 65536.0f);
     const size_t np = (size_t)w * (size_t)h;
     const float px = g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0], pz = g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
@@ -1713,7 +1713,7 @@ static void sat_draw(int w, int h)
         if (!g_sat_pix || !g_sat_rgba) { free(g_sat_pix); free(g_sat_rgba); g_sat_pix = g_sat_rgba = NULL; g_sat_cap = 0; return; }
         g_sat_cap = np;
     }
-    satmap_view(g_sat, w, h, mw, (int32_t)lrintf(px), (int32_t)lrintf(pz), 100000 >> g_sat_i, zoom, g_lodq,
+    satmap_view(g_sat, w, h, mw, aspect, (int32_t)lrintf(px), (int32_t)lrintf(pz), 100000 >> g_sat_i, zoom, g_lodq,
                 g_sat_hmin - 1000, g_sat_hmax - (g_sat_hmin - 1000));
     {
         const float cam[3] = {px, (float)(100000 >> g_sat_i), pz};
@@ -8401,7 +8401,7 @@ int main(int argc, char **argv)
             static const float black[4] = {0, 0, 0, 1};
             rb_viewport(0, 0, w, h);
             rb_clear(black, 1, 1);
-            sat_draw(w, h);
+            sat_draw(w, h, v.dos_vga);
         } else {
             g_sat_drawn = 0;
             glr_draw(r, &v, w, h);
@@ -8988,13 +8988,15 @@ int main(int argc, char **argv)
                     * the target's (the table's row by kind: a nav point RTGTNP / RRTGTNP, a unit RTGTGP, a thing RTGTGP or
                     * without 0x1400 RTGTGT, by side), off the map at the window's edge toward it (+0x84 = 0x14130) as
                     * RTGTOF (a nav point's column 0) */
-                    const float kk = (int64_t)w * 3 > (int64_t)h * 4 ? (float)h * 4.0f / 3.0f / 640.0f : (float)w / 640.0f, ox = ((float)w - 640.0f * kk) * 0.5f;
+                    const float width = v.dos_vga ? (float)w : fminf((float)w, (float)h * 4.0f / 3.0f);
+                    const float kx = width / 640.0f, ky = v.dos_vga ? (float)h / 480.0f : kx;
+                    const float ox = ((float)w - width) * 0.5f;
                     int nv, sx2, sy2, ins, nvt2 = tgt < 0 && g_tgt_thing < 0 ? current_nav(NULL) : -1;
                     for (nv = 0; nv < g_sim.nav_count; nv++) {
                         const float np3[3] = {g_sim.navs[nv].x, g_sim.navs[nv].y, g_sim.navs[nv].z};
                         const hud_sprite *sp = &g_hs_rnp[nv < 256 && g_nav_seen[nv]];
                         if (!g_sim.navs[nv].selectable || !satmap_point(g_sat, np3, &sx2, &sy2)) continue;
-                        if (sp->tex) hud_draw(g_hud, sp, ((float)sx2 - ox) / kk, (float)sy2 / kk, NULL);
+                        if (sp->tex) hud_draw(g_hud, sp, ((float)sx2 - ox) / kx, (float)sy2 / ky, NULL);
                     }
                     {
                         float tp3[3];
@@ -9018,7 +9020,7 @@ int main(int argc, char **argv)
                             if (!ins) { satmap_edge(g_sat, sx2, sy2, &sx2, &sy2); sp = &g_hs_rtof[nvq >= 0 ? 0 : sd]; }
                             else if (nvq >= 0) sp = &g_hs_rtnp[nvq < 256 && g_nav_seen[nvq]];
                             else sp = set3 ? &g_hs_rtgt[sd] : &g_hs_rtgp[sd];
-                            if (sp->tex) hud_draw(g_hud, sp, ((float)sx2 - ox) / kk, (float)sy2 / kk, NULL);
+                            if (sp->tex) hud_draw(g_hud, sp, ((float)sx2 - ox) / kx, (float)sy2 / ky, NULL);
                         }
                     }
                 }
@@ -9103,7 +9105,8 @@ int main(int argc, char **argv)
                 /* the radar's order (0x10003790): the cone (0x10003d40), the blips, own marker and target (0x10003830), then
                  * the circle (+0x7c) and the label (0x10003e50) - DOSBox YELLSCN1 n: the ring's pixels over the nav's "+" */
                 if (pxr) {
-                    if (rr > 0) px_ellipse(&rw, rcx, rcy, rr, rr, HP(2));
+                    const int ry = v.dos_vga ? fx16_round((int64_t)rr * 0xd555) : rr;
+                    if (rr > 0) px_ellipse(&rw, rcx, rcy, rr, ry, HP(2));
                     if (!hud_dead) hud_text(g_hud, (float)rw.rx * rw.ux, (float)rw.ry * rw.uy, RADAR_LABEL[g_radar_i], green);
                 }
                 HUD_SIDE(0);
