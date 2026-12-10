@@ -310,9 +310,10 @@ static int inside_area(const msim *s, const int *bad, int best, float x, float y
     return 1;
 }
 
-/* the nearest hostile armed mech within 800 m of a protected thing, -1; one outside the mission area in 3D is left
- * alone (ZACKSCN1: the Jaguar fighters at y 0, 3.9 km under the carrier deck the dropship hangs at) */
-static int protect_threat(const msim *s, const char *t, const int *bad)
+/* Keep attacking a viable threat within 800 m while defending a target so
+ * successive frames can build a guided lock. Acquire the nearest threat when
+ * starting. A target beyond the 3D mission area cannot be pursued. */
+static int protect_threat(const msim *s, const char *t, const int *bad, int preferred)
 {
     float px, pz, pr, bd = 80000.0f * 80000.0f;
     int k, e = -1;
@@ -322,7 +323,9 @@ static int protect_threat(const msim *s, const char *t, const int *bad)
         if (!s->armed[k] || s->units[k].destroyed || s->actors[k].friendly || s->actors[k].alliance != 1 ||
             strcasecmp(s->actors[k].group, t) == 0) continue;
         if (!inside_area(s, bad, -1, (float)s->actors[k].mech.origin[0], s->units[k].y, (float)s->actors[k].mech.origin[2])) continue;
-        if (dx * dx + dz * dz < bd) { bd = dx * dx + dz * dz; e = k; }
+        const float distance = dx * dx + dz * dz;
+        if (k == preferred && distance < 80000.0f * 80000.0f) return k;
+        if (distance < bd) { bd = distance; e = k; }
     }
     return e;
 }
@@ -522,7 +525,7 @@ static int run_scene(prj_archive *a, const char *scene)
                 break;
             }
             case MTBL_K_PROTECT:   /* (its failure wanted: what it guards, class 4 - the protect attach mask) */
-                doable = g_fwant[k] ? live_member(&s, nd->target) >= 0 || live_bld(&s, nd->target, 4) >= 0 : protect_threat(&s, nd->target, bad) >= 0;
+                doable = g_fwant[k] ? live_member(&s, nd->target) >= 0 || live_bld(&s, nd->target, 4) >= 0 : protect_threat(&s, nd->target, bad, -1) >= 0;
                 break;
             default: break;
             }
@@ -578,7 +581,7 @@ static int run_scene(prj_archive *a, const char *scene)
             }
             case MTBL_K_DESTROY1: case MTBL_K_DESTROY2: case MTBL_K_PROTECT: {
                 int e = -1, b = -1;
-                if (nd->kind == MTBL_K_PROTECT && !g_fwant[best]) e = protect_threat(&s, nd->target, bad);
+                if (nd->kind == MTBL_K_PROTECT && !g_fwant[best]) e = protect_threat(&s, nd->target, bad, at.actor);
                 else {
                     e = live_member(&s, nd->target);
                     if (e < 0) b = live_bld(&s, nd->target, nd->kind == MTBL_K_PROTECT ? 4 : 3);
