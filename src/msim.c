@@ -3665,51 +3665,56 @@ static const mech3d *shot_unit_hull(msim *s, int unit)
     if (msim_wreck_scattered(s, unit) || (unit < 0 ? !s->pl_mech_ok : !s->armed[unit])) return NULL;
     return unit < 0 ? player_hull(s) : msim_unit_hull(s, unit);
 }
-/* each step, after the posing: every actor's representation by the camera (cam_eye / cam_a0; unset, the player's eye at
- * the 640 reference 2.0) - 3Dfx 0x100267d0: destroyed (+0x14 bit 2) 1; else the slant distance from the camera (0x1001d970)
- * against cam_a0 x 3600 / 8500 / 22500 (0x10247694..9c): 0 / 1 / 2 / 3. DOS 0x37580 (GBL 0x37fa0, the same code): the same thresholds
- * (camera +0xb8 = zoom x half-width / (quality x 160), 0x3f1c1, 16.16) but at most one unit at 0 and few at 1: pass 1
- * keeps the nearest by LEVEL distance (0x2ab60's second length) as a running minimum from t0 - each new lowest moves the
- * earlier ones down (n1 -> n2 -> n3); pass 2: n1 with slant d < t0 -> 0; n2, or n3 with d < t1 -> 1; with n2 or n3 unset,
- * d < t1 while fewer than 3 have 1 -> 1; else 2, or 3 from t2. The player (in the cockpit 4, player_hull) is not one of
- * them here: outside the cockpit the port keeps its full model (the chase camera is nearer than t0) */
+/* GBL 0x37fa0: track each new horizontal minimum within the nearest
+ * threshold, then assign representations using the DOS slant distance.
+ * A closer unit can displace the previous two candidates. */
 static void collision_lods(msim *s)
 {
-    float cam[3], a0 = s->cam_ok && s->cam_a0 > 0 ? s->cam_a0 : 2.0f;
-    int k, n = s->actor_count, n1 = -1, n2 = -1, n3 = -1, cnt = 0;
-    float hmin = a0 * 3600.0f;
+    const int n = s->actor_count;
     if (!s->col_repr || n <= 0) return;
-    if (s->cam_ok) memcpy(cam, s->cam_eye, sizeof cam);
-    else if (s->player_eye_ok) memcpy(cam, s->player_eye, sizeof cam);
-    else { cam[0] = s->player[0]; cam[1] = s->player_unit.y + s->player_centre_h; cam[2] = s->player[2]; }
-    for (k = 0; k < n; k++) {
-        const world_actor *ac = &s->actors[k];
-        float dx = (float)ac->mech.origin[0] - cam[0], dy = s->units[k].y - cam[1], dz = (float)ac->mech.origin[2] - cam[2];
-        float h = sqrtf(dx * dx + dz * dz);   /* the level distance (the pass below takes the slant one) */
-        int r;
-        (void)dy;
-        if (s->armed[k] && s->units[k].destroyed && !s->units[k].intact_out) { s->col_repr[k] = 1; continue; }   /* +0x14 bit 2 */
-        if (s->no_col_lod) { s->col_repr[k] = 0; continue; }
-        r = -2;   /* (the 3Dfx DLL's plain distance rule is not GBL's) */
-        if (h < hmin) { hmin = h; n3 = n2; n2 = n1; n1 = k; }
-        s->col_repr[k] = (unsigned char)(r < 0 ? 0xfe : r);
-    }
-    if (!s->no_col_lod) {
-        int32_t t0 = (int32_t)(a0 * 3600.0f), t1 = (int32_t)(a0 * 8500.0f), t2 = (int32_t)(a0 * 22500.0f);
-        for (k = 0; k < n; k++) {
-            const world_actor *ac = &s->actors[k];
-            float dx = (float)ac->mech.origin[0] - cam[0], dy = s->units[k].y - cam[1], dz = (float)ac->mech.origin[2] - cam[2];
-            int32_t d = (int32_t)sqrtf(dx * dx + dy * dy + dz * dz);
-            int r;
-            if (s->col_repr[k] != 0xfe) continue;
-            if (k == n1 && d < t0) r = 0;
-            else if (k == n2 || (k == n3 && d < t1)) { r = 1; cnt++; }
-            else if ((n2 < 0 || n3 < 0) && d < t1 && cnt < 3) { r = 1; cnt++; }
-            else r = d >= t2 ? 3 : 2;
-            s->col_repr[k] = (unsigned char)r;
+    const int32_t scale = s->cam_ok && s->cam_a0 > 0 ? (int32_t)lrintf(s->cam_a0 * 65536.0f) : 131072;
+    const int32_t t0 = (int32_t)(((int64_t)scale * 3600 + 32768) >> 16);
+    const int32_t t1 = (int32_t)(((int64_t)scale * 8500 + 32768) >> 16);
+    const int32_t t2 = (int32_t)(((int64_t)scale * 22500 + 32768) >> 16);
+    const float *eye = s->cam_ok ? s->cam_eye : s->player_eye_ok ? s->player_eye : NULL;
+    const int32_t cx = (int32_t)lrintf(eye ? eye[0] : s->player[0]);
+    const int32_t cy = (int32_t)lrintf(eye ? eye[1] : msim_unit_centre_y(s, -1));
+    const int32_t cz = (int32_t)lrintf(eye ? eye[2] : s->player[2]);
+    int n1 = -1, n2 = -1, n3 = -1, cnt = 0;
+    int32_t hmin = t0;
+    for (int k = 0; k < n; k++) {
+        if (s->armed[k] && s->units[k].destroyed && !s->units[k].intact_out) {
+            s->col_repr[k] = 1;
+            continue;
         }
+        if (s->no_col_lod) {
+            s->col_repr[k] = 0;
+            continue;
+        }
+        const int32_t *pos = s->actors[k].mech.origin;
+        int32_t geometry[4];
+        msim_target_geometry(pos[0] - cx, 0, pos[2] - cz, geometry);
+        if (geometry[2] < hmin) {
+            hmin = geometry[2];
+            n3 = n2;
+            n2 = n1;
+            n1 = k;
+        }
+        s->col_repr[k] = 0xfe;
     }
-    for (k = 0; k < n && s->col_lod; k++)
+    for (int k = 0; k < n; k++) {
+        if (s->col_repr[k] != 0xfe) continue;
+        const int32_t *pos = s->actors[k].mech.origin;
+        int32_t geometry[4];
+        msim_target_geometry(pos[0] - cx, (int32_t)lrintf(msim_unit_centre_y(s, k)) - cy, pos[2] - cz, geometry);
+        const int32_t distance = geometry[3];
+        if (k == n1 && distance < t0) s->col_repr[k] = 0;
+        else if (k == n2 || (k == n3 && distance < t1) || ((n2 < 0 || n3 < 0) && distance < t1 && cnt < 3)) {
+            s->col_repr[k] = 1;
+            cnt++;
+        } else s->col_repr[k] = distance >= t2 ? 3 : 2;
+    }
+    for (int k = 0; k < n && s->col_lod; k++)
         s->col_repr[k] = (unsigned char)pose_unit_lod(s, k, s->col_repr[k]);
 }
 /* the engine's tick clock (DAT_1024ab44) */
