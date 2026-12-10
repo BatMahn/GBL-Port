@@ -228,6 +228,14 @@ int prj_find_id(const prj_archive *a, int type, const char *name)
     return -1;
 }
 
+const char *prj_find_name(const prj_archive *a, int type, int id)
+{
+    if (type < 0 || type >= a->type_count) return NULL;
+    for (int i = 0; i < a->types[type].symbol_count; i++)
+        if (a->types[type].symbols[i].id == id) return a->types[type].symbols[i].name;
+    return NULL;
+}
+
 uint32_t prj_record_size(const prj_archive *a, int type, int id)
 {
     if (type < 0 || type >= a->type_count) return 0;

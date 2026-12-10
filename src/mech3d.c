@@ -691,6 +691,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
     const bwd_record *scn = NULL;
     const bwd_chunk *tables[64] = {0};
     int ntables = 0, i, k, per_table[64], bwd_type = prj_find_type(a, "BWD");
+    const int mek_type = prj_find_type(a, "MEK");
 
     if (bwd_mission_load(a, scene, &m) != 0) return -1;
     for (i = 0; i < m.record_count; i++)
@@ -753,9 +754,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     if (bwd_navp(&m.records[r2].chunks[c2], &nav) == 0) { found = 1; break; }
             }
             if (!found) continue;
-            skel = NULL;
-            for (r2 = 0; r2 < prj_symbol_count(a, bwd_type); r2++)
-                if (prj_symbol_id(a, bwd_type, r2) == g.skeleton_id) { skel = prj_symbol_name(a, bwd_type, r2); break; }
+            skel = prj_find_name(a, bwd_type, g.skeleton_id);
             if (!skel || mech3d_load(a, skel, 0, &piece) != 0) continue;
             piece.origin[0] = nav.x; piece.origin[1] = nav.y; piece.origin[2] = nav.z;
             {
@@ -824,7 +823,8 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     }
                     ac->ai_level = g.pilot_level;
                     {   int q; for (q = 0; q < 3; q++) ac->ai_range[q] = (float)(g.ranges[q] ? g.ranges[q] : 250) * 100.0f; }
-                    snprintf(ac->loadout, sizeof ac->loadout, "%s", g.loadout);
+                    const char *loadout = prj_find_name(a, mek_type, g.mek_id);
+                    snprintf(ac->loadout, sizeof ac->loadout, "%s", loadout ? loadout : g.loadout);
                     snprintf(ac->name, sizeof ac->name, "%s", g.name);
                     snprintf(ac->pilot, sizeof ac->pilot, "%s", g.pilot);
                     ac->have_anim = piece.anim_id && anim_load_id(a, piece.anim_id, &ac->anim) == 0 &&
@@ -835,7 +835,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                          * whatever the unit) - vehicles have no walk animation but drive at their MEK's speed */
                         char up[16];
                         size_t q;
-                        for (q = 0; g.loadout[q] && q < sizeof up - 1; q++) up[q] = (char)toupper((unsigned char)g.loadout[q]);
+                        for (q = 0; ac->loadout[q] && q < sizeof up - 1; q++) up[q] = (char)toupper((unsigned char)ac->loadout[q]);
                         up[q] = '\0';
                         mech3d_walk_rate(a, &ac->mech, ac->have_anim ? &ac->anim : NULL, up, &ac->speed, &ac->keys_per_s);
                     }

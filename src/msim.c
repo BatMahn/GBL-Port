@@ -383,6 +383,22 @@ static void cb_finished(void *u, int t, int i, int ok)
     }
 }
 
+/* GPS names describe the equipment. DOS loads the archive IDs when present;
+ * a custom MEK uses its filename instead (ID 0xfffe). */
+static int player_gps_loadout(msim *s, const prj_archive *a, const bwd_gps *gps)
+{
+    const char *skel = prj_find_name(a, prj_find_type(a, "BWD"), gps->skeleton_id);
+    const char *load = prj_find_name(a, prj_find_type(a, "MEK"), gps->mek_id);
+    if (!skel) skel = gps->skeleton;
+    if (!load) load = gps->loadout;
+    if (!*skel || !*load) return 0;
+    snprintf(s->player_skel, sizeof s->player_skel, "%s", skel);
+    snprintf(s->player_loadout, sizeof s->player_loadout, "%s", load);
+    for (char *p = s->player_skel; *p; p++) *p = (char)toupper((unsigned char)*p);
+    for (char *p = s->player_loadout; *p; p++) *p = (char)toupper((unsigned char)*p);
+    return 1;
+}
+
 int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, int count)
 {
     int player_table;
@@ -508,19 +524,15 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
              * the mission's own TNx#USS1 in Cadet Training - the training launch writes no star file (shell
              * FUN_000375a0 skips FUN_0003abb0 -> FUN_0001d540 for screen 14), so a USERSTAR.BWD on disk is stale there */
             bwd_mission pm;
-            int r, c, k;
+            int r, c;
             if (bwd_mission_load(a, scene, &pm) == 0) {
                 for (r = 0; r < pm.record_count && !from_tree; r++)
                     for (c = 0; c < pm.records[r].chunk_count && !from_tree; c++) {
                         const bwd_chunk *pc = &pm.records[r].chunks[c];
                         bwd_gps g;
-                        if (bwd_gps_decode(pc, &g) != 0 || !g.is_player || !g.skeleton[0] || !g.loadout[0]) continue;
+                        if (bwd_gps_decode(pc, &g) != 0 || !g.is_player || !player_gps_loadout(s, a, &g)) continue;
                         if (pc->size >= 26) s->player_class = (unsigned)(pc->data[24] | pc->data[25] << 8);
                         player_table = g.table >= 0 && g.table < 0x10 ? g.table : 0;   /* GPS +4 -> unit +8 (0x1003f34b) */
-                        snprintf(s->player_skel, sizeof s->player_skel, "%s", g.skeleton);
-                        snprintf(s->player_loadout, sizeof s->player_loadout, "%s", g.loadout);
-                        for (k = 0; s->player_skel[k]; k++) s->player_skel[k] = (char)toupper((unsigned char)s->player_skel[k]);
-                        for (k = 0; s->player_loadout[k]; k++) s->player_loadout[k] = (char)toupper((unsigned char)s->player_loadout[k]);
                         from_tree = 1;
                         snprintf(s->player_rec, sizeof s->player_rec, "%s", pm.records[r].name);
                     }
@@ -539,14 +551,8 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
                     c.data = d + o + 8;
                     c.size = sz - 8;
                     if (c.size >= 26) s->player_class = (unsigned)(c.data[24] | c.data[25] << 8);   /* GPS +0x18 (0x1003f38b) */
-                    if (bwd_gps_decode(&c, &g) == 0 && g.skeleton[0] && g.loadout[0]) {
-                        int k;
+                    if (bwd_gps_decode(&c, &g) == 0 && player_gps_loadout(s, a, &g))
                         player_table = g.table >= 0 && g.table < 0x10 ? g.table : 0;   /* GPS +4 -> unit +8 (0x1003f34b) */
-                        snprintf(s->player_skel, sizeof s->player_skel, "%s", g.skeleton);
-                        snprintf(s->player_loadout, sizeof s->player_loadout, "%s", g.loadout);
-                        for (k = 0; s->player_skel[k]; k++) s->player_skel[k] = (char)toupper((unsigned char)s->player_skel[k]);
-                        for (k = 0; s->player_loadout[k]; k++) s->player_loadout[k] = (char)toupper((unsigned char)s->player_loadout[k]);
-                    }
                     break;
                 }
                 o += sz;

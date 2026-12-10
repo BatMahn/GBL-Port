@@ -68,6 +68,7 @@ int          prj_symbol_count(const prj_archive *a, int type);
 const char  *prj_symbol_name(const prj_archive *a, int type, int index);
 int          prj_symbol_id(const prj_archive *a, int type, int index);
 int          prj_find_id(const prj_archive *a, int type, const char *name); /* case-insensitive */
+const char  *prj_find_name(const prj_archive *a, int type, int id);
 
 /* Size of the record for (type, id), header included; 0 if the slot is empty. */
 uint32_t     prj_record_size(const prj_archive *a, int type, int id);
