@@ -20,5 +20,6 @@ What is still open in the Ghost Bear's Legacy port, in plain language.
 - **Small details traced from the code but not yet seen side by side with the original:** how the burning effect
   animates on a 'Mech, the hovercraft's exact hover height, the dropship parts in some scenes, and a few moving
   objects (dropships, lifts) other than those in HOFF, CLAI, JESS and BRAN.
-- **Randomness:** fights depend on random rolls, so no two runs match the original exactly; comparisons are made over
-  several runs.
+- **DOS combat replays.** With the same starting game state, inputs and frame ticks, the port can reproduce the
+  original random sequence. Small differences in animated weapon mount positions can still change a hit and the rolls
+  that follow it.
