@@ -7,7 +7,9 @@
 - The DOS look draws directly at 320×200 with the original VGA aspect. Radar and satellite map geometry scale to that grid. The widescreen HUD anchors the satellite range and bearing to the left edge.
 - DOS palette fades and effect sprites follow the current palette across renderer switches. `drone` enables the free-eye camera and `clark` shows hidden edges in the DOS and Enhanced looks.
 - Mission equipment uses archive IDs even when its accompanying names are stale. Custom loadouts still resolve by filename.
-- The original-executable comparison passed 220,688 checks across 97 groups. The renderer-switch comparison passed all 23 campaign openings. Animated muzzle precision and pixel-level rendering differences remain under review.
+- Comparisons against the original DOS executable passed 220,688 checks across 97 groups. Both 63-scenario single-player sweeps passed, with fallback attacks in seven scenarios per sweep.
+- Switching renderers preserved simulation, audio and sampled frames across all 23 campaign openings at 320×200 and 640×480, and across three scenes at 1024×768.
+- Small differences in animated weapon mounts can still change grazing hits. Pixel-level rendering and some cheat effects still differ from DOS. Original Windows 95 parity remains unverified.
 
 ## 1.0.18 (2026-12-03)
 
