@@ -91,8 +91,9 @@ def main():
         userstar(sp, skel, mek, bwd_id, mek_id)
         return run(inst, extra)
 
-    # Dire Wolf DRW00USR (PRJ MEK id 153, BWD DIREWOLF id 17): 14 weapons
-    out = with_star('direwolf', 'drw00usr', 17, 153, {'MW2_WEAPON_ORDER': '1'})
+    # The Dire Wolf archive IDs take priority over stale Timber Wolf names.
+    out = with_star('timbrwlf', 'tbr00std', 17, 153, {'MW2_WEAPON_ORDER': '1', 'MW2_DEBUG_LOADOUT': '1'})
+    check('GPS archive IDs take priority over stale names', 'player loadout DRW00USR\n' in out)
     order = [(m.group(1), int(m.group(2))) for m in re.finditer(r'^weapon \d+ (.+) window (\d+)$', out, re.M)]
     want = [('Torpedo', 3), ('MGun', 4), ('Inf SRM', 11)]   # L1, L2, R2 (R1 = AMS skipped)
     wins = [w for _, w in order]
