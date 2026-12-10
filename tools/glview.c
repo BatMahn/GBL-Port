@@ -645,15 +645,13 @@ static float g_dos_b8;   /* the main view's +0xb8 / 65536 (0x3f9e0), set before 
  * use a different intermediate size without changing which pieces can be hit.
  * MW2_TEST_SIM_LOOK=titanium can still select the old test geometry. */
 static int   g_sim_kind = 3;
-static float g_sim_b8;   /* the simulation view's +0xb8 in world units */
+static float g_sim_b8;   /* The scale recalculated by the previous DOS draw. */
 static Uint32 g_clock_skip;   /* ms the look switches took (SDL_GetTicks): not game time (the frame's dt, the sky drift) */
 static struct { mech3d m[4]; int ok[4], tried; char skel[17]; } g_alod[65];   /* [64]: the player (the satellite map) */
 /* MW2.EXE 0x3f9e0: clamped Q16 horizontal zoom times half the viewport
  * width, divided by DISPLAY DETAIL quality times 160. VGA pixels are taller. */
-static float dos_lod_scale(int w, int h, float vfov, int vga)
+static float dos_lod_scale(int w, double zoom)
 {
-    const double aspect = vga ? 5.0 / 6.0 : 1.0;
-    const double zoom = (double)h / (tan((double)vfov * 3.14159265358979 / 360.0) * w * aspect);
     int64_t z16 = (int64_t)(zoom * 65536.0 + 0.5);
     const int hw = (w >> 1) < 512 ? (w >> 1) : 512;   /* original maximum: 1024 pixels */
     if (z16 > 0x100000) z16 = 0x100000;
@@ -4380,6 +4378,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_camode = g_cam_last = g_cam_prev = 0;
         memset(g_jolt_view, 0, sizeof g_jolt_view);
         g_cam_zoom = 1.0f;
+        g_sim_b8 = 0.0f;
         g_vision = 0;
         g_ej_pending = 0;
         g_orb_d = g_orb_h = 0; g_orb_ang = 0xb40000; g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
@@ -7571,6 +7570,31 @@ int main(int argc, char **argv)
                     v.look_pitch -= g_jolt_view[3];
                 }
             }
+            /* cockpit: 90 degrees horizontal at 4:3 = 73.74 vertical (DOS, measured against the same scene); chase: 40 */
+            if (g_world) v.vfov = g_cockpit ? 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_zoom) * 180.0f / 3.14159265f : 40.0f;   /* zoom_factor narrows the cockpit view */
+            if (g_world && g_sim_ok && g_pl_ok && g_pilot) camera_modes(&v, !g_mm_depth && !g_paused);
+            if (g_sim_ok && v.free_cam && (frame_ms > 0 || !g_sim.cam_ok)) {
+                int width, height;
+                SDL_GetWindowSizeInPixels(win, &width, &height);
+                if (g_render_w) { width = g_render_w; height = g_render_h; }
+                if (width > 1 && height > 0) {
+                    float eye[3] = {v.eye[0], v.eye[1], v.eye[2]};
+                    if (g_satmap && g_pl_ok) {
+                        eye[0] = g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0];
+                        eye[1] = (float)(100000 >> g_sat_i);
+                        eye[2] = g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
+                    }
+                    const double zoom = g_camode ? g_cam_zoom : g_cockpit ? g_zoom : 1.0;
+                    const double aspect = g_render_w == 320 ? 5.0 / 6.0 : 1.0;
+                    const float scale = g_sim_kind == 3 ?
+                        dos_lod_scale(width, ((double)height * 4.0 / 3.0) * zoom / (width * aspect)) :
+                        2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;
+                    /* The camera is current, but DOS recalculates the
+                     * zoom-derived detail scale after this frame's relinks. */
+                    msim_view_lods(&g_sim, eye, g_sim_b8 > 0 ? g_sim_b8 : scale);
+                    g_sim_b8 = scale;
+                }
+            }
             all.parts = NULL;
             g_pit_first = -1;
             dos_links_frame(r);   /* the DOS draw list's object order */
@@ -7584,11 +7608,6 @@ int main(int argc, char **argv)
                     float ex = g_cam_eye[0] - g_sim.player_eye[0], ey = g_cam_eye[1] - g_sim.player_eye[1], ez = g_cam_eye[2] - g_sim.player_eye[2];
                     if (ex * ex + ey * ey + ez * ez < g_sim.player_radius * g_sim.player_radius) show_pl = 0;
                 }
-                /* the levels of detail are the simulation's (msim collision_lods: GBL 0x37fa0, base DOS 0x37580 - a unit is hit
-                 * as it is drawn): this frame's camera for its next step */
-                memcpy(g_sim.cam_eye, v.eye, sizeof g_sim.cam_eye);
-                g_sim.cam_a0 = g_sim_b8 > 0 ? g_sim_b8 : 2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;   /* (the last frame's view) */
-                g_sim.cam_ok = 1;
                 for (k = 0; k < g_actor_count; k++) total += g_actors[k].mech.part_count;
                 if (show_pl || (g_cockpit && g_pl_ok)) total += g_pl.part_count + (g_plpit_ok ? g_plpit.part_count : 0);
                 total += g_sim.shot_count + g_sim.debris_count;   /* projectiles in flight, debris */
@@ -8313,9 +8332,6 @@ int main(int argc, char **argv)
                 }
             }
         }
-        /* cockpit: 90 degrees horizontal at 4:3 = 73.74 vertical (DOS, measured against the same scene); chase: 40 */
-        if (g_world) v.vfov = g_cockpit ? 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_zoom) * 180.0f / 3.14159265f : 40.0f;   /* zoom_factor narrows the cockpit view */
-        if (g_world && g_sim_ok && g_pl_ok && g_pilot) camera_modes(&v, !g_mm_depth && !g_paused);
         {   /* 0x1002df60 (each frame from 0x1002dc90, and on entering a camera mode): the camera's zoom (+0x18) changed -
              * VIEWZOOM 0x147 (0x10032b60 edx 0x64, pan 0x40, priority 0x50). The zoom is DAT_1024e658 (the cockpit zoom
              * factor) in mode 0 (the cockpit) and DAT_1024e65c in the others: mode 1 (external / death orbit, 0x1002e280)
@@ -8327,15 +8343,6 @@ int main(int argc, char **argv)
             last_zoom = zoom;
         }
         v.ortho_w = 0;
-        if (g_world && g_satmap && g_pl_ok && g_sim_ok) {
-            /* F3, radar mode 4: the 3D view is not drawn (sat_draw); the units' levels of detail are picked from the map's
-             * camera - GBL 0x11910 runs 0x37fa0 after its view 0x12c30: straight down from the range's height (absolute
-             * cm) over the player, the same +0xb8 - for the simulation's next step (msim collision_lods) */
-            g_sim.cam_eye[0] = g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0];
-            g_sim.cam_eye[1] = (float)(100000 >> g_sat_i);
-            g_sim.cam_eye[2] = g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
-            g_sim.cam_ok = 1;
-        }
         if (getenv("MW2_VPORT") && g_vport == 0) g_vport = atoi(getenv("MW2_VPORT"));   /* tests: start with a viewport open */
         if (getenv("MW2_VISION")) g_vision = atoi(getenv("MW2_VISION"));   /* tests */
         if (getenv("MW2_TGTDISP")) { g_tgtdisp = atoi(getenv("MW2_TGTDISP")); g_tgtdisp_off = g_tgtdisp == 0; }   /* tests */
@@ -8384,11 +8391,9 @@ int main(int argc, char **argv)
         if (g_world && g_sim_ok && g_sim.now > 0 && !g_paused && !g_mm_depth)
             obj_sounds(&v);   /* GBL 0x362af runs the object tasks after the controllers and camera. */
         if (g_world) scene_anim(r);
-        if (v.free_cam && w > 1 && h > 0 && v.vfov > 0 && (g_tex_kind == 3 || g_sim_kind == 3)) {
-            const float b8 = dos_lod_scale(w, h, v.vfov, v.dos_vga);
-            if (g_tex_kind == 3) g_dos_b8 = b8;
-            if (g_sim_kind == 3)
-                g_sim_b8 = (g_render_w == 320 && !v.dos_vga) ? dos_lod_scale(320, 200, v.vfov, 1) : b8;
+        if (v.free_cam && w > 1 && h > 0 && v.vfov > 0 && g_tex_kind == 3) {
+            const double aspect = v.dos_vga ? 5.0 / 6.0 : 1.0;
+            g_dos_b8 = dos_lod_scale(w, (double)h / (tan((double)v.vfov * 3.14159265358979 / 360.0) * w * aspect));
         }
         if (getenv("MW2_TEST_SPARSE") && g_auto_on) {   /* TEST ONLY: draw the pixels only of the frames MW2_SHOT / the autopilot write */
             const char *q = getenv("MW2_SHOT");

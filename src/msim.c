@@ -870,6 +870,8 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             bwd_mission_free(&bm);
         }
     }
+    if (s->col_repr && !s->no_col_lod)
+        for (i = 0; i < count; i++) s->col_repr[i] = (unsigned char)pose_unit_lod(s, i, 3);
     return 0;
 }
 
@@ -2938,8 +2940,8 @@ void msim_step(msim *s, int32_t dt_ms)
         if (s->armed[i] && s->units[i].destroyed) continue;
         ac->mech.pose_off = ac->have_anim && s->anim_pl && !getenv("MW2_NO_POSE_OFF") ? s->anim_pl[i].off : NULL;
         mech3d_pose(&ac->mech, ac->have_anim ? &ac->anim : NULL, ac->t);
+        if (s->col_repr && s->col_repr[i] > 0) pose_unit_lod(s, i, s->col_repr[i]);
     }
-    collision_lods(s);   /* the representations the next step's hit tests meet */
     combat_step(s, s->now - dt_ms);
     if (s->player_torso_sound && s->on_sound) {
         const float pos[3] = {s->player[0], msim_unit_centre_y(s, -1), s->player[2]};
@@ -3397,6 +3399,7 @@ void msim_step(msim *s, int32_t dt_ms)
     /* GBL 0x15e79 advances the moving pieces after the unit controllers. */
     debris_step(s, frame_ticks);
     if (s->paths && s->world) paths_step(s);   /* GBL 0x15e7e runs the scene's object tasks. */
+    if (!s->cam_ok) collision_lods(s);
     mtbl_logic_step(&s->logic, s->now, &w);
     apply_node_updates(s);
     /* mission end (engine 0x10009f50 for the player's star; the DOS end below, MW2.EXE 0x16e80) */
@@ -3717,6 +3720,14 @@ static void collision_lods(msim *s)
     for (int k = 0; k < n && s->col_lod; k++)
         s->col_repr[k] = (unsigned char)pose_unit_lod(s, k, s->col_repr[k]);
 }
+void msim_view_lods(msim *s, const float eye[3], float scale)
+{
+    memcpy(s->cam_eye, eye, sizeof s->cam_eye);
+    s->cam_a0 = scale;
+    s->cam_ok = 1;
+    collision_lods(s);
+}
+
 /* the engine's tick clock (DAT_1024ab44) */
 static int32_t sim_ticks(const msim *s) { return (int32_t)((int64_t)s->now * 182 / 1000); }
 /* 0x1003b740: an integer servo step - the 32-bit product (imul), divided toward zero (idiv), snapped to the target

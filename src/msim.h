@@ -460,6 +460,7 @@ int  msim_unit_contact_retry(const msim *s, int self, const float start[3], cons
 int  msim_contact_retest(const float p1[3], const float q[3], float rr, float projected[3]);
 float msim_contact_bounce_speed(const float v[3], const float other[3]);
 /* the representation actor k is drawn and collided at (0-3; see col_repr) and its collision model, posed as the unit */
+void msim_view_lods(msim *s, const float eye[3], float scale);
 int  msim_unit_repr(const msim *s, int k);
 const mech3d *msim_unit_hull(const msim *s, int k);
 const mech3d *msim_debris_model(const msim *s, const msim_debris *debris);
