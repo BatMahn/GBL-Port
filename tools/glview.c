@@ -257,7 +257,7 @@ static int       g_radar_mode = 1;        /* engine 0x10003fb0: 1 small -> 2 lar
 #define g_radar_i g_radar_ri[g_radar_mode]
 static hud_sprite g_hs_rgp[3], g_hs_rtgp[3], g_hs_rtgt[3], g_hs_rtof[3], g_hs_ruser, g_hs_rnp[2], g_hs_rtnp[2];   /* radar sprites, side F / E / N */
 static int       g_autopilot;   /* a: TOGGLE_AUTOPILOT (engine 0x10015c00) */
-static float     g_ap_turn;   /* the autopilot's turn input (+0xc, of 1024) */
+static int32_t   g_ap_turn;   /* the autopilot's 16.16 turn input (+0xc, of 1024) */
 static int       g_ap_avoiding;   /* +0x17e: the avoidance (0x2db80) steered last time - its throttle is undone when it lets go */
 static float     g_ap_saved_thr;  /* +0x17a: the pilot's throttle saved by the autopilot while the avoidance is idle */
 static int       g_wcam_live;
@@ -2923,7 +2923,7 @@ static int nav_step(int cur, int dir)
     return -1;
 }
 /* GBL 0x24fc0 reads the position and heading after the movement pass. */
-static float player_nav_drive(int32_t now, float feet)
+static int32_t player_nav_drive(int32_t now, float feet)
 {
     int nav = g_nav_sel >= 0 && g_nav_sel < g_sim.nav_count && g_nav_sel < 256 ? g_nav_sel : -1;
     if (nav < 0) {
@@ -2954,10 +2954,13 @@ static float player_nav_drive(int32_t now, float feet)
 
     const int32_t nx = (int32_t)lrintf(g_sim.navs[nav].x - x);
     const int32_t nz = (int32_t)lrintf(g_sim.navs[nav].z - z);
-    const float error = remainderf((float)glr_dos_atan2(nx, nz) / 65536.0f - g_pl.heading, 360.0f);
+    int32_t error = glr_dos_atan2(nx, nz) - (int32_t)lrintf(g_pl.heading * 65536.0f);
+    if (error > 0xb40000) error -= 0x1680000;
+    else if (error < -0xb40000) error += 0x1680000;
     const float pos[3] = {x, feet + g_sim.player_centre_h, z};
     int wrote;
-    float turn, throttle;
+    int32_t turn;
+    float throttle;
     if (msim_player_avoid(&g_sim, now, pos, g_pl.heading, g_pl_speed, g_pl_across, fabsf(g_throttle), g_reverse,
                           g_pl_walk * g_sim.player_unit.speed_gain <= 0.0f, error, g_ap_saved_thr, &wrote, &turn, &throttle)) {
         if (wrote) { g_ap_turn = turn; g_throttle = throttle; }
@@ -2968,8 +2971,8 @@ static float player_nav_drive(int32_t now, float feet)
         g_ap_saved_thr = g_throttle;
     }
     if (getenv("MW2_AP_TRACE")) printf("APTRACE t=%.3f x=%d z=%d hd=%.1f err=%.1f avoid=%d side=%d turn=%.1f thr=%.3f\n",
-                                      now / 182.0, g_pl.origin[0], g_pl.origin[2], (double)g_pl.heading, (double)error,
-                                      g_ap_avoiding, g_sim.pav_side, (double)g_ap_turn, (double)g_throttle);
+                                      now / 182.0, g_pl.origin[0], g_pl.origin[2], (double)g_pl.heading, (double)error / 65536.0,
+                                      g_ap_avoiding, g_sim.pav_side, (double)g_ap_turn / 65536.0, (double)g_throttle);
     return g_ap_turn;
 }
 
@@ -6980,7 +6983,7 @@ int main(int argc, char **argv)
                     g_ap_turn = 0; g_ap_avoiding = 0; g_ap_saved_thr = g_throttle;
                 }
                 /* The movement pass uses the autopilot input from the previous controller pass. */
-                if (g_autopilot && fabsf(g_ap_turn) >= 1e-7f) g_pl_legs_turn = 1;
+                if (g_autopilot && g_ap_turn != 0) g_pl_legs_turn = 1;
                 {   /* keyboard turning builds up (legs_pan_delta's key ramp, see key_ramp) and stops on release */
                     static key_ramp_t rl;
                     key_ramp(&rl, H("legs_pan_plus"), H("legs_pan_minus"), 7, 1, dt);
@@ -7047,12 +7050,13 @@ int main(int argc, char **argv)
                     const int ev = anim_player_step(&g_pl_anim, &g_pl_ap, g_pl_gait_request, g_pl_gait, r0, (float)g_mission_frame_ticks);
                     g_pl_t = g_pl_ap.t;
                     whole_player_move = pl_locomote(dt, top, heading_before);
+                    int32_t turn_fixed = (int32_t)(turn_input * 65536.0f);
                     if (g_autopilot && !offline && frame_ms > 0) {
                         const int32_t tick = (int32_t)(((int64_t)g_sim.now + frame_ms) * 182 / 1000);
-                        turn_input = player_nav_drive(tick, g_sim.player_unit.y + g_pl_dy_done);
+                        turn_fixed = player_nav_drive(tick, g_sim.player_unit.y + g_pl_dy_done);
                     }
                     /* GBL 0x27102 reads the turn latched by the previous controller pass. */
-                    g_pl_latched_leg_turn = !offline && (int32_t)(turn_input * 65536.0f) != 0;
+                    g_pl_latched_leg_turn = !offline && turn_fixed != 0;
                     /* Movement has stepped the previous demand. The
                      * controller latches this frame's input and uses the
                      * advanced throttle for heat (0x283f0). */
@@ -7063,10 +7067,10 @@ int main(int argc, char **argv)
                         g_pl_throttle_demand = 0.125f;
                     /* GBL 0x28054 reads the speed servo after movement. A
                      * powered-down mech runs out its previous turn demand. */
-                    float demand = msim_leg_demand(turn_input, g_spd_srv, 1, drive_gain, steer_airborne,
+                    float demand = msim_leg_demand(turn_fixed, g_spd_srv, 1, drive_gain, steer_airborne,
                                                    g_autopilot, g_leg_demand);
                     if (steer_jets) demand = combat_jets_firing(unit, jet, dt, g_mission_frame_ticks)
-                                           ? (float)(int32_t)(turn_input * 64.0f) * (180.0f / 65536.0f) : 0.0f;
+                                           ? (float)(turn_fixed / 1024) * (180.0f / 65536.0f) : 0.0f;
                     if (g_feet_to_torso && !offline) {   /* GBL 0x281b6 */
                         if (fabsf(g_pl.twist) >= 1.0f) {
                             demand = g_pl.twist > 0 ? 55.0f : -55.0f;

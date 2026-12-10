@@ -255,17 +255,17 @@ def heat_override_roll(rep, rnd, n):
 @test
 def ai_nav_turn(rep, rnd, n):
     """GBL 0x22ce0 (the nav steering: the leg-turn demand from the 16.16 heading error) vs ai_nav_turn"""
-    e = gblemu.Emu(); L = lib('ai'); L.shim_nav_turn.restype = ctypes.c_float; L.shim_nav_turn.argtypes = [ctypes.c_float]
+    e = gblemu.Emu(); L = lib('ai'); L.shim_nav_turn.restype = ctypes.c_int32; L.shim_nav_turn.argtypes = [ctypes.c_int32]
     errs = [0, 1, -1, 0xffff, -0xffff, 0x10000, -0x10000, 0x2d0000, 0x2e0000, -0x2d0000, -0x2e0000, 0xb40000, -0xb40000,
             0xb40001, -0xb40001] + [rnd.randint(-0xb40000, 0xb40000) for _ in range(n * 20)]
     c = e.alloc(0x100); inp = e.alloc(0x20); e.w32(c + 0x4c, inp)
     for err in errs:
         e.w32(c + 0xd4, err); e.w32(c + 0x60, 0)
         e.call(0x22ce0, eax=c)
-        dos = gblemu.s32(e.r32(inp + 0xc)) / 65536.0
+        dos = gblemu.s32(e.r32(inp + 0xc))
         w = err - 0x1680000 if err > 0xb40000 else err + 0x1680000 if err < -0xb40000 else err   # the callers' wrap180
-        prt = L.shim_nav_turn(w / 65536.0)
-        rep.check(abs(dos - prt) < 1e-3, 'err %#x (%.4f deg): dos %.5f port %.5f' % (err & 0xffffffff, err / 65536.0, dos, prt))
+        prt = L.shim_nav_turn(w)
+        rep.check(dos == prt, f'error {err}, DOS {dos}, port {prt}')
 
 @test
 def patrol_sweep(rep, rnd, n):

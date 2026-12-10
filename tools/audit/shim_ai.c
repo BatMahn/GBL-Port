@@ -1,6 +1,6 @@
 /* shim_ai.c - the port's ai.c with its statics reachable, for tools/audit/simdiff.py */
 #include "../../src/ai.c"
-float shim_nav_turn(float err) { return ai_nav_turn(err); }
+int32_t shim_nav_turn(int32_t err) { return ai_nav_turn(err); }
 
 static unsigned deadline_roll(void *context, unsigned limit) { return *(unsigned *)context % limit; }
 

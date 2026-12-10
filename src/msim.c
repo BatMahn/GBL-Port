@@ -2605,7 +2605,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                  * (under ~1 km/h: no turning on the spot; the player turns there unless immobile); 0 when airborne (object +0x80
                  * bit 4, set by the move 0x276fb with the feet more than the centre height +0xd0 over the ground) unless the
                  * jets are held (input +0x1d, a tank): then input / 1024 x 90 x 2 while fuel is left after the burn, else 0 */
-                rate = msim_leg_demand(move_turn, steer_speed, 0, s->units[i].speed_gain,
+                rate = msim_leg_demand((int32_t)(move_turn * 65536.0f), steer_speed, 0, s->units[i].speed_gain,
                                        s->units[i].y - s->units[i].ground > (s->centre_h ? s->centre_h[i] : 550.0f), 0, 0);
                 if (move_jet && s->units[i].jets > 0 && !s->units[i].no_jump && !s->units[i].shutdown && s->units[i].jet_fuel >= 0)
                     rate = s->units[i].jet_fuel - sdt * 182.0f > 0 ? move_turn / 1024.0f * 90.0f * 2.0f : 0.0f;   /* the jets held (a
@@ -6274,16 +6274,15 @@ static float dos_thr_servo(float cur, float tgt, float ticks)
     if (labs(st) >= labs(d)) return (float)t / 1024.0f;
     return (float)(v + st) / 1024.0f;
 }
-/* the leg turn demand c[0xe] walking (GBL 0x28054..0x280ed): input = +0xc on the 1024 scale, spd = c[0xb] in cm/s; kv =
+/* the leg turn demand c[0xe] walking (GBL 0x28054..0x280ed): input = 16.16 value +0xc on the 1024 scale, spd = c[0xb] in cm/s; kv =
  * c[0xb] (16.16 cm/tick) / 10000 (idiv, toward zero; ~km/h): 0 when kv is 0 for a computer-run unit, or for the player
  * with the throttle gain c[0x2d] at 0 (immobile); else (input / 1024, toward zero in 16.16) x 90 x cos(min(80, kv) deg)
  * (the 2.29 table, 0x3b338). Airborne (object +0x80 bit 4): the autopilot on (c[0x30]) keeps the last demand, else 0 */
-float msim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev)
+float msim_leg_demand(int32_t input, float spd, int player, float gain, int airborne, int autopilot, float prev)
 {
     if (airborne) return autopilot ? prev : 0.0f;
-    const int32_t input_fixed = (int32_t)(input * 65536.0f);
     const int32_t speed_fixed = (int32_t)lrintf(spd * (65536.0f / 182.0f));
-    return (float)ground_leg_demand(input_fixed, speed_fixed, player && gain > 0.0f) / 65536.0f;
+    return (float)ground_leg_demand(input, speed_fixed, player && gain > 0.0f) / 65536.0f;
 }
 /* a whole-turn twist (a turret, GBL 0x2f1a9..0x2f1d3 then the servo 0x4a9d0): the value taken round to within 180 degrees
  * of the demand, then stepped toward it; returned within +-180 */
@@ -7318,6 +7317,9 @@ static int avoid_turn_side(int32_t dx, int32_t dz, int32_t heading)
     return angle < 0 ? 1 : -1;
 }
 
+/* GBL 0x2e030 and 0x2e13a truncate each turn increment to 16.16. */
+enum { AVOID_PROBE_TURN = 13421772, AVOID_FOLLOW_TURN = 26843545, AVOID_MAX_TURN = 0x3333333 };
+
 /* GBL 0x2deea stores a 16.16 speed factor, then floors the probe length. */
 static int32_t avoid_probe_length(int32_t vx, int32_t vz, int mech)
 {
@@ -7348,7 +7350,8 @@ static void avoid_probe_points(const float origin[3], int32_t heading, int32_t l
 static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float previous_turn, float previous_throttle)
 {
     world_actor *ac = &s->actors[i];
-    float x = (float)ac->mech.origin[0], z = (float)ac->mech.origin[2], accum = 0;
+    float x = (float)ac->mech.origin[0], z = (float)ac->mech.origin[2];
+    int32_t accum = 0;
     const int32_t heading = (int32_t)lrintf(ac->mech.heading * 65536.0f);
     int step, side = s->avoid_side[i];
     /* GBL 0x2de80 runs before the new steering and throttle are written.
@@ -7394,7 +7397,7 @@ static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float
                     float q0[3], q1[3];
                     int bclimb;
                     avoid_probe_points(origin, heading, length, -side, 1, (int32_t)lrintf(R) - 1, q0, q1);
-                    if (probe_engine_ex(s, i, q0, q1, 1, &bclimb, &ox, &oz) && !bclimb) accum += (float)side * 409.6f;
+                    if (probe_engine_ex(s, i, q0, q1, 1, &bclimb, &ox, &oz) && !bclimb) accum += side * AVOID_FOLLOW_TURN;
                 }
                 break;
             }
@@ -7403,14 +7406,14 @@ static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float
                 side = avoid_turn_side((int32_t)lrintf(ox - x), (int32_t)lrintf(oz - z),
                                        (int32_t)lrintf(ac->mech.heading * 65536.0f));
             }
-            accum += (float)side * 204.8f;
+            accum += side * AVOID_PROBE_TURN;
         }
     }
     s->avoid_side[i] = side;
     if (accum != 0) {
-        if (accum > 819.2f) accum = 819.2f;
-        if (accum < -819.2f) accum = -819.2f;
-        m->turn = accum;
+        if (accum > AVOID_MAX_TURN) accum = AVOID_MAX_TURN;
+        if (accum < -AVOID_MAX_TURN) accum = -AVOID_MAX_TURN;
+        m->turn = (float)accum / 65536.0f;
         m->throttle = step != 0 ? 0.25f : 1.0f;
         if (ac->unit_class == 6) m->turn = m->throttle = 0;
     }
@@ -7449,12 +7452,12 @@ static int attack_avoid_obstacles(void *context, ai_mind *mind, float bearing, f
  * away, follows the face and resumes toward the nav */
 int msim_player_avoid(msim *s, int32_t now, const float origin[3], float heading, float along, float across,
                      float throttle, int reverse, int immobile,
-                      float goal_err, float saved_thr, int *wrote, float *turn, float *thr)
+                      int32_t goal_err, float saved_thr, int *wrote, int32_t *turn, float *thr)
 {
     heading = fmodf(heading, 360.0f);   /* GBL 0x27915 stores the heading modulo one turn. */
     const int32_t yaw16 = (int32_t)lrintf(heading * 65536.0f);
     const float x = origin[0], z = origin[2], R = s->player_radius;
-    float accum = 0;
+    int32_t accum = 0;
     int step, side = s->pav_side;
     *wrote = 0;
     if (!s->terrain || immobile || (side == 0 && throttle == 0) || reverse) return 0;
@@ -7473,12 +7476,12 @@ int msim_player_avoid(msim *s, int32_t now, const float origin[3], float heading
         int climb, hit = probe_engine_ex(s, -1, p0, p1, 1, &climb, &ox, &oz);
         if (!hit) {
             if (step == 0) {
-                if (fabsf(goal_err) <= 1.0f) { s->pav_hit = 0; side = 0; }   /* on course: the side cleared */
+                if (abs(goal_err) <= 65536) { s->pav_hit = 0; side = 0; }   /* on course: the side cleared */
                 if (side != 0) {   /* the wall follow: 26.6 degrees back toward the goal from the side R - 1 cm out */
                     float q0[3], q1[3];
                     int bclimb;
                     avoid_probe_points(origin, yaw16, length, -side, 1, (int32_t)lrintf(R) - 1, q0, q1);
-                    if (probe_engine_ex(s, -1, q0, q1, 1, &bclimb, &ox, &oz) && !bclimb) accum += (float)side * 409.6f;
+                    if (probe_engine_ex(s, -1, q0, q1, 1, &bclimb, &ox, &oz) && !bclimb) accum += side * AVOID_FOLLOW_TURN;
                 }
             }
             break;
@@ -7488,17 +7491,17 @@ int msim_player_avoid(msim *s, int32_t now, const float origin[3], float heading
             side = avoid_turn_side((int32_t)lrintf(ox - x), (int32_t)lrintf(oz - z), yaw16);
             s->pav_hit = 1;
         }
-        accum += (float)side * 204.8f;
+        accum += side * AVOID_PROBE_TURN;
     }
     s->pav_side = side;
     if (accum != 0) {
-        if (accum > 819.2f) accum = 819.2f;
-        if (accum < -819.2f) accum = -819.2f;
+        if (accum > AVOID_MAX_TURN) accum = AVOID_MAX_TURN;
+        if (accum < -AVOID_MAX_TURN) accum = -AVOID_MAX_TURN;
         *wrote = 1; *turn = accum;
         *thr = step != 0 ? 0.25f : saved_thr;   /* 0x100 of the 0x400 full scale */
     }
     s->pav_next = now + 10;
-    if (getenv("MW2_PAV_TRACE")) fprintf(stderr, "pav %.2fs side %d hit %d steps %d turn %.1f len %.0f\n", s->now / 1000.0, side, s->pav_hit, step, (double)accum, (double)length);   /* TEST ONLY */
+    if (getenv("MW2_PAV_TRACE")) fprintf(stderr, "pav %.2fs side %d hit %d steps %d turn %.1f len %.0f\n", s->now / 1000.0, side, s->pav_hit, step, (double)accum / 65536.0, (double)length);   /* TEST ONLY */
     return accum != 0;
 }
 

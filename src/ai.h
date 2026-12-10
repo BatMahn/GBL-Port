@@ -233,9 +233,9 @@ void ai_leave_attack(ai_mind *m, int *flank_slots);
  * is in degrees, and side_free tests a 50 m sidestep (-1 left, +1 right). */
 void ai_missile_warning_gbl(ai_mind *m, const ai_view *v, float shooter_rel, int (*side_free)(void *ctx, int side), void *ctx,
                             unsigned (*roll)(void *ctx, unsigned limit), void *roll_ctx);
-/* The nav steering (GBL 0x22ce0, the AI's and the player's autopilot): err = bearing - heading in degrees (-180..180)
- * -> the leg input +0xc (819.2 = full), in whole degrees as DOS does */
-float ai_nav_turn(float err);
+/* The nav steering (GBL 0x22ce0, the AI's and the player's autopilot): err = bearing - heading in 16.16 degrees (-180..180)
+ * -> the 16.16 leg input +0xc, using the whole part of the error */
+int32_t ai_nav_turn(int32_t error);
 /* Evaluate the current state's rules and controls on the 182 Hz mission clock. */
 /* Returns the attack manoeuvre that issued controls this frame, or -1. */
 int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_ticks, int32_t now_tick);

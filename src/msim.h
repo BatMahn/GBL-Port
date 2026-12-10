@@ -405,12 +405,12 @@ void msim_test_power(msim *s, int actor, int up);   /* TEST ONLY: power an actor
 /* The player's autopilot obstacle avoidance (DOS 0x2db80 from the autopilot 0x24ca0; 3Dfx 0x100201c0 from 0x10015c00) with
  * the DOS probe's broad phase (0x3a745, see probe_engine): heading (deg), the velocity (cm/s along / across the heading),
  * the throttle input (fraction of full), reverse (input +0x2f), immobile (physics +0x88 == 0), the bearing error to the
- * nav (deg, wrapped), the saved throttle (+0x17a). Returns 1 while the avoidance steers (the autopilot then skips its nav
- * steering 0x229e0); when it wrote new inputs this check *wrote = 1 with *turn (input +0xc, of 1024) and *thr (input +8,
+ * nav (16.16 degrees, wrapped), the saved throttle (+0x17a). Returns 1 while the avoidance steers (the autopilot then skips its nav
+ * steering 0x229e0); when it wrote new inputs this check *wrote = 1 with *turn (16.16 input +0xc, of 1024) and *thr (input +8,
  * fraction of full); between its checks (every 10 ticks) the inputs are held. */
 int  msim_player_avoid(msim *s, int32_t now, const float origin[3], float heading, float along, float across,
                        float throttle, int reverse, int immobile,
-                       float goal_err, float saved_thr, int *wrote, float *turn, float *thr);
+                       int32_t goal_err, float saved_thr, int *wrote, int32_t *turn, float *thr);
 int  msim_test_probe(const msim *s, const float p0[3], const float p1[3], float *ox, float *oz);
 /* TEST ONLY: the units a shot step o..o+dv strikes (the shots' own test): 1 with the unit (-1 the player), the piece's
  * location (0 none) and the step fraction, 0 for none */
@@ -502,7 +502,7 @@ float msim_arm_pitch(const mech3d *mech, float pitch, int32_t range);
 float msim_dos_len(float x, float y, float z);   /* the DOS length (4 max + mid + min) / 4 */
 float msim_twist_round(float cur, float demand, float T, float ticks);   /* a turret's whole-turn twist step (GBL 0x2f1a9) */
 /* the leg turn demand walking, deg/s (GBL 0x28054, msim.c) */
-float msim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev);
+float msim_leg_demand(int32_t input, float spd, int player, float gain, int airborne, int autopilot, float prev);
 void msim_dos_horizontal_motion(int32_t heading, int32_t speed, int32_t ticks, int grounded, int keep_small,
                                 int32_t velocity[2], int32_t move[2]);
 /* Heading and thrust are 16.16, walk is the raw speed limit from the controller. */
