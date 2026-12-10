@@ -650,8 +650,15 @@ static int run_scene(prj_archive *a, const char *scene)
                          * convergence stays far out (0x10044847), so arm mounts wide of the eye (a Firemoth's at +-2.8 m) pass
                          * either side of a small target such as a 5.7 m training sphere aimed at its centre */
                         static const float SIDE[3] = {0.0f, 1.0f, -1.0f};
-                        float bb = at.brg * PI_F / 180.0f, off = SIDE[((int)(at.since / 2.0f)) % 3] * 250.0f;
-                        aim_at(&s, c[0] - cosf(bb) * off, c[1], c[2] + sinf(bb) * off);
+                        const int attempt = (int)(at.since / 0.5f);
+                        const float bb = at.brg * PI_F / 180.0f;
+                        const float height = g->mx[1] - g->mn[1];
+                        const int small = height <= 800.0f;
+                        const float off = SIDE[(small ? attempt : (int)(at.since / 2.0f)) % 3] * 250.0f;
+                        /* The muzzle is not at the aim origin. Try lower and
+                         * higher aim points on very small targets as well. */
+                        const float dy = small ? SIDE[(attempt / 3 + 2) % 3] * height * 0.25f : 0.0f;
+                        aim_at(&s, c[0] - cosf(bb) * off, c[1] + dy, c[2] + sinf(bb) * off);
                     }
                     s.player_aim_free = 1; s.player_attacks = 1;
                     if (at.since > 25.0f + (float)at.start_health / 40.0f) {
