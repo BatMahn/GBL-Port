@@ -3578,7 +3578,7 @@ static void draw_target_wire(const mech3d *m, int part_lo, int part_hi, float vi
 /* The DOS edition's scene (MW2.EXE): the palette - the mission's PALG chunk lists PAL record ids per time-of-day slot,
  * slot 0 the day's (0x4e870 -> 0x3eaa0; JACK: 54 = JACK_NI); the shading table - the planet's LTBL names the LUMA record
  * (JACK: 2, STANDARD); the light - the planet's LITE {+8 x, +12 y, +16 z, +20 ambient, +22 directional, +24 the distance
- * per darker level}. The time-of-day fades between slots are not reproduced. */
+ * per darker level}. */
 static float g_dos_lite[6] = {0, 20000, 0, 72, 0, 0};
 /* the planet's light object (LITO {i16 node}, GBL MW2.EXE 0x4f530 -> DAT_000a5924 / 592c): every frame 0x10490 -> 0x37210
  * puts that object's position (+0x34..+0x3c) in the view's light (+0x1c..+0x24) - unless a blast holds the light
@@ -3595,7 +3595,8 @@ static uint8_t g_dos_slotpal[20][768];
 static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day = 0, g_dos_group = -1, g_dos_evals;
 static float   g_dos_band;
 static uint8_t g_dos_from[768], g_dos_to[768], g_dos_cur[768];
-static int32_t g_dos_fade_t0, g_dos_fade_len, g_dos_next_eval;
+static int32_t g_dos_fade_pos, g_dos_fade_len, g_dos_next_eval;
+static int g_dos_amp, g_dos_tod_have, g_dos_palette_started;
 static void dos_apply_palette(glr *r, const uint8_t *p6)
 {
     r_target holder;
@@ -3610,57 +3611,64 @@ static void dos_apply_palette(glr *r, const uint8_t *p6)
         for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
     }
 }
-/* every 0x71c ticks: t = (T0 + clock / 182) % day; hour = day / 24; groups: night before 5 h, dawn 5-7, day 7-17, dusk
- * 17-19, night after; group -> slot {dawn 4, day 0, dusk 4, night 8} faded over {2730, 2730, 3640, 2730} ticks; the first
- * evaluation fades over 0x16c ticks from slot 0's palette. The fade is linear in the 6-bit values, truncated. */
-/* the DOS time of day's state (dos_tod_step) runs in every look - a live switch to DOS / ENHANCED finds the palette a
- * mission started there would have (g_dos_tod_have: g_dos_cur holds one); dos_time_of_day applies it in those looks */
-static int g_dos_tod_have;
-static int dos_tod_step(int32_t now_ms);
-static void dos_time_of_day(glr *r, int32_t now_ms) { if (dos_tod_step(now_ms) && g_tex_kind == 3) dos_apply_palette(r, g_dos_cur); }
-static int dos_tod_step(int32_t now_ms)   /* 1: a new palette in g_dos_cur */
+/* The DOS DAC advances once per frame (0x3f210). A fade's frame count
+ * uses the frame duration when it starts (0x3f280). */
+static void dos_palette_fade(int slot, int ticks, int frame_ticks, int after_draw)
 {
-    /* light amplification (0x10007a50, the DOS edition's palette): the scene palette fades to PALG slot 12 (INFRARED)
-     * over 0xb5 ticks and the day / night cycle stops (DAT_1007b060 = 0); off: back to the time of day's slot over the
-     * same 0xb5 ticks */
-    static int amp;
-    int want_amp = (g_vision & VISION_AMPLIFY) && g_dos_slot_ok[12];
-    if (want_amp != amp) {
-        static const int SLOT[4] = {4, 0, 4, 8};
-        amp = want_amp;
-        memcpy(g_dos_from, g_dos_evals ? g_dos_cur : g_dos_slotpal[0], 768);
-        memcpy(g_dos_to, amp ? g_dos_slotpal[12] : g_dos_slotpal[g_dos_group >= 0 ? SLOT[g_dos_group] : 0], 768);
-        g_dos_fade_t0 = now_ms; g_dos_fade_len = 0xb5 * 1000 / 182;
-        if (!g_dos_evals) g_dos_evals = 1;
+    if (!g_dos_slot_ok[slot]) return;
+    memcpy(g_dos_from, g_dos_cur, sizeof g_dos_from);
+    if (!g_dos_palette_started) {
+        /* The black source palette has a grayscale ramp in its last 16
+         * entries. The DAC remains black until the first step is written. */
+        for (int i = 0; i < 16; i++)
+            memset(g_dos_from + (240 + i) * 3, (i * 63 + 7) / 15, 3);
+        g_dos_palette_started = 1;
     }
-    if (amp) g_dos_next_eval = now_ms + 0x71c * 1000 / 182;   /* the cycle frozen */
-    if (!g_dos_day && !amp && g_dos_fade_len <= 0) return 0;
-    if (g_dos_day && now_ms >= g_dos_next_eval) {
-        static const int SLOT[4] = {4, 0, 4, 8}, TICKS[4] = {2730, 2730, 3640, 2730};
-        int tt = (g_dos_t0 + now_ms / 1000) % g_dos_day, H = g_dos_day / 24, grp;
-        grp = tt < 5 * H ? 3 : tt < 7 * H ? 0 : tt < 17 * H ? 1 : tt < 19 * H ? 2 : 3;
-        g_dos_next_eval = now_ms + 0x71c * 1000 / 182;
-        if (grp != g_dos_group && g_dos_slot_ok[SLOT[grp]]) {
-            memcpy(g_dos_from, g_dos_evals ? g_dos_cur : g_dos_slotpal[0], 768);
-            memcpy(g_dos_to, g_dos_slotpal[SLOT[grp]], 768);
-            g_dos_fade_t0 = now_ms;
-            g_dos_fade_len = (g_dos_evals ? TICKS[grp] : 0x16c) * 1000 / 182;
-            g_dos_group = grp;
-        }
-        g_dos_evals++;
-    }
-    if (g_dos_fade_len > 0) {
-        int32_t k = now_ms - g_dos_fade_t0;
-        int i;
-        if (k >= g_dos_fade_len) { k = g_dos_fade_len; }
-        for (i = 0; i < 768; i++) g_dos_cur[i] = (uint8_t)((int)g_dos_from[i] + ((int)g_dos_to[i] - (int)g_dos_from[i]) * k / g_dos_fade_len);
-        g_dos_tod_have = 1;
-        if (k >= g_dos_fade_len) g_dos_fade_len = 0;
-        return 1;
-    }
-    return 0;
+    memcpy(g_dos_to, g_dos_slotpal[slot], sizeof g_dos_to);
+    g_dos_fade_len = frame_ticks > 0 ? ticks / frame_ticks : 20;
+    if (g_dos_fade_len < 1) g_dos_fade_len = 1;
+    g_dos_fade_pos = after_draw ? -1 : 0;
 }
-/* the DOS renderer's mission data (every look: the time of day runs in all of them, dos_tod_step), read at the load;
+
+static void dos_time_of_day(glr *r, int32_t now_ms, int frame_ticks)
+{
+    static const int slots[4] = {4, 0, 4, 8}, fade_ticks[4] = {2730, 2730, 3640, 2730};
+    if (!g_dos_tod_have) return;
+    const int32_t tick = (int32_t)((int64_t)now_ms * 182 / 1000);
+    if (g_dos_fade_len > 0 && ++g_dos_fade_pos > 0) {
+        const int pos = g_dos_fade_pos, len = g_dos_fade_len;
+        for (int i = 0; i < (int)sizeof g_dos_cur; i++)
+            g_dos_cur[i] = (uint8_t)((int)g_dos_from[i] + ((int)g_dos_to[i] - (int)g_dos_from[i]) * pos / len);
+        if (g_tex_kind == 3) dos_apply_palette(r, g_dos_cur);
+        if (pos >= len) g_dos_fade_len = 0;
+    }
+    const int amp = (g_vision & VISION_AMPLIFY) && g_dos_slot_ok[12];
+    const int restore = g_dos_amp && !amp;
+    if (amp && !g_dos_amp) dos_palette_fade(12, 0xb6, frame_ticks, 0);
+    g_dos_amp = amp;
+    if (g_dos_day <= 0) {
+        if (restore) dos_palette_fade(0, 0xb6, frame_ticks, 1);
+        return;
+    }
+    if (restore) g_dos_next_eval = 0;
+    /* The original waits two frames before the first day/night evaluation.
+     * It evaluates again every 0x71c ticks (0x15090). */
+    if (g_dos_evals < 2) {
+        g_dos_evals++;
+        return;
+    }
+    if (tick < g_dos_next_eval) return;
+    g_dos_next_eval = tick + 0x71c;
+    if (amp) return;
+    const int tt = (int)(((int64_t)g_dos_t0 + tick / 182) % g_dos_day), hour = g_dos_day / 24;
+    const int group = tt < 5 * hour ? 3 : tt < 7 * hour ? 0 : tt < 17 * hour ? 1 : tt < 19 * hour ? 2 : 3;
+    if (group != g_dos_group || restore) {
+        const int duration = g_dos_group < 0 ? 0x16c : restore ? 0xb6 : fade_ticks[group];
+        dos_palette_fade(slots[group], duration, frame_ticks, 1);
+        g_dos_group = group;
+    }
+}
+/* The DOS renderer's mission data, read at the load.
  * dos_scene applies it (the DOS and ENHANCED looks: the palette, LUMA table) */
 static int     g_dos_pal_id = -1, g_dos_have_luma;
 static uint8_t g_dos_luma[4096];
@@ -3673,7 +3681,9 @@ static void dos_scene_data(prj_archive *ma, const char *mission)
     int have_luma = 0;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
     g_dos_day = 0; g_dos_group = -1; g_dos_evals = 0; g_dos_band = 36; g_dos_next_eval = 0; g_dos_fade_len = 0; g_dos_t0 = 0;
-    g_dos_tod_have = 0;
+    g_dos_amp = g_dos_tod_have = g_dos_palette_started = 0;
+    memset(g_dos_slot_ok, 0, sizeof g_dos_slot_ok);
+    memset(g_dos_cur, 0, sizeof g_dos_cur);
     g_lito_node = -1; g_lito_have_off = 0;
     if (bwd_mission_load(ma, name, &bm) == 0) {
         for (k = 0; k < bm.record_count; k++)
@@ -4651,7 +4661,12 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         if (ti_sky_path(tsky) == 0 && skygnd_ti_lookup(tsky, mission, &st) == 0) { g_ti_anim[0] = st.anim[0]; g_ti_anim[1] = st.anim[1]; }
     }
     look_scene(r, &m, ma, ta, ati, rec, mission, camo, clan);
-    if (dos_tod_step(0) && ati == 3) dos_apply_palette(r, g_dos_cur);   /* the time of day's first evaluation */
+    g_dos_tod_have = g_world && g_sim_ok && g_pl_ok && g_dos_slot_ok[0];
+    if (g_dos_tod_have && g_dos_day <= 0) {
+        memcpy(g_dos_cur, g_dos_slotpal[0], sizeof g_dos_cur);
+        g_dos_palette_started = 1;
+    }
+    if (g_dos_tod_have && ati == 3) dos_apply_palette(r, g_dos_cur);
     if (g_view && ati == 3) {
         g_view->dos_tc = g_dos_tc;
         if (g_dos_tc) enhanced_fog(mission, g_view);
@@ -4754,7 +4769,7 @@ static int titanium_open(int on)
  * made anew), the scene's texture tables, the DOS renderer's tables and palette, the world layer (as it stands now:
  * wrecks, moved parts), sky, ground, fog, lights, the Titanium tables, world models, unit models, pool models, effect
  * frames and the HUD's palette. The state that runs on with time in one look only is kept in every look, so a switch finds
- * it as a mission started there would have it: the DOS time of day (dos_tod_step), TITANIUM's cloud drift (g_ti_scroll),
+ * it as a mission started there would have it: the DOS time of day (dos_time_of_day), TITANIUM's cloud drift (g_ti_scroll),
  * its light amplification fade (world_fade) and missile smoke (ti_particles). What feeds the simulation keeps the start
  * look's value (g_sim_kind). Done between two frames (look_apply at the frame's start); gblport.cfg renderer= is written
  * too, so the next mission and the shell take the new look. */
@@ -7497,7 +7512,7 @@ int main(int argc, char **argv)
                 if (!g_mm_depth && !g_paused) player_messages();   /* heat, shutdown, criticals: messages + voices */
                 if (!g_mm_depth && !g_paused) flash_upkeep();   /* the red palette flash */
                 target_upkeep();   /* the sim drops destroyed targets (0x10016280 / 0x10046a90), HUD or not */
-                if (g_tex_kind == 3) dos_time_of_day(r, g_sim.now);   /* DOS: the time-of-day palette */
+                if (frame_ms > 0) dos_time_of_day(r, g_sim.now, g_mission_frame_ticks);
                 if (g_sim.ending && !g_end_announced) {
                     /* the outcome is a radio line with its text (msim -> on_radio_msg, GBL 0x165e0) */
                     g_end_announced = 1;
