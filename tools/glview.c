@@ -641,17 +641,26 @@ static prj_archive *g_ma;
  * full model's skeleton (mech3d_use_skeleton), so a level of detail is posed exactly as the full model. */
 static int g_lodq = 1;
 static float g_dos_b8;   /* the main view's +0xb8 / 65536 (0x3f9e0), set before each draw (the DOS renderer's looks) */
-/* The look as the SIMULATION sees it: the mission's start look (3 the DOS archive - DOS / ENHANCED, 5 TITANIUM), fixed for
- * the mission. Two look-dependent values feed the simulation: the unit placement mech3d_dos_hips (the DOS renderer's
- * hips without their OBJ offset: every pose the shots, probes, eye and mounts use) and the levels of detail of the
- * collision list (msim collision_lods: GBL 0x37fa0 takes the DOS view's +0xb8, the 3D engines the 640 reference) -
- * a live switch of the look (look_rebuild) keeps both as the mission started, so the game plays on exactly as it was;
- * the switched look draws the units at those poses and levels (MW2_TEST_SIM_LOOK=dos|titanium: TEST ONLY, a run in
- * one look with the other's simulation - the reference of the switch's frames) */
+/* All looks use the DOS poses and collision detail. The drawing side can
+ * use a different intermediate size without changing which pieces can be hit.
+ * MW2_TEST_SIM_LOOK=titanium can still select the old test geometry. */
 static int   g_sim_kind = 3;
-static float g_sim_b8;   /* g_dos_b8 for the simulation (g_sim_kind 3) */
+static float g_sim_b8;   /* the simulation view's +0xb8 in world units */
 static Uint32 g_clock_skip;   /* ms the look switches took (SDL_GetTicks): not game time (the frame's dt, the sky drift) */
 static struct { mech3d m[4]; int ok[4], tried; char skel[17]; } g_alod[65];   /* [64]: the player (the satellite map) */
+/* MW2.EXE 0x3f9e0: clamped Q16 horizontal zoom times half the viewport
+ * width, divided by DISPLAY DETAIL quality times 160. VGA pixels are taller. */
+static float dos_lod_scale(int w, int h, float vfov, int vga)
+{
+    const double aspect = vga ? 5.0 / 6.0 : 1.0;
+    const double zoom = (double)h / (tan((double)vfov * 3.14159265358979 / 360.0) * w * aspect);
+    int64_t z16 = (int64_t)(zoom * 65536.0 + 0.5);
+    const int hw = (w >> 1) < 512 ? (w >> 1) : 512;   /* original maximum: 1024 pixels */
+    if (z16 > 0x100000) z16 = 0x100000;
+    if (z16 < 0x8000) z16 = 0x8000;
+    return (float)((z16 * hw) / (g_lodq * 160)) / 65536.0f;
+}
+
 static mech3d *actor_lod(int k, const mech3d *full, const char *skel, float dist)
 {
     float a0 = g_dos_b8 > 0 ? g_dos_b8 : 2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;
@@ -7578,7 +7587,7 @@ int main(int argc, char **argv)
                 /* the levels of detail are the simulation's (msim collision_lods: GBL 0x37fa0, base DOS 0x37580 - a unit is hit
                  * as it is drawn): this frame's camera for its next step */
                 memcpy(g_sim.cam_eye, v.eye, sizeof g_sim.cam_eye);
-                g_sim.cam_a0 = g_sim_b8 > 0 ? g_sim_b8 : 2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;   /* (the last frame's view; before the first, the 640 reference) */
+                g_sim.cam_a0 = g_sim_b8 > 0 ? g_sim_b8 : 2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;   /* (the last frame's view) */
                 g_sim.cam_ok = 1;
                 for (k = 0; k < g_actor_count; k++) total += g_actors[k].mech.part_count;
                 if (show_pl || (g_cockpit && g_pl_ok)) total += g_pl.part_count + (g_plpit_ok ? g_plpit.part_count : 0);
@@ -8376,21 +8385,10 @@ int main(int argc, char **argv)
             obj_sounds(&v);   /* GBL 0x362af runs the object tasks after the controllers and camera. */
         if (g_world) scene_anim(r);
         if (v.free_cam && w > 1 && h > 0 && v.vfov > 0 && (g_tex_kind == 3 || g_sim_kind == 3)) {
-            /* the view's +0xb8 for the levels of detail (GBL MW2.EXE 0x3f9e0: zoom 16.16 (clamped 0x8000..0x100000) x half
-             * the width, / (DISPLAY DETAIL's quality x 160)): 0x37fa0 (msim collision_lods) takes 3600 / 8500 / 22500 x it -
-             * 72 / 170 / 450 m at 640 wide, 115 / 272 / 720 m at 1024. The DOS renderer's looks only: TITANIUM keeps the 3D
-             * editions' 640 reference (camera +0xa0, 0x1002f740) */
-            double zoom = ((double)h * 0.5 / tan((double)v.vfov * 3.14159265358979 / 360.0)) / ((double)w * 0.5) * 65536.0;
-            int64_t z16 = (int64_t)(zoom + 0.5);
-            if (z16 > 0x100000) z16 = 0x100000;
-            if (z16 < 0x8000) z16 = 0x8000;
-            /* the half width capped at the original's widest mode (1024 x 768: 512), as the near plane is (glr.c u_dos_near):
-             * beyond it the distances kept growing (2560 wide: a mech's second model out to 680 m where DOS at 1024
-             * shows its third from 720 m), and the collision list's levels with them */
-            const int64_t hw = (w >> 1) < 512 ? (w >> 1) : 512;
-            const float b8 = (float)((z16 * hw) / (int64_t)(g_lodq * 160)) / 65536.0f;
-            if (g_tex_kind == 3) g_dos_b8 = b8;   /* the drawn levels of detail (actor_lod): the look's */
-            if (g_sim_kind == 3) g_sim_b8 = b8;   /* the simulation's (collision_lods): the mission's start look's */
+            const float b8 = dos_lod_scale(w, h, v.vfov, v.dos_vga);
+            if (g_tex_kind == 3) g_dos_b8 = b8;
+            if (g_sim_kind == 3)
+                g_sim_b8 = (g_render_w == 320 && !v.dos_vga) ? dos_lod_scale(320, 200, v.vfov, 1) : b8;
         }
         if (getenv("MW2_TEST_SPARSE") && g_auto_on) {   /* TEST ONLY: draw the pixels only of the frames MW2_SHOT / the autopilot write */
             const char *q = getenv("MW2_SHOT");

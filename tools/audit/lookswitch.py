@@ -177,7 +177,9 @@ def run(opt, shim, scene, look, tag, extra, shots):
     d = os.path.join(opt.out, scene)
     os.makedirs(d, exist_ok=True)
     cfg = os.path.join(d, tag + ".cfg")
-    with open(cfg, "w") as f: f.write("game=%s\naa=0\n" % opt.game)
+    with open(cfg, "w") as f:
+        f.write("game=%s\naa=0\n" % opt.game)
+        if opt.render: f.write("render=%s\n" % opt.render)
     e, args = env_for(look, opt.game, cfg)
     e.update(extra)
     e["LD_PRELOAD"] = shim + (" " + opt.tracker if tag == "REP" and getattr(opt, "tracker", None) else "")
@@ -301,6 +303,8 @@ def main():
     ap.add_argument("--switch", default="2:titanium,4:enhanced,6:dos", help="t:look,... (autopilot seconds)")
     ap.add_argument("--secs", type=float, default=8.0)
     ap.add_argument("--size", default="640x480")
+    ap.add_argument("--render", choices=("320x200", "640x480", "1024x768"),
+                    help="fixed mission render resolution inside the window")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "lookswitch"))
     ap.add_argument("--timeout", type=int, default=1800)
