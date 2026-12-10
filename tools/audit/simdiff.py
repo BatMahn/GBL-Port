@@ -2543,7 +2543,7 @@ def contact_partner(rep, rnd, n):
     e = gblemu.Emu()
     contact = lib('msim').shim_contact_partner
     I3, I4, I6 = (ctypes.c_int32 * k for k in (3, 4, 6))
-    contact.argtypes = (I6, I3, I4, I3)
+    contact.argtypes = (I6, I3, I4, ctypes.c_int32, ctypes.c_int32, I6)
     units = [e.alloc(0x200) for _ in range(3)]
     controls = [e.alloc(0x200) for _ in units]
     own = controls[0]
@@ -2555,12 +2555,16 @@ def contact_partner(rep, rnd, n):
         e.w32(unit + 0x20, control)
         e.w32(unit + 0x7c, -1)
         e.w32(control, unit)
-        e.w32(control + 0xec, 715 if i == 0 else 15000)
-
-    for i in range(n):
+    radii = ((715, 15000), (600, 690), (410, 410))
+    for i in range(n * len(radii)):
+        player_radius, other_radius = radii[(i // n) % len(radii)]
+        reach = player_radius + other_radius
+        for j, control in enumerate(controls):
+            e.w32(control + 0xec, player_radius if j == 0 else other_radius)
         after = (3000, 15000, -1000)
-        near = tuple(c + rnd.randint(-1000, 1000) for c in after)
-        far = (after[0] + (9000 if i % 3 != 2 else 20000), after[1] + 400, after[2] - 2500)
+        near = tuple(c + rnd.randint(-reach // 3, reach // 3) for c in after)
+        offset = reach * 2 // 3 if i % 3 != 2 else reach * 2
+        far = (after[0] + offset, after[1] + 400, after[2] - 100)
         centres = (near + far) if i % 3 == 1 else (far + near)
         velocities = tuple(rnd.randint(-32, 32) * 65536 for _ in range(4))
         for k, value in enumerate(after):
@@ -2574,10 +2578,11 @@ def contact_partner(rep, rnd, n):
         dos_hit = e.call(0x20320, eax=own, edx=dest, ebx=dest + 4, ecx=dest + 8, stack=(found,))
         partner = units.index(e.r32(found)) - 1 if dos_hit else -2
         expected = tuple(e.rs32(own + 0xf8 + 4 * k) for k in range(3))
-        rebound = I3()
-        hit = contact(I6(*centres), I3(*after), I4(*velocities), rebound)
-        rep.check((hit, tuple(rebound)) == (partner, expected),
-                  'centres %s: dos %s/%s port %s/%s' % (centres, partner, expected, hit, tuple(rebound)))
+        expected += tuple(e.rs32(dest + 4 * k) for k in range(3))
+        state = I6()
+        hit = contact(I6(*centres), I3(*after), I4(*velocities), player_radius, other_radius, state)
+        rep.check((hit, tuple(state)) == (partner, expected),
+                  f'centres {centres}, radii {player_radius}, {other_radius}: DOS {partner, expected} port {hit, tuple(state)}')
 
 
 @test

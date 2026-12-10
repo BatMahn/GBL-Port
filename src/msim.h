@@ -440,11 +440,10 @@ float msim_ground_n(const msim *s, float x, float z, float y, float *n);
 int  msim_can_step(const msim *s, float x0, float z0, float x, float z, float y);
 int  msim_wreck_scattered(const msim *s, int k);
 int  msim_wreck_move(msim *s, int k, mech3d *mech, float velocity[2], int32_t ticks);
-/* Mech-mech contact (engine 0x1000ba20): every unit is a sphere (MGEO radius, centred centre_h above the feet). A move of
- * unit `self` (-1 the player) from centre p0 to centre p1 touches another unit when the centres come closer than
- * r1 + r2 and closer than before. Returns the unit touched (-1 the player, else an actor; -2 none) with the contact normal
- * n (from its centre toward p1, unit length), its centre c, r1 + r2 (*rr) and its velocity ov (cm/tick). */
-int  msim_unit_contact(const msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
+/* DOS 0x20320 tests the destination centre p1 against unit spheres (MGEO radius).
+ * Returns the first contact in unit order (-1 player, -2 none), with its centre c,
+ * sum of radii rr, normal n and velocity ov in cm/tick. */
+int  msim_unit_contact(const msim *s, int self, const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
 int  msim_can_step_hr(const msim *s, float x0, float z0, float x, float z, float y, float H, float R);   /* H centre height, R contact radius (MGEO) */
 /* the same in 3D: the move also rises / falls by dy (an airborne unit's frame, combat_jets_dy; engine 0x10019310 ->
  * 0x1000b5e0 tests the whole (x, y, z) segment, extended by (1 - |u.y|) R + |u.y| H) */

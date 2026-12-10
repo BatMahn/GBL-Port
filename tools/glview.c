@@ -5036,7 +5036,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
         }
         float fx = g_pl_frac[0], fz = g_pl_frac[1];   /* the sub-cm rest of the last move, used once */
         g_pl_frac[0] = g_pl_frac[1] = 0;
-        int large_contact = 0;
+        int dos_unit_contact = 0;
         float dy_sub = g_pl_imp3 ? g_pl_vy3 * dt * 182.0f : g_pl_dt > 0.0f ? g_pl_dy_frame * dt / g_pl_dt : 0.0f;
         {   /* mech-mech contact in 3D, as the AI's (msim.c; engine 0x1000ba20 spheres, 0x1000c160 / 0x1000c1f0):
              * landing on top of a mech (normal y above 0.7071, feet within 10 m of the terrain) sets the player
@@ -5050,19 +5050,19 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
             float ch = g_sim.player_centre_h, x0 = (float)g_pl.origin[0], z0 = (float)g_pl.origin[2];
             float p0[3] = {x0, g_sim.player_unit.y + ch + g_pl_dy_done, z0}, p1[3] = {nx, p0[1] + dy_sub, nz};
             float n[3], c[3], rr = 0, ov[3], sv[3] = {(sinf(h) * g_pl_speed + cosf(h) * g_pl_across) / 182.0f, vy, (cosf(h) * g_pl_speed - sinf(h) * g_pl_across) / 182.0f};
-            int hit = g_sim_ok && tests ? msim_unit_contact(&g_sim, -1, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
+            int hit = g_sim_ok && tests ? msim_unit_contact(&g_sim, -1, p1, n, c, &rr, ov) : -2, pushout = 0;
             g_sim.player_vel[0] = sv[0]; g_sim.player_vel[1] = sv[1]; g_sim.player_vel[2] = sv[2];
             /* set down inside the sphere of the mech it landed on (contact < -2): the move ends inside it, whatever
              * its direction - the engine's push-out (0x1000ba20) */
             if (hit == -2 && g_sim_ok && tests && g_pl_contact < -2 && msim_unit_inside(&g_sim, -1, -g_pl_contact - 3, p1, n, c, &rr, ov)) { hit = -g_pl_contact - 3; pushout = 1; }
             if (hit >= 0) {
                 /* GBL 0x27479 retries the projected move. Scenery cancels the move. */
-                const int large = g_sim.radius && g_sim.radius[hit] >= 5000.0f && !pushout;
+                const int dos_contact = !pushout;
                 float projected[3];
-                const int refused = large ? msim_unit_contact_retry(&g_sim, -1, p0, p1, c, rr, ch, projected)
+                const int refused = dos_contact ? msim_unit_contact_retry(&g_sim, -1, p0, p1, c, rr, ch, projected)
                                           : msim_contact_retest(p1, c, rr, NULL);
                 const float vx2 = refused ? 2.0f : 1.0f;
-                large_contact = large;
+                dos_unit_contact = dos_contact;
                 touched = 1;
                 /* GBL 0x21a80: the player in contact (+0xa8) with an enemy unit (+0x7c, alliance 1 by 0x2b5c0) is recorded
                  * as attacking it (0x23970) - as a hit is */
@@ -5070,7 +5070,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                 /* the engine's speeds (0x1000ba20 copies the other's z velocity over its own): damage at
                  * |(dvx, dvy)|, bounce at half |(dvx, dvy, the other's vz)|, at least 1 cm/tick */
                 float dvx = sv[0] - ov[0], dvy = sv[1] - ov[1], sp = msim_dos_len(dvx, dvy, 0.0f), bs = 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);   /* damage: GBL 0x20ae0's DOS length */
-                if (large) {
+                if (dos_contact) {
                     float attempted[3] = {sv[0], vy, sv[2]};
                     if (!g_pl_imp3 && g_pl_dt > 0.0f)
                         attempted[1] = vy + (g_pl_end_vy - vy) * (dt / g_pl_dt);
@@ -5078,9 +5078,9 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                     bs = msim_contact_bounce_speed(attempted, ov);
                 }
                 float py = c[1] + n[1] * rr - ch, hl = sqrtf(n[0] * n[0] + n[2] * n[2]);
-                const float contact_x = large ? projected[0] : c[0] + n[0] * rr;
-                const float contact_z = large ? projected[2] : c[2] + n[2] * rr;
-                if (large) py = projected[1] - ch;
+                const float contact_x = dos_contact ? projected[0] : c[0] + n[0] * rr;
+                const float contact_z = dos_contact ? projected[2] : c[2] + n[2] * rr;
+                if (dos_contact) py = projected[1] - ch;
                 float gnd = msim_ground(&g_sim, contact_x, contact_z, py + ch);   /* 0x10010080 at the centre */
                 if (n[1] > 0.70710677f && py - gnd < 1000.0f && py - gnd > -10000.0f) {   /* landed on it (0x10019c4e) */
                     /* the engine: projected onto the sphere (0x1000ba20), the feet taken as 1 cm under the terrain
@@ -5115,8 +5115,8 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                          * at -30 % speed (ASSUMED). Walking, the velocity's part across the heading is kept too
                          * (g_pl_across), as are the projection's fractions of a cm (g_pl_frac) */
                         float rp = air || pushout ? rr + 1.0f : rr;   /* walking: onto the sphere itself (0x1000ba20) */
-                        float gx = large ? contact_x : c[0] + n[0] * rp;
-                        float gz = large ? contact_z : c[2] + n[2] * rp;
+                        float gx = dos_contact ? contact_x : c[0] + n[0] * rp;
+                        float gz = dos_contact ? contact_z : c[2] + n[2] * rp;
                         if (bs < 1.0f) bs = 1.0f;
                         bs *= vx2;
                         g_pl.origin[0] = (int32_t)lrintf(gx); g_pl.origin[2] = (int32_t)lrintf(gz);
@@ -5126,7 +5126,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                         /* the projection is in 3D (0x1000ba20): walking too the centre goes to the sphere's surface,
                          * lifted by n.y x the penetration (or lowered: back on the ground) - with the velocity's n.y
                          * part a small hop when the other's centre is lower */
-                        g_sim.player_unit.y = large ? py : c[1] + n[1] * rp - ch;
+                        g_sim.player_unit.y = dos_contact ? py : c[1] + n[1] * rp - ch;
                         g_sim.player_unit.ground = msim_ground(&g_sim, gx, gz, g_sim.player_unit.y + ch);
                         if (g_sim.player_unit.y < g_sim.player_unit.ground) g_sim.player_unit.y = g_sim.player_unit.ground;
                         g_sim.player_unit.vy = g_sim.player_unit.y <= g_sim.player_unit.ground + 1.0f ? 0.0f : n[1] * bs;   /* on the ground: vy 0 */
@@ -5139,7 +5139,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                         }
                     }
                 }
-                if (large) {
+                if (dos_contact) {
                     /* The contact has already placed the player and assigned its end velocity. */
                     g_pl_dy_done = dy_sub = 0;
                     g_pl_vy3 = g_sim.player_unit.vy;
@@ -5150,7 +5150,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
             } else g_pl_contact = -2;
         }
         /* tested airborne too, in 3D (0x10019310 runs 0x1000b5e0 on every move with the frame's vertical part) */
-        if (!tests || large_contact || msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz, g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius)) {
+        if (!tests || dos_unit_contact || msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz, g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius)) {
             g_pl_dy_done += dy_sub;
             g_pl.origin[0] = (int32_t)lrintf(nx);
             g_pl.origin[2] = (int32_t)lrintf(nz);

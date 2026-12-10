@@ -275,7 +275,7 @@ int shim_reciprocal_flight_contact(int partner, const int32_t attempted_velocity
     const float point[3] = {0, 25000, 0};
     float centre[3], normal[3], radius, other[3];
     for (int axis = 0; axis < 3; axis++) minds[0].flight_attempt[axis] = (float)attempted_velocity[axis] / 65536.0f;
-    const int hit = msim_unit_contact(&sim, 1, point, point, normal, centre, &radius, other);
+    const int hit = msim_unit_contact(&sim, 1, point, normal, centre, &radius, other);
     if (hit >= 0) for (int axis = 0; axis < 3; axis++) velocity[axis] = (int32_t)(other[axis] * 65536.0f);
     return hit;
 }
@@ -893,7 +893,7 @@ int shim_class2_contact(const int32_t *before, const int32_t *after, const int32
     float normal[3], contact[3], velocity[3], sum;
     actor.mech.origin[0] = centre[0];
     actor.mech.origin[2] = centre[2];
-    if (msim_unit_contact(&sim, -1, p0, p1, normal, contact, &sum, velocity) != 0) return 0;
+    if (msim_unit_contact(&sim, -1, p1, normal, contact, &sum, velocity) != 0) return 0;
     float incoming[3], other_velocity[3], projected[3];
     for (int i = 0; i < 3; i++) {
         incoming[i] = (float)attempted[i] / 65536.0f;
@@ -935,14 +935,15 @@ int shim_contact_retry(const int32_t *before, const int32_t *after, int scenery,
     return refused;
 }
 
-int shim_contact_partner(const int32_t *centres, const int32_t *after, const int32_t *velocities, int32_t *bounce)
+int shim_contact_partner(const int32_t *centres, const int32_t *after, const int32_t *velocities,
+                         int32_t player_radius, int32_t other_radius, int32_t state[6])
 {
     combat_unit units[2] = {{0}, {0}};
     world_actor actors[2] = {{0}, {0}};
     ai_mind minds[2] = {{0}, {0}};
-    float radii[2] = {15000.0f, 15000.0f}, across[2], centre_h[2] = {0};
+    float radii[2] = {(float)other_radius, (float)other_radius}, across[2], centre_h[2] = {0};
     msim sim = {.units = units, .actors = actors, .minds = minds, .actor_count = 2,
-                .player_radius = 715.0f, .radius = radii, .across = across, .centre_h = centre_h};
+                .player_radius = (float)player_radius, .radius = radii, .across = across, .centre_h = centre_h};
     const float p1[3] = {(float)after[0], (float)after[1], (float)after[2]};
     float normal[3], contact[3], velocity[3], sum;
     for (int i = 0; i < 2; i++) {
@@ -952,12 +953,16 @@ int shim_contact_partner(const int32_t *centres, const int32_t *after, const int
         across[i] = (float)velocities[2 * i] * 182.0f / 65536.0f;
         minds[i].speed = (float)velocities[2 * i + 1] * 182.0f / 65536.0f;
     }
-    const int hit = msim_unit_contact(&sim, -1, p1, p1, normal, contact, &sum, velocity);
+    const int hit = msim_unit_contact(&sim, -1, p1, normal, contact, &sum, velocity);
     if (hit >= 0) {
         const float stopped[3] = {0};
         const int32_t speed = (int32_t)(msim_contact_bounce_speed(stopped, velocity) * 65536.0f);
-        for (int i = 0; i < 3; i++)
-            bounce[i] = (int32_t)projectile_mul_round((int32_t)(normal[i] * 65536.0f), speed);
+        float projected[3];
+        msim_contact_retest(p1, contact, sum, projected);
+        for (int i = 0; i < 3; i++) {
+            state[i] = (int32_t)projectile_mul_round((int32_t)(normal[i] * 65536.0f), speed);
+            state[i + 3] = (int32_t)projected[i];
+        }
     }
     return hit;
 }

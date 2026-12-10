@@ -34,7 +34,6 @@ static float startup_ready_at(int32_t now, unsigned delay)
 #include <ctype.h>
 #include <limits.h>
 
-#define DOS_LARGE_CONTACT_RADIUS 5000.0f
 
 #include "bwd.h"
 
@@ -2458,7 +2457,7 @@ int msim_wreck_move(msim *s, int k, mech3d *mech, float velocity[2], int32_t tic
     float normal[3], centre[3], reach, other_velocity[3];
     const float ground = msim_ground(s, to[0], to[2], to[1]);
     if (!u->intact_out &&
-        (msim_unit_contact(s, k, from, to, normal, centre, &reach, other_velocity) != -2 ||
+        (msim_unit_contact(s, k, to, normal, centre, &reach, other_velocity) != -2 ||
          !msim_can_move(s, x, z, to[0], to[2], feet, dy, height, radius) ||
          (feet + dy < ground && vy < -0x56276 / 65536.0f))) {
         scatter_wreck(s, k, mech);
@@ -2565,7 +2564,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
             else if (s->contact_acc) s->contact_acc[i] = 0;
             for (;;) {
                 int touched = 0;
-                int tested_large_contact = 0;
+                int tested_unit_contact = 0;
                 if (cm) {
                     if (s->contact_acc[i] < 1.0f / 30.0f - 1e-5f) break;
                     s->contact_acc[i] -= 1.0f / 30.0f;
@@ -2704,7 +2703,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                         float n[3], c[3], rr = 0, ov[3];
                         float sv[3] = {(sh * spd + chd * side) / 182.0f, vy, (chd * spd - sh * side) / 182.0f};
                         if (flyer) memcpy(m->flight_attempt, sv, sizeof sv);
-                        int hit = tests ? msim_unit_contact(s, i, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
+                        int hit = tests ? msim_unit_contact(s, i, p1, n, c, &rr, ov) : -2, pushout = 0;
                         /* set down inside the sphere of the unit it landed on (bump_with < 0): this frame's move ends inside it
                          * whatever its direction - the engine's push-out (0x1000ba20 tests only that the end is inside) */
                         if (hit == -2 && tests && s->bump_with && s->bump_with[i] < 0 && msim_unit_inside(s, i, -s->bump_with[i] - 2, p1, n, c, &rr, ov)) {
@@ -2712,27 +2711,24 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                         }
                         if (hit != -2) {
                             if (flyer) m->flight_contact = hit;
-                            /* A refused retry doubles the first rebound. A large-unit
-                             * retry can cross scenery, which cancels the projection. */
-                            const int large = !pushout &&
-                                (s->radius[i] >= DOS_LARGE_CONTACT_RADIUS ||
-                                 (hit == -1 ? s->player_radius : s->radius[hit]) >= DOS_LARGE_CONTACT_RADIUS);
-                            if (flyer && large) m->flight_attempt[2] = ov[2];   /* GBL 0x206e9; later contacts see the copied Z. */
+                            /* Retry the projected move against units and scenery. */
+                            const int dos_contact = !pushout;
+                            if (flyer && dos_contact) m->flight_attempt[2] = ov[2];   /* GBL 0x206e9; later contacts see the copied Z. */
                             float projected[3];
                             const float height = flyer ? s->fly_y[i] : ch;
-                            const int refused = large ? msim_unit_contact_retry(s, i, p0, p1, c, rr, height, projected)
+                            const int refused = dos_contact ? msim_unit_contact_retry(s, i, p0, p1, c, rr, height, projected)
                                                       : msim_contact_retest(p1, c, rr, NULL);
                             const float vx2 = refused ? 2.0f : 1.0f;
-                            tested_large_contact = large;
+                            tested_unit_contact = dos_contact;
                             touched = 1;
                             /* the engine's speeds (0x1000ba20): it copies the other's z velocity over its own (+0x108) before
                              * 0x1000c160 takes the difference, so the damage speed is |(dvx, dvy)|; the bounce is half of
                              * |(dvx, dvy, the other's vz)|, at least 1 cm/tick */
                             float dvx = sv[0] - ov[0], dvy = sv[1] - ov[1], dv = oct_len(dvx, dvy, 0.0f);   /* GBL 0x20ae0: the DOS length */
-                            float bs = large ? msim_contact_bounce_speed(sv, ov) : 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);
-                            float px = large ? projected[0] : c[0] + n[0] * rr;
-                            float py = (large ? projected[1] : c[1] + n[1] * rr) - ch;
-                            float pz = large ? projected[2] : c[2] + n[2] * rr;
+                            float bs = dos_contact ? msim_contact_bounce_speed(sv, ov) : 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);
+                            float px = dos_contact ? projected[0] : c[0] + n[0] * rr;
+                            float py = (dos_contact ? projected[1] : c[1] + n[1] * rr) - ch;
+                            float pz = dos_contact ? projected[2] : c[2] + n[2] * rr;
                             float gnd = msim_ground(s, px, pz, py + ch);   /* 0x10010080 at the centre */
                             if (getenv("MW2_CONTACT_TRACE")) fprintf(stderr, "contact %.2fs actor %d -> %d n %.2f %.2f %.2f dv %.2f feet %.0f above %.0f air %d\n", s->now / 1000.0, i, hit, n[0], n[1], n[2], dv, py, py - gnd, (int)air);
                             if (!flyer && n[1] > 0.70710677f && py - gnd < 1000.0f && py - gnd > -10000.0f) {   /* landed on it (0x10019c4e) */
@@ -2747,7 +2743,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                                 s->units[i].y = s->units[i].ground; s->units[i].vy = 0;
                                 if (s->air_speed) s->air_speed[i] = 0;
                                 m->speed = spd = (n[0] * sh + n[2] * chd) * bs * 182.0f;
-                                if (large && s->across) s->across[i] = (n[0] * chd - n[2] * sh) * bs * 182.0f;
+                                if (dos_contact && s->across) s->across[i] = (n[0] * chd - n[2] * sh) * bs * 182.0f;
                                 if (s->bump_with) s->bump_with[i] = -(hit + 2);
                             } else {
                                 if (s->collision_damage)   /* every contact tick, the mover only (0x10019d6a -> 0x1000c160) */
@@ -2760,18 +2756,18 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                                     if (bs < 1.0f) bs = 1.0f;
                                     bs *= vx2;
                                     float rp = air || pushout ? rr + 1.0f : rr;   /* walking: onto the sphere itself (0x1000ba20) */
-                                    float gx = large ? px : c[0] + n[0] * rp;
-                                    float gz = large ? pz : c[2] + n[2] * rp;
+                                    float gx = dos_contact ? px : c[0] + n[0] * rp;
+                                    float gz = dos_contact ? pz : c[2] + n[2] * rp;
                                     ac->mech.origin[0] = (int32_t)lrintf(gx); ac->mech.origin[2] = (int32_t)lrintf(gz);
                                     if (s->contact_frac) { s->contact_frac[i][0] = gx - (float)ac->mech.origin[0]; s->contact_frac[i][1] = gz - (float)ac->mech.origin[2]; }
                                     /* the projection is in 3D (0x1000ba20): walking too the centre goes to the sphere's surface,
                                      * lifted by n.y x the penetration (or lowered: back on the ground), and the velocity n x
                                      * max(1, dv / 2) carries n.y up - a small hop when the other's centre is lower */
-                                    s->units[i].y = large ? py : c[1] + n[1] * rp - ch;
+                                    s->units[i].y = dos_contact ? py : c[1] + n[1] * rp - ch;
                                     s->units[i].ground = msim_ground(s, gx, gz, s->units[i].y + ch);
                                     if (s->units[i].y < s->units[i].ground) s->units[i].y = s->units[i].ground;
                                     float bounce[3] = {n[0] * bs, n[1] * bs, n[2] * bs};
-                                    if (flyer && large) {
+                                    if (flyer && dos_contact) {
                                         /* GBL 0x20742 rounds the components before 0x274ab doubles them. */
                                         const int64_t speed16 = lrintf(bs * (65536.0f / vx2));
                                         for (int axis = 0; axis < 3; axis++) {
@@ -2796,7 +2792,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                     }
                     const float move_y = flyer ? s->fly_y[i] : s->units[i].y + dy_done;
                     float dy_sub = flyer ? flight_dy : imp3 ? vy3 * sdt * 182.0f : dt > 0.0f ? dy_frame * sdt / dt : 0.0f;   /* this move's share */
-                    if (!tests || tested_large_contact || msim_can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz, move_y, dy_sub, ch, s->radius[i])) {
+                    if (!tests || tested_unit_contact || msim_can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz, move_y, dy_sub, ch, s->radius[i])) {
                         /* airborne too, in 3D (0x10019310: every move) */
                         dy_done += dy_sub;
                         /* the contact count (controller +0xa4, 0x1000b5e0) clears on a free move; a unit that does not move
@@ -6530,49 +6526,38 @@ static int unit_sphere(const msim *s, int k, float q[3], float *r2, float ov[3])
     }
     return 1;
 }
-/* the normal from q to p (unit), the engine's (0, 0, 1) for coincident centres (0x1000ba20). (DOS, MW2.EXE 0x200d0, takes
- * every length here - the contact distance, this normal's divisor, the bounce and damage speeds, the wall-impact speed
- * 0x1fca0 and the sphere push 0x20570 - as the approximation max + (mid + min) / 4; modelled alone, without DOS's whole-cm
- * positions, it made TNJ1's slide 10.5 s against DOSBox's 8 s (the true length: 8 s), so every edition keeps the 3D
- * editions' true length, 0x10030330) */
+/* Normal for the landing push-out fallback. Coincident centres use the forward axis. */
 static void contact_normal(const float p[3], const float q[3], float d, float n[3])
 {
     if (d > 1e-3f) { n[0] = (p[0] - q[0]) / d; n[1] = (p[1] - q[1]) / d; n[2] = (p[2] - q[2]) / d; }
     else { n[0] = 0; n[1] = 0; n[2] = 1.0f; }
 }
-int msim_unit_contact(const msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3])
+int msim_unit_contact(const msim *s, int self, const float p1[3], float n[3], float c[3], float *rr, float ov[3])
 {
     float r1 = self >= 0 ? (s->radius ? s->radius[self] : 450.0f) : s->player_radius;
     int k;
     for (k = -1; k < s->actor_count; k++) {
-        float q[3], r2, d1, d0, rs, v[3];
+        float q[3], r2, rs, v[3];
         if (k == self || !unit_sphere(s, k, q, &r2, v)) continue;
         rs = r1 + r2;
-        if (r1 >= DOS_LARGE_CONTACT_RADIUS || r2 >= DOS_LARGE_CONTACT_RADIUS) {
-            /* GBL 0x20320 compares the destination with the contact sphere, including when
-             * the mover was already inside it. Use whole centimetres and 16.16 for its normal. */
-            const int32_t dx = (int32_t)floorf(p1[0] + 0.5f) - (int32_t)floorf(q[0] + 0.5f);
-            const int32_t dy = (int32_t)floorf(p1[1] + 0.5f) - (int32_t)floorf(q[1] + 0.5f);
-            const int32_t dz = (int32_t)floorf(p1[2] + 0.5f) - (int32_t)floorf(q[2] + 0.5f);
-            const int32_t len = approx_len3_dos(dx, dy, dz);
-            const int other_flight = k >= 0 && s->minds && s->fly_y && !isnan(s->fly_y[k]);
-            /* 0x20391 acknowledges contact already reported by an earlier unit,
-             * including when this attempt ends exactly on the surface. */
-            const int reciprocal = other_flight && k < self && !isnan(s->fly_y[self]) &&
-                                   s->minds[k].flight_contact == self;
-            if (!reciprocal && len >= rs) continue;
-            if (other_flight) memcpy(v, s->minds[k].flight_attempt, sizeof v);
-            if (len) {
-                n[0] = (float)((int64_t)dx * 65536 / len) / 65536.0f;
-                n[1] = (float)((int64_t)dy * 65536 / len) / 65536.0f;
-                n[2] = (float)((int64_t)dz * 65536 / len) / 65536.0f;
-            } else contact_normal(p1, q, 0, n);
-        } else {
-            d1 = sqrtf((p1[0] - q[0]) * (p1[0] - q[0]) + (p1[1] - q[1]) * (p1[1] - q[1]) + (p1[2] - q[2]) * (p1[2] - q[2]));
-            d0 = sqrtf((p0[0] - q[0]) * (p0[0] - q[0]) + (p0[1] - q[1]) * (p0[1] - q[1]) + (p0[2] - q[2]) * (p0[2] - q[2]));
-            if (d1 >= rs || d1 >= d0) continue;
-            contact_normal(p1, q, d1, n);
-        }
+        /* GBL 0x20320 compares the destination with the contact sphere, including when
+         * the mover was already inside it. Use whole centimetres and 16.16 for its normal. */
+        const int32_t dx = (int32_t)floorf(p1[0] + 0.5f) - (int32_t)floorf(q[0] + 0.5f);
+        const int32_t dy = (int32_t)floorf(p1[1] + 0.5f) - (int32_t)floorf(q[1] + 0.5f);
+        const int32_t dz = (int32_t)floorf(p1[2] + 0.5f) - (int32_t)floorf(q[2] + 0.5f);
+        const int32_t len = approx_len3_dos(dx, dy, dz);
+        const int other_flight = k >= 0 && s->minds && s->fly_y && !isnan(s->fly_y[k]);
+        /* 0x20391 acknowledges contact already reported by an earlier unit,
+         * including when this attempt ends exactly on the surface. */
+        const int reciprocal = other_flight && k < self && !isnan(s->fly_y[self]) &&
+                               s->minds[k].flight_contact == self;
+        if (!reciprocal && len >= rs) continue;
+        if (other_flight) memcpy(v, s->minds[k].flight_attempt, sizeof v);
+        if (len) {
+            n[0] = (float)((int64_t)dx * 65536 / len) / 65536.0f;
+            n[1] = (float)((int64_t)dy * 65536 / len) / 65536.0f;
+            n[2] = (float)((int64_t)dz * 65536 / len) / 65536.0f;
+        } else contact_normal(p1, q, 0, n);
         /* GBL 0x20790 returns on the first contact in unit order. */
         *rr = rs;
         c[0] = q[0]; c[1] = q[1]; c[2] = q[2];
@@ -6613,7 +6598,7 @@ int msim_unit_contact_retry(const msim *s, int self, const float start[3], const
 {
     float normal[3], other[3], radius, velocity[3];
     if (msim_contact_retest(end, centre, sum, projected) ||
-        msim_unit_contact(s, self, start, projected, normal, other, &radius, velocity) != -2)
+        msim_unit_contact(s, self, projected, normal, other, &radius, velocity) != -2)
         return 1;
     /* GBL 0x27479 repeats the entire movement test. A unit contact
      * reports a null scenery object. If the retry reports a scenery
