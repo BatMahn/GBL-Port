@@ -46,11 +46,13 @@ def userstar(path, skel, mek, bwd_id, mek_id):
         f.write(b'BWD\0' + struct.pack('<II', 12 + len(body), 0x5c) + body)
 
 
-def run(inst, extra, titanium=None, scene='BASSSCN1'):
+def run(inst, extra, titanium=None, scene='BASSSCN1', startup=False):
     e = {k: v for k, v in os.environ.items() if not k.startswith('MW2_')}
     e.update({'MW2_INSTALL_DIR': inst, 'MW2_CD_DIR': os.path.join(GAME, 'cd'), 'MW2_CD_DATA': 'GBL',
-              'MW2_EDITION': 'dos', 'SDL_VIDEODRIVER': 'offscreen', 'SDL_AUDIODRIVER': 'dummy', 'MW2_NO_STARTUP': '1',
+              'MW2_EDITION': 'dos', 'SDL_VIDEODRIVER': 'offscreen', 'SDL_AUDIODRIVER': 'dummy',
               'MW2_SIZE': '640x480', 'MW2_AUTOPILOT': '1.5,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm')})
+    if not startup:
+        e['MW2_NO_STARTUP'] = '1'
     e.update(extra)
     prj = os.path.join(inst, 'MW2.PRJ')
     p = subprocess.run([GLVIEW, prj, titanium or prj, 'titanium' if titanium else 'dos', '@', scene],
@@ -119,6 +121,25 @@ def main():
     check('damage at slot 17 fills the target viewer with static after clearing the target',
           final.get('lvl') == '0,0,3' and final.get('snow') == '0,1' and
           all(final.get(field) == '-1' for field in ('tgt', 'thing', 'nav')))
+
+    # SACH DOS replay: keyboard enhancement waits through startup, the Systems menu
+    # can set it early, and each vision mode can be switched off independently.
+    out = run(inst, {
+        'MW2_AUTOPILOT': '11.5,0,0,0,%s,1' % os.path.join(work, 'vision.ppm'),
+        'MW2_KEYS': '1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,9:w,9.5:l,10:w',
+        'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1',
+    }, scene='SACHSCN1', startup=True)
+    states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
+    times = (1.3, 2.3, 3.3, 4.8, 5.3, 9.3, 9.8, 10.3)
+    vision = []
+    powers = []
+    for t in times:
+        frame = next((state for state in states if float(state['t']) >= t), {})
+        vision.append(frame.get('vision'))
+        powers.append(frame.get('pow'))
+    check('DOS vision modes follow keyboard startup and Systems menu rules',
+          vision == ['0', '1', '1', '3', '2', '0', '1', '3'] and powers == ['1'] * 5 + ['2'] * 3,
+          'vision %s, power %s' % (vision, powers))
 
     ti = os.path.join(GAME, 'titanium', 'MW2.PRJ')
     if os.path.isfile(ti):

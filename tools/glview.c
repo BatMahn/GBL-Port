@@ -2296,7 +2296,8 @@ static void pal3_upkeep(int amp_now, int amp_was)
         }
     }
 }
-static int g_vision;   /* (defined with the DOS time of day) */
+enum { VISION_AMPLIFY = 1, VISION_ENHANCE = 2 };
+static int g_vision;
 static void world_fade(glr *r)
 {
     static int amp;
@@ -2304,7 +2305,7 @@ static void world_fade(glr *r)
     static int tamp;
     static int32_t tamp_t0 = -1;
     static float tamp_from;
-    int in_ph, want = g_vision == 1 && g_cockpit && g_sim_ok && g_world;
+    int in_ph, want = (g_vision & VISION_AMPLIFY) && g_cockpit && g_sim_ok && g_world;
     float k, ak = 0.0f;
     const float *tint = NULL;
     static const float RED[3] = {1.0f, 8.0f / 255.0f, 8.0f / 255.0f}, GREEN[3] = {0.0f, 1.0f, 8.0f / 255.0f};
@@ -2700,7 +2701,6 @@ static const char *const CC_ORDER_TEXT[5] = {"Attack My Target", "Defend My Targ
 static const char *const CC_LAST_TEXT[8] = {"Change Formation", "Engage at Will", "Attack", "Join Formation", "Defend",
                                             "Disengage", "Shutdown", "No Cmd"};   /* 0x10260998 */
 static int g_cc_page = -1, g_cc_from_root;   /* g_cc_from_root: the page was opened from the root (Esc goes back to it) */
-static int g_vision;
 /* one page's rows as the engine builds them (0x10064390 the root, 0x10064480 a point page): type 3 rows are labels
  * (no number), the accept row "(Esc to exit)" is numbered 0, the rest 1, 2, ... in order; act: 1 + page to open,
  * -(1 + order / formation / system item) to apply, 0 for labels and the Esc row */
@@ -2715,8 +2715,8 @@ static int cc_rows(int page, char *title, size_t tn, cc_row *r, int *rows, float
 #define ROW(nm, a, tx, vl) do { r[n].num = (nm); r[n].act = (a); snprintf(r[n].text, 40, "%s", (tx)); snprintf(r[n].val, 24, "%s", (vl)); n++; } while (0)
     if (page == CC_SYSTEMS) {   /* 0x10264cb8: four toggles (On / Off), then the Esc row - at the bottom (flags 0x2) */
         snprintf(title, tn, "SYSTEMS STATUS");
-        ROW(1, -1, "Light Amplification", g_vision == 1 ? "On" : "Off");
-        ROW(2, -2, "Image Enhancement", g_vision == 2 ? "On" : "Off");
+        ROW(1, -1, "Light Amplification", (g_vision & VISION_AMPLIFY) ? "On" : "Off");
+        ROW(2, -2, "Image Enhancement", (g_vision & VISION_ENHANCE) ? "On" : "Off");
         ROW(3, -3, "HUD", g_hud_off ? "Off" : "On");
         ROW(4, -4, "Auto Eject", combat_auto_eject() ? "On" : "Off");
         ROW(0, 0, "(Esc to exit)", "");
@@ -3603,7 +3603,6 @@ static void dos_apply_palette(glr *r, const uint8_t *p6)
 /* every 0x71c ticks: t = (T0 + clock / 182) % day; hour = day / 24; groups: night before 5 h, dawn 5-7, day 7-17, dusk
  * 17-19, night after; group -> slot {dawn 4, day 0, dusk 4, night 8} faded over {2730, 2730, 3640, 2730} ticks; the first
  * evaluation fades over 0x16c ticks from slot 0's palette. The fade is linear in the 6-bit values, truncated. */
-static int g_vision;
 /* the DOS time of day's state (dos_tod_step) runs in every look - a live switch to DOS / ENHANCED finds the palette a
  * mission started there would have (g_dos_tod_have: g_dos_cur holds one); dos_time_of_day applies it in those looks */
 static int g_dos_tod_have;
@@ -3615,7 +3614,7 @@ static int dos_tod_step(int32_t now_ms)   /* 1: a new palette in g_dos_cur */
      * over 0xb5 ticks and the day / night cycle stops (DAT_1007b060 = 0); off: back to the time of day's slot over the
      * same 0xb5 ticks */
     static int amp;
-    int want_amp = g_vision == 1 && g_dos_slot_ok[12];
+    int want_amp = (g_vision & VISION_AMPLIFY) && g_dos_slot_ok[12];
     if (want_amp != amp) {
         static const int SLOT[4] = {4, 0, 4, 8};
         amp = want_amp;
@@ -4324,6 +4323,26 @@ static void look_scene(glr *r, mech3d *pm, prj_archive *ma, prj_archive *ta, int
     }
 }
 
+static void vision_toggle(int mode, int from_menu)
+{
+    const int dos = g_tex_kind == 3;
+    const int active = (g_vision & mode) != 0;
+    /* Keyboard enhancement (0x47374) can first engage after power-up.
+     * The Systems menu (0x19d8b) can engage it throughout startup. */
+    if (dos && mode == VISION_ENHANCE && !active && !from_menu &&
+        (g_sim.player_unit.destroyed ||
+         (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")))) return;
+    if (mode == VISION_AMPLIFY && !active && g_inst_lvl[INST_RADAR] > 0) return;
+
+    if (dos) g_vision ^= mode;
+    else g_vision = active ? 0 : mode;
+    if (active) return;
+    if (mode == VISION_AMPLIFY) {
+        if (g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);
+        hud_message_v2("Light amplification engaged.", 77, 80);
+    } else hud_message_v2("Image enhancement engaged.", 76, 80);
+}
+
 static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *rec, const char *mission, int camo, int clan)
 {
     mech3d m;
@@ -4349,6 +4368,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_camode = g_cam_last = g_cam_prev = 0;
         memset(g_jolt_view, 0, sizeof g_jolt_view);
         g_cam_zoom = 1.0f;
+        g_vision = 0;
         g_ej_pending = 0;
         g_orb_d = g_orb_h = 0; g_orb_ang = 0xb40000; g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
@@ -6394,14 +6414,8 @@ int main(int argc, char **argv)
                     else if (act > 0) { g_cc_page = act - 1; g_cc_from_root = 1; }
                     else if (act < 0 && g_cc_page == CC_SYSTEMS) {   /* the toggles (0x10064d90 -> the value record's setter); the panel stays */
                         int it = -act;
-                        if (it <= 2) {   /* as INFRARED / ENHANCED_VISION (0x10007a50) */
-                            int want = it, was = g_vision;
-                            if (want == 1 && g_inst_lvl[INST_RADAR] > 0 && g_vision != 1) want = 0;
-                            if (want) g_vision = g_vision == want ? 0 : want;
-                            if (g_vision == 1 && was != 1 && g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);   /* 0x10007aa0: volume 0x64 */
-                            if (g_vision == 1 && was != 1) hud_message_v2("Light amplification engaged.", 77, 80);
-                            else if (g_vision == 2 && was != 2) hud_message_v2("Image enhancement engaged.", 76, 80);
-                        } else if (it == 3) g_hud_off = !g_hud_off;
+                        if (it <= 2) vision_toggle(it, 1);
+                        else if (it == 3) g_hud_off = !g_hud_off;
                         else if (!g_sim.player_unit.destroyed) {
                             combat_set_auto_eject(!combat_auto_eject());
                             hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", 0x16c, 0x32);
@@ -6521,13 +6535,7 @@ int main(int argc, char **argv)
                     hud_message_v2(g_autopilot ? "Autopilot engaged." : "Autopilot disengaged.", 65, g_autopilot ? 80 : 84);
                 }
                 else if (g_world && (A("INFRARED") || A("ENHANCED_VISION")) && g_pilot) {
-                    int want = A("INFRARED") ? 1 : 2;
-                    if (want == 1 && g_inst_lvl[INST_RADAR] > 0 && g_vision != 1) want = 0;   /* refused with the radar (instrument 0) damaged (0x10007a50) */
-                    int was = g_vision;
-                    if (want) g_vision = g_vision == want ? 0 : want;
-                    if (g_vision == 1 && was != 1 && g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);   /* 0x10007a99: IREDMODE on engaging (volume 0x64, priority 0x50) */
-                    if (g_vision == 1) hud_message_v2("Light amplification engaged.", 77, 80);
-                    else if (g_vision == 2) hud_message_v2("Image enhancement engaged.", 76, 80);
+                    vision_toggle(A("INFRARED") ? VISION_AMPLIFY : VISION_ENHANCE, 0);
                 }
                 else if (g_world && A("RADAR_MAP_TOGGLE")) {
                     g_satmap = !g_satmap;
@@ -7597,13 +7605,13 @@ int main(int argc, char **argv)
                             /* the damage shading (0x1002b9b0, glr_set_damage_shade): a mech's location pieces (type word 0x100) */
                             all.parts[all.part_count].dmg_nib = g_sim.armed[k] && gq >= 1 && gq <= 8 ? loc_nibble(&g_sim.units[k], gq) : 0;
                             if (dead) {   /* image enhancement (0x1002a4b0 / DOS 0x38ae3): colour 8, the dark red */
-                                if (g_vision == 2) all.parts[all.part_count].wire_dmg = 4;
+                                if (g_vision & VISION_ENHANCE) all.parts[all.part_count].wire_dmg = 4;
                                 all.part_count++;
                                 continue;
                             }
                             /* image enhancement (0x1002a4b0, mode 0): a location's pieces by its damage nibble - under 1
                              * blue, under 12 yellow, else red (the nibble the target view grades, 0x1001b620) */
-                            if (g_vision == 2 && g_sim.armed[k] && gq >= 1 && gq <= 8) {
+                            if ((g_vision & VISION_ENHANCE) && g_sim.armed[k] && gq >= 1 && gq <= 8) {
                                 static const int WC[4] = {1, 3, 2, 2};
                                 all.parts[all.part_count].wire_dmg = WC[loc_level(&g_sim.units[k], gq)];
                             }
@@ -7851,7 +7859,7 @@ int main(int argc, char **argv)
                                       * the fog colours belong to the day palette, ASSUMED) */
                 float keep[3];
                 memcpy(keep, v.sky_color, sizeof keep);
-                v.ti_fog[0] = c3d_ti_sg.found && g_vision != 1 ? 1.0f : 0.0f;
+                v.ti_fog[0] = c3d_ti_sg.found && !(g_vision & VISION_AMPLIFY) ? 1.0f : 0.0f;
                 c3d_ti_frame(&v, v.free_cam ? v.eye[1] : 1000.0f);
                 memcpy(v.sky_color, keep, sizeof keep);   /* (the DOS sky fill: glr mixes it with dos_fog_g) */
             }
@@ -8341,7 +8349,7 @@ int main(int argc, char **argv)
                        tu ? tu->ammo_blown : -1, tu ? tu->destroyed : -1, tu ? tu->ejected : -1, tu ? tu->intact_out : -1);
             }
         }
-        v.wire = g_world && HUD_VIEW && g_vision == 2;
+        v.wire = g_world && HUD_VIEW && (g_vision & VISION_ENHANCE);
         v.dos_native = dos_native;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */
@@ -8594,7 +8602,7 @@ int main(int argc, char **argv)
             float rad_wf = 1, rad_hf = 1;
             const int rad_on = pow_window(0, &rad_wf, &rad_hf) && rad_wf > 0;
             HUD_BEGIN(g_hud, w, h);
-            if (g_vision == 1 && g_inst_lvl[INST_RADAR] > 0) g_vision = 0;   /* 0x10007900: off when the radar (instrument 0) is damaged */
+            if (g_inst_lvl[INST_RADAR] > 0) g_vision &= ~VISION_AMPLIFY;   /* 0x10007900: off when the radar (instrument 0) is damaged */
             /* light amplification, 3D editions: the world's fade (world_fade); the DOS edition fades its palette
              * (dos_time_of_day) */
 
