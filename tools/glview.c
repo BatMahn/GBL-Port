@@ -2152,12 +2152,14 @@ static int fade_running(int32_t now)     /* DAT_1024e470 / DAT_000970b8 > 0 */
  * jumbo (its message only: the flag 0xa8dbc it sets is read nowhere), voyeur (the rear view looks forward, 0x10fa30),
  * palex (the target dies, 0x25680), kaboom (a blast at the target, 0x53010), putz (every star's result successful, 0xa5cc4 -> 0x17153), gonzales (CRACK_MODE
  * becomes the time compression key: the frame's ticks x 8, 0x4754d -> 0x1591c), crillion (infinite jump jets, 0xa667c
- * -> 0x27f55), merlock (time expansion: the frame's ticks / 4, 0xa5c5c -> 0x1593c). Not reproduced (messages only):
- * dorcs (0x1aa50 swaps the main view's drawer for 0x1a170), tik
- * (bounding spheres, 0xa70d8 / 0xa5908) and clark (x-ray vision, 0xa7994 = 2). Drone selects the free-eye camera (0x39e90). The
+ * -> 0x27f55), merlock (time expansion: the frame's ticks / 4, 0xa5c5c -> 0x1593c), drone (free-eye camera, 0x39e90),
+ * and clark (x-ray vision, 0xa7994 = 2). The dorcs (0x1aa50) and tik (bounding spheres, 0xa70d8 / 0xa5908)
+ * commands only post their messages. The
  * table's other words (dei, fuck, hangaround, idkfa, lairdo, shit) are decoded but never compared */
+enum { VISION_AMPLIFY = 1, VISION_ENHANCE = 2 };
+static int g_vision;
 static char g_cheat_buf[16];
-static int  g_cheat_front, g_cheat_tc, g_time_comp, g_time_exp;
+static int  g_cheat_front, g_cheat_tc, g_cheat_xray, g_time_comp, g_time_exp;
 static void hud_message_ex(const char *m, int ticks, int pri);
 static int cheat_ends(const char *code)
 {
@@ -2192,7 +2194,11 @@ static void cheat_key(char ch)
         g_drone_map_camera = 1;
         CHEAT_MSG("free-eye mode on.");
     }
-    else if (cheat_ends("clark")) CHEAT_MSG("x-ray vision enabled.");
+    else if (cheat_ends("clark")) {
+        g_vision &= ~VISION_ENHANCE;
+        g_cheat_xray = 1;
+        CHEAT_MSG("x-ray vision enabled.");
+    }
     else if (cheat_ends("merlock")) { g_time_exp = !g_time_exp; CHEAT_MSG(g_time_exp ? "time expansion enabled." : "time expansion disabled."); }
 #undef CHEAT_MSG
 }
@@ -2311,8 +2317,6 @@ static void pal3_upkeep(int amp_now, int amp_was)
         }
     }
 }
-enum { VISION_AMPLIFY = 1, VISION_ENHANCE = 2 };
-static int g_vision;
 static void world_fade(glr *r)
 {
     static int amp;
@@ -4402,9 +4406,13 @@ static void vision_toggle(int mode, int from_menu)
      * The Systems menu (0x19d8b) can engage it throughout startup. */
     if (dos && mode == VISION_ENHANCE && !active && !from_menu &&
         (g_sim.player_unit.destroyed ||
-         (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")))) return;
+         (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")))) {
+        g_cheat_xray = 0;
+        return;
+    }
     if (mode == VISION_AMPLIFY && !active && g_inst_lvl[INST_RADAR] > 0) return;
 
+    if (mode == VISION_ENHANCE) g_cheat_xray = 0;
     if (dos) g_vision ^= mode;
     else g_vision = active ? 0 : mode;
     if (active) return;
@@ -4440,7 +4448,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         memset(g_jolt_view, 0, sizeof g_jolt_view);
         g_cam_zoom = 1.0f;
         g_sim_b8 = 0.0f;
-        g_vision = 0;
+        g_vision = g_cheat_xray = 0;
         g_drone_map_camera = 0;
         g_ej_pending = 0;
         g_orb_d = g_orb_h = 0; g_orb_ang = 0xb40000; g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
@@ -7718,13 +7726,13 @@ int main(int argc, char **argv)
                             /* the damage shading (0x1002b9b0, glr_set_damage_shade): a mech's location pieces (type word 0x100) */
                             all.parts[all.part_count].dmg_nib = g_sim.armed[k] && gq >= 1 && gq <= 8 ? loc_nibble(&g_sim.units[k], gq) : 0;
                             if (dead) {   /* image enhancement (0x1002a4b0 / DOS 0x38ae3): colour 8, the dark red */
-                                if (g_vision & VISION_ENHANCE) all.parts[all.part_count].wire_dmg = 4;
+                                if ((g_vision & VISION_ENHANCE) || g_cheat_xray) all.parts[all.part_count].wire_dmg = 4;
                                 all.part_count++;
                                 continue;
                             }
                             /* image enhancement (0x1002a4b0, mode 0): a location's pieces by its damage nibble - under 1
                              * blue, under 12 yellow, else red (the nibble the target view grades, 0x1001b620) */
-                            if ((g_vision & VISION_ENHANCE) && g_sim.armed[k] && gq >= 1 && gq <= 8) {
+                            if (((g_vision & VISION_ENHANCE) || g_cheat_xray) && g_sim.armed[k] && gq >= 1 && gq <= 8) {
                                 static const int WC[4] = {1, 3, 2, 2};
                                 all.parts[all.part_count].wire_dmg = WC[loc_level(&g_sim.units[k], gq)];
                             }
@@ -8453,7 +8461,7 @@ int main(int argc, char **argv)
                        tu ? tu->ammo_blown : -1, tu ? tu->destroyed : -1, tu ? tu->ejected : -1, tu ? tu->intact_out : -1);
             }
         }
-        v.wire = g_world && HUD_VIEW && (g_vision & VISION_ENHANCE);
+        v.wire = g_world ? g_cheat_xray ? 2 : HUD_VIEW && (g_vision & VISION_ENHANCE) : 0;
         v.dos_native = dos_native;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */

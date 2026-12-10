@@ -1843,13 +1843,20 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         static const float black[4] = {0, 0, 0, 1};
         int wc = (fl->emask >> 3) & 7;
         float ec[4] = {D->u_wire[0], D->u_wire[1], D->u_wire[2], 1.0f};
-        if (wc == 1) { ec[0] = 0.0f; ec[1] = 48.0f / 255.0f; ec[2] = 212.0f / 255.0f; }
+        if (g_pal_ok && wc >= 1 && wc <= 4) {
+            static const float wire_index[4] = {7.0f, 11.0f, 3.0f, 8.0f};
+            dos_colour(wire_index[wc - 1], ec);
+        }
+        else if (wc == 1) { ec[0] = 0.0f; ec[1] = 48.0f / 255.0f; ec[2] = 212.0f / 255.0f; }
         else if (wc == 2) { ec[0] = 252.0f / 255.0f; ec[1] = 24.0f / 255.0f; ec[2] = 24.0f / 255.0f; }
         else if (wc == 3) { ec[0] = 252.0f / 255.0f; ec[1] = 204.0f / 255.0f; ec[2] = 0.0f; }
         else if (wc == 4) { ec[0] = 60.0f / 255.0f; ec[1] = 0.0f; ec[2] = 0.0f; }
-        k.tex = 0; k.offset_fill = 1;
         for (i = 0; i < 3; i++) out_vtx(&o[i], v[i], black);
-        batch(&k, o, 3);
+        if (D->u_wire[3] == 1.0f) {
+            k.tex = 0;
+            k.offset_fill = 1;
+            batch(&k, o, 3);
+        }
         if (v0->clip[3] > 1e-6f && v1->clip[3] > 1e-6f && v2->clip[3] > 1e-6f && v0->clip[2] >= -v0->clip[3] && v1->clip[2] >= -v1->clip[3] && v2->clip[2] >= -v2->clip[3]) {
             /* the shader's edge pixels (bary / fwidth(bary) <= 1): the band of the triangle within |n.x| + |n.y| pixels of
              * the edge, cut in screen space */

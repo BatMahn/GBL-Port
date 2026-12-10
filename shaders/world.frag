@@ -607,11 +607,22 @@ void main() {
     }
 // hidden lines removed: a polygon's inside is drawn black (it hides what is behind it, as DOS); edges in the
 // layer's colour, an active building's (flag 8) in the mechs' blue
-    if (interior) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    if (interior) {
+      if (u_wire.a > 1.0) discard;
+      o_color = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
     int wc = (v_emask >> 3) & 7;
+#if DOS_LOOK
+    const float wire_index[4] = float[4](7.0, 11.0, 3.0, 8.0);
+    o_color = vec4(wc >= 1 && wc <= 4 ? dos_colour(wire_index[wc - 1]) : u_wire.rgb, 1.0);
+    return;
+#else
 // 1 colour 7 blue, 2 0xb red, 3 3 yellow, 4 8 dark red (60,0,0)
     o_color = wc == 1 ? vec4(0.0, 48.0 / 255.0, 212.0 / 255.0, 1.0) : wc == 2 ? vec4(252.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0)
-            : wc == 3 ? vec4(252.0 / 255.0, 204.0 / 255.0, 0.0, 1.0) : wc == 4 ? vec4(60.0 / 255.0, 0.0, 0.0, 1.0) : vec4(u_wire.rgb, 1.0); return; }
+            : wc == 3 ? vec4(252.0 / 255.0, 204.0 / 255.0, 0.0, 1.0) : wc == 4 ? vec4(60.0 / 255.0, 0.0, 0.0, 1.0) : vec4(u_wire.rgb, 1.0); return;
+#endif
+  }
   if (u_shadow != 0) { o_color = vec4(0.0, 0.0, 0.0, 0.45); return; }
   if (u_horizon != 0) {
     float sx = glFragCoord.x, sy = glFragCoord.y;

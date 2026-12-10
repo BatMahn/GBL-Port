@@ -202,6 +202,16 @@ static void glr_bind(rb_tex t, int minf, int magf)
     rb_tex_filter(t, minf, magf);
 }
 /* a layer's buffers (glBindVertexArray of the layer's VAO; the DOS look's storage buffer: its vertices) */
+static void glr_wire_colour(glr *r, int mode, int actor)
+{
+    const float world[3] = {60.0f / 255.0f, 0, 0};
+    const float unit[3] = {0, 48.0f / 255.0f, 215.0f / 255.0f};
+    const float *rgb = actor ? unit : world;
+    for (int k = 0; k < 3; k++)
+        r->D.u_wire[k] = r->dos ? r->dos_img[16][actor ? 7 : 8][k] / 255.0f : rgb[k];
+    r->D.u_wire[3] = (float)mode;
+}
+
 static void glr_bind_layer(glr *r, int li)
 {
     const glr_layer *L = &r->layer[li];
@@ -2647,10 +2657,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
     if (v->solo && li == 0) continue;
     {   static const float off0[4] = {0, 0, 0, 0}; UV(r->D.u_mono, li == 1 ? v->mono : off0, 4); }
-    {   /* image enhancement: lines, world red, actors (mechs, cockpit) blue (DOS w) */
-        static const float wr[4] = {60.0f / 255.0f, 0, 0, 1}, wb[4] = {0, 48.0f / 255.0f, 215.0f / 255.0f, 1}, off[4] = {0, 0, 0, 0};   /* DOS capture: world (60,0,0), mechs and cockpit (0,48,215) */
-        UV(r->D.u_wire, v->wire ? (li == 0 ? wr : wb) : off, 4);   /* (the wireframe's edges come from the fragment shader) */
-    }
+    glr_wire_colour(r, v->wire, li != 0);
     glr_bind_layer(r, li);
     {   /* the DOS fill in two passes when the layer's draw list is up (SDL_GPU): the polygons whose records the CPU made
          * (glr_dos_records: the listed ones and the cockpit set's) and those the fill's records do not concern with the lean
@@ -2893,7 +2900,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         glr_bind_stream(r, glr_stream(buf, (size_t)(f - buf)));
         r->D.u_unlit = 1;
         r->D.u_textured = 1;
-        if (v->wire) { static const float dr[4] = {60.0f / 255.0f, 0, 0, 1}; UV(r->D.u_wire, dr, 4); }   /* the edges' colour codes decide */
+        if (v->wire) glr_wire_colour(r, v->wire, 0);   /* the edges' colour codes decide */
         if (v->fx_blend) {   /* Titanium: Render type 8, SRCALPHA / INVSRCALPHA (dx5draw 0x100044ff, 0x100035ab) */
             r->D.u_blend = 1;
             rb_blend(RB_BLEND_ALPHA);
