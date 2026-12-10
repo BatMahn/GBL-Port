@@ -1701,13 +1701,14 @@ static void sat_lods(const float cam[3], float b8, int out[65])
         else out[i] = d >= t2 ? 3 : 2;
     }
 }
-static void sat_draw(int w, int h, int dos_vga)
+static void sat_draw(int w, int h, int dos_vga, const float *eye)
 {
     const int mw = !dos_vga && (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;
     const int32_t aspect = dos_vga ? 0xd555 : 0xffff;
     const uint32_t zoom = (uint32_t)lrintf((g_zoom > 1 ? g_zoom : 1.0f) * 65536.0f);
     const size_t np = (size_t)w * (size_t)h;
-    const float px = g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0], pz = g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
+    const float px = eye ? eye[0] : g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0];
+    const float pz = eye ? eye[2] : g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
     const combat_unit *pu = &g_sim.player_unit;
     const int pl_out = pu->destroyed || pu->shutdown;   /* player +0x14 & 0x16: no wedge, its mech left out (0x124a0) */
     int k, q, lod[65];
@@ -1921,6 +1922,9 @@ static int      g_camode, g_cam_prev, g_cam_last;   /* the mode; the one ordnanc
 /* GBL 0x3a290 keeps distance and height in cm and yaw in 16.16 degrees. */
 static int32_t  g_orb_d, g_orb_h, g_orb_ang;
 static int32_t  g_orb_offset[3], g_orb_yaw, g_orb_pitch;
+static float    g_drone_slide;
+static int      g_drone_map_camera;
+static int32_t  g_drone_yaw, g_drone_pitch, g_drone_speed;
 static float    g_orb_in[3];   /* track distance, track height and eyepoint pan sinks */
 /* eyepoint_tilt (-16..16): mode 1 aims the camera's pitch at -(eyepoint_tilt x 0.5 + the pitch to the target)
  * (0x1002e280) - the plus side looks up */
@@ -2150,7 +2154,7 @@ static int fade_running(int32_t now)     /* DAT_1024e470 / DAT_000970b8 > 0 */
  * becomes the time compression key: the frame's ticks x 8, 0x4754d -> 0x1591c), crillion (infinite jump jets, 0xa667c
  * -> 0x27f55), merlock (time expansion: the frame's ticks / 4, 0xa5c5c -> 0x1593c). Not reproduced (messages only):
  * dorcs (0x1aa50 swaps the main view's drawer for 0x1a170), tik
- * (bounding spheres, 0xa70d8 / 0xa5908), drone (the free-eye camera, 0x39e90), clark (x-ray vision, 0xa7994 = 2). The
+ * (bounding spheres, 0xa70d8 / 0xa5908) and clark (x-ray vision, 0xa7994 = 2). Drone selects the free-eye camera (0x39e90). The
  * table's other words (dei, fuck, hangaround, idkfa, lairdo, shit) are decoded but never compared */
 static char g_cheat_buf[16];
 static int  g_cheat_front, g_cheat_tc, g_time_comp, g_time_exp;
@@ -2183,7 +2187,11 @@ static void cheat_key(char ch)
     }
     else if (cheat_ends("tik")) CHEAT_MSG("Bounding spheres.");
     else if (cheat_ends("crillion")) { pu->inf_jets = !pu->inf_jets; CHEAT_MSG(pu->inf_jets ? "Infinite jumpjets ON." : "Infinite jumpjets OFF."); }
-    else if (cheat_ends("drone")) CHEAT_MSG("free-eye mode on.");
+    else if (cheat_ends("drone")) {
+        g_camode = 2;
+        g_drone_map_camera = 1;
+        CHEAT_MSG("free-eye mode on.");
+    }
     else if (cheat_ends("clark")) CHEAT_MSG("x-ray vision enabled.");
     else if (cheat_ends("merlock")) { g_time_exp = !g_time_exp; CHEAT_MSG(g_time_exp ? "time expansion enabled." : "time expansion disabled."); }
 #undef CHEAT_MSG
@@ -2432,6 +2440,48 @@ static void scene_anim(glr *r)
         }
     }
 }
+/* GBL 0x39d5c / 0x3a820: the free eye keeps its previous
+ * position and zoom, then applies the track and eyepoint controls. */
+static void camera_drone(glr_view *v, int ticks)
+{
+    const int entering = g_cam_last != 2;
+    if (entering) {
+        g_drone_yaw = (int32_t)lrintf(g_cam_yaw * 65536.0f);
+        g_drone_pitch = (int32_t)lrintf(g_cam_pitch * 65536.0f);
+        g_drone_speed = 0;
+        g_cam_zoom = g_zoom;
+    }
+    const int32_t rise = (int32_t)((int64_t)(g_orb_in[1] * (3600 * 65536)) * ticks / 182) >> 15;
+    const int32_t drive = (int32_t)((int64_t)(g_orb_in[0] * (3600 * 65536)) * ticks / 182) >> 15;
+    const int32_t slide = (int32_t)((int64_t)(g_drone_slide * (3600 * 65536)) * ticks / 182) >> 16;
+    const int32_t yaw = (int32_t)((int64_t)(g_orb_in[2] * (72 * 65536)) * ticks / 182);
+    const int32_t pitch = (int32_t)((int64_t)((g_orb_tilt > 0) - (g_orb_tilt < 0)) * (45 * 65536) * ticks / 182);
+    g_drone_speed = msim_fixed_servo(g_drone_speed, drive * 16, 182, entering ? 0 : ticks);
+    const int32_t speed = ticks <= 0 || (g_drone_speed < 32 && g_drone_speed > -32) ? 0 : g_drone_speed;
+    const int32_t sin_yaw = glr_dos_sin(g_drone_yaw), cos_yaw = glr_dos_cos(g_drone_yaw);
+    const int32_t cos_pitch = glr_dos_cos(g_drone_pitch);
+    const int32_t side_x = (int32_t)(((int64_t)slide * cos_yaw + 32768) >> 16) >> 11;
+    const int32_t side_z = (int32_t)(((int64_t)slide * sin_yaw + 32768) >> 16) >> 11;
+    const int32_t dx = (int32_t)(((int64_t)speed * sin_yaw + 32768) >> 29);
+    const int32_t dz = (int32_t)(((int64_t)speed * cos_yaw + 32768) >> 29);
+    const int32_t forward_x = (int32_t)(((int64_t)dx * cos_pitch + 32768) >> 29);
+    const int32_t forward_z = (int32_t)(((int64_t)dz * cos_pitch + 32768) >> 29);
+    v->eye[0] = g_cam_eye[0] + (float)(side_x - forward_x);
+    v->eye[1] = g_cam_eye[1] + (float)(rise * 4);
+    v->eye[2] = g_cam_eye[2] - (float)(side_z + forward_z);
+    float ground = msim_ground(&g_sim, v->eye[0], v->eye[2], v->eye[1]);
+    ground += ground > 0.0f ? 500.0f : 200.0f;
+    if (v->eye[1] < ground) v->eye[1] = ground;
+    g_drone_yaw = orbit_wrap(g_drone_yaw + yaw);
+    g_drone_pitch -= pitch;
+    if (g_drone_pitch > 90 * 65536) g_drone_pitch = 90 * 65536;
+    if (g_drone_pitch < -90 * 65536) g_drone_pitch = -90 * 65536;
+    v->look_yaw = (float)g_drone_yaw / 65536.0f;
+    v->look_pitch = (float)g_drone_pitch / 65536.0f;
+    v->look_roll = 0.0f;
+    v->free_cam = 1;
+}
+
 /* the camera modes, after the cockpit / chase camera is set (engine 0x1002dc90) */
 static void camera_modes(glr_view *v, int advancing)
 {
@@ -2531,7 +2581,8 @@ static void camera_modes(glr_view *v, int advancing)
         v->eye[1] = (float)(tgt[1] + g_orb_offset[1]);
         v->free_cam = 1;
     }
-    if (g_camode == 1 || g_camode == 3 || g_camode == 4)
+    if (g_camode == 2) camera_drone(v, g_mission_frame_ticks);
+    if (g_camode >= 1 && g_camode <= 4)
         v->vfov = 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_cam_zoom) * 180.0f / 3.14159265f;
     g_cam_last = g_camode;
     memcpy(g_cam_eye, v->eye, sizeof g_cam_eye);
@@ -4390,6 +4441,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_cam_zoom = 1.0f;
         g_sim_b8 = 0.0f;
         g_vision = 0;
+        g_drone_map_camera = 0;
         g_ej_pending = 0;
         g_orb_d = g_orb_h = 0; g_orb_ang = 0xb40000; g_orb_tilt = 0;     /* the external orbit's distance / height: set again on its first entry */
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
@@ -7194,6 +7246,9 @@ int main(int argc, char **argv)
                     key_ramp(&ro[1], H("track_height_plus"), H("track_height_minus"), 6, 1, dt);
                     key_ramp(&ro[2], H("eyepoint_pan_plus"), H("eyepoint_pan_minus"), 4, 1, dt);
                     g_orb_in[0] = ro[0].val; g_orb_in[1] = ro[1].val; g_orb_in[2] = ro[2].val;
+                    static key_ramp_t slide;
+                    key_ramp(&slide, H("eyepoint_slide_plus"), H("eyepoint_slide_minus"), 6, 1, dt);
+                    g_drone_slide = slide.val;
                 }
                 {   /* eyepoint_tilt (-16..16, shift 4, not a "_delta": it keeps its value) - INPUT.MAP eyepoint_tilt_plus /
                      * _minus / _reset (the installed map and the Cockpit Controls bind none), or a stick axis
@@ -7595,9 +7650,11 @@ int main(int argc, char **argv)
                 if (width > 1 && height > 0) {
                     float eye[3] = {v.eye[0], v.eye[1], v.eye[2]};
                     if (g_satmap && g_pl_ok) {
-                        eye[0] = g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0];
+                        if (!g_drone_map_camera) {
+                            eye[0] = g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0];
+                            eye[2] = g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
+                        }
                         eye[1] = (float)(100000 >> g_sat_i);
-                        eye[2] = g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2];
                     }
                     const double zoom = g_camode ? g_cam_zoom : g_cockpit ? g_zoom : 1.0;
                     const double aspect = g_render_w == 320 ? 5.0 / 6.0 : 1.0;
@@ -8427,7 +8484,7 @@ int main(int argc, char **argv)
             static const float black[4] = {0, 0, 0, 1};
             rb_viewport(0, 0, w, h);
             rb_clear(black, 1, 1);
-            sat_draw(w, h, v.dos_vga);
+            sat_draw(w, h, v.dos_vga, g_drone_map_camera ? v.eye : NULL);
         } else {
             g_sat_drawn = 0;
             glr_draw(r, &v, w, h);
