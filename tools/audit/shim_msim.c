@@ -10,6 +10,27 @@ float shim_angle_servo(float value, float target, int32_t interval, int32_t tick
 void shim_move_extension(const int32_t delta[3], int32_t height, int32_t radius, int32_t end[3])
 { dos_move_extension(delta, height, radius, end); }
 void shim_target_geometry(int32_t x, int32_t y, int32_t z, int32_t out[4]) { msim_target_geometry(x, y, z, out); }
+void shim_collision_lods(int count, int32_t scale, const int32_t camera[3], const int32_t positions[][3],
+                         const unsigned char *destroyed, unsigned char *result)
+{
+    world_actor actors[24] = {0};
+    combat_unit units[24] = {0};
+    float heights[24];
+    int armed[24];
+    if (count < 0 || count > (int)(sizeof actors / sizeof actors[0])) return;
+    msim s = {.actor_count = count, .actors = actors, .units = units, .centre_h = heights,
+              .armed = armed, .col_repr = result, .cam_ok = 1, .cam_a0 = (float)scale / 65536.0f};
+    for (int axis = 0; axis < 3; axis++) s.cam_eye[axis] = (float)camera[axis];
+    for (int i = 0; i < count; i++) {
+        memcpy(actors[i].mech.origin, positions[i], sizeof positions[i]);
+        heights[i] = 600.0f;
+        units[i].y = (float)positions[i][1] - heights[i];
+        units[i].destroyed = destroyed[i];
+        armed[i] = 1;
+    }
+    collision_lods(&s);
+}
+
 int shim_fire_sector(int32_t heading, int32_t twist, int32_t bearing) { return fire_sector_open(heading, twist, bearing); }
 
 void shim_scenery_fire_heat(const int32_t cards[2][5], const int32_t position[3], int32_t radius,

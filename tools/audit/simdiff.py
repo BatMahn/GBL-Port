@@ -1735,6 +1735,56 @@ def load_target_geometry_tables(e):
 
 
 @test
+def collision_lods(rep, rnd, n):
+    """GBL 0x37fa0 selects collision geometry from the camera and whole-centimetre unit centres."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    e.stub(0x37a80, ret=1)  # All representations can be loaded.
+    e.stub(0x39ec0, ret=0)  # The cockpit player uses representation 4 and does not compete.
+    camera, player = e.alloc(0xc0), e.alloc(0x100)
+    units = [e.alloc(0x100) for _ in range(24)]
+    e.w32(0xa795c, camera)
+    e.w32(PLAYER, 0)
+    e.w32(0x10a390, player)
+    for i, unit in enumerate(units, 1):
+        e.w32(0x10a390 + 4 * i, unit)
+    calc = lib('msim').shim_collision_lods
+    I3 = ctypes.c_int32 * 3
+    calc.argtypes = (ctypes.c_int, ctypes.c_int32, I3, ctypes.POINTER(I3),
+                     ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_ubyte))
+    calc.restype = None
+    for case in range(n * 4):
+        scale = rnd.choice((32768, 65536, 131072, 209715, rnd.randint(32768, 0x100000)))
+        point = tuple(rnd.randint(-1000000, 1000000) for _ in range(3))
+        e.w32(camera + 0xb8, scale)
+        for axis, value in enumerate(point):
+            e.w32(camera + 4 * axis, value)
+        count = rnd.randint(1, len(units))
+        e.w32(0xa6658, count + 1)
+        positions = (I3 * count)()
+        dead = (ctypes.c_ubyte * count)()
+        for i, unit in enumerate(units[:count]):
+            if case % 3 == 0:
+                edge = (scale * rnd.choice((3600, 8500, 22500)) + 32768) >> 16
+                delta = (edge + rnd.randint(-3, 3), rnd.randint(-30, 30), rnd.randint(-500, 500))
+            else:
+                delta = (rnd.randint(-200000, 200000), rnd.randint(-10000, 10000), rnd.randint(-200000, 200000))
+            for axis, (origin, shift) in enumerate(zip(point, delta)):
+                positions[i][axis] = origin + shift
+                e.w32(unit + 0x50 + 4 * axis, positions[i][axis])
+            dead[i] = rnd.randrange(10) == 0
+            e.w16(unit + 0x14, dead[i] * 2)
+            e.w32(unit + 0x1c, 0xff)
+        e.call(0x37fa0)
+        actual = (ctypes.c_ubyte * count)()
+        calc(count, scale, I3(*point), positions, dead, actual)
+        for i, unit in enumerate(units[:count]):
+            original = e.r32(unit + 0x1c)
+            rep.check(actual[i] == original,
+                      f'case {case}, scale {scale}, camera {point}, unit {tuple(positions[i])}: DOS {original}, port {actual[i]}')
+
+
+@test
 def target_geometry(rep, rnd, n):
     """DOS AI forms bearing, elevation, and ranges from the same fixed-point angles."""
     e = gblemu.Emu()
