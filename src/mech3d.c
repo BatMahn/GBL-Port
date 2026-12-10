@@ -1357,12 +1357,13 @@ int mech3d_hull_hit(mech3d *m, const float o[3], const float d[3], unsigned gone
 
 #define WP_NODES (MAX_NODES * 4)
 #define WP_TAU 54      /* GBL 0x4a990: truncate 0.3 seconds to 54 ticks. */
-typedef struct { float R[9], t[3]; } wp_xf;
+typedef struct { int32_t R[9]; float t[3]; } wp_xf;   /* DOS 2.29 rotation and centimetres */
 typedef struct { int32_t last, cur; } wp_filt;
 typedef struct {
     char     rec[11];
     int16_t  parent[WP_NODES];
     uint8_t  present[WP_NODES], dyn[WP_NODES], over[WP_NODES];
+    uint8_t  rotations[WP_NODES];
     uint8_t  anim[WP_NODES];      /* turned / moved in place by a spin (type 0) or circling (type 2) task: carries its subtree */
     wp_xf    local[WP_NODES];     /* the node's local transform: its OBJ placement (yaw, as world3d_append), or its path's */
     wp_xf    over_xf[WP_NODES];   /* a destroyed variant put in its intact object's place: this world transform */
@@ -1376,7 +1377,7 @@ typedef struct {
     int32_t  start;
     int      path;
     wp_filt  pos[3], ang[3];      /* x y z; pitch yaw roll */
-    float    k[4];               /* type 0: degrees (pitch, yaw, roll) per k[3] ticks */
+    int32_t  spin[3], spin_period;   /* 16.16 degrees per spin_period ticks */
     int32_t  last;               /* type 0 and 2: last update tick */
     int32_t  circle_turn, circle_speed, circle_angle;   /* 16.16 degrees/s, cm/s and degrees */
     uint16_t frames[16];          /* type 1: the colour words (index << 4) */
@@ -1400,32 +1401,27 @@ struct world3d_paths {
 
 static void wp_yaw(wp_xf *x, float deg)
 {
-    float c = cosf(deg * 3.14159265f / 180.0f), s = sinf(deg * 3.14159265f / 180.0f);
-    x->R[0] = c;  x->R[1] = 0; x->R[2] = s;
-    x->R[3] = 0;  x->R[4] = 1; x->R[5] = 0;
-    x->R[6] = -s; x->R[7] = 0; x->R[8] = c;
+    dos_rotation(0, (int32_t)lrintf(deg * 65536.0f), 0, x->R);
 }
 
-/* 0x1002f070 mode 0: R = Ry(yaw) Rx(pitch) Rz(roll), column vectors */
-static void wp_pyr(float *R, float pitch, float yaw, float roll)
+static void wp_matmul(int32_t out[9], const int32_t a[9], const int32_t b[9])
 {
-    float a = pitch * 0.017453292f, b = yaw * 0.017453292f, c = roll * 0.017453292f;
-    float s1 = sinf(a), c1 = cosf(a), s2 = sinf(b), c2 = cosf(b), s3 = sinf(c), c3 = cosf(c);
-    R[0] = s2 * s1 * s3 + c3 * c2; R[1] = s2 * s1 * c3 - s3 * c2; R[2] = s2 * c1;
-    R[3] = s3 * c1;                R[4] = c3 * c1;                R[5] = -s1;
-    R[6] = s1 * s3 * c2 - c3 * s2; R[7] = s1 * c3 * c2 + s3 * s2; R[8] = c2 * c1;
+    int32_t product[9];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            product[i * 3 + j] = (int32_t)dos_r29((int64_t)a[i * 3] * b[j] +
+                (int64_t)a[i * 3 + 1] * b[3 + j] + (int64_t)a[i * 3 + 2] * b[6 + j]);
+    memcpy(out, product, sizeof product);
 }
 
 static void wp_mul(const wp_xf *a, const wp_xf *b, wp_xf *o)
 {
     wp_xf r;
-    int i, j;
-    for (i = 0; i < 3; i++) {
-        for (j = 0; j < 3; j++) r.R[i * 3 + j] = a->R[i * 3] * b->R[j] + a->R[i * 3 + 1] * b->R[3 + j] + a->R[i * 3 + 2] * b->R[6 + j];
-        /* DOS rounds a child's rotated translation before adding the parent origin. */
+    wp_matmul(r.R, a->R, b->R);
+    for (int i = 0; i < 3; i++) {
         const double translation = (double)a->R[i * 3] * b->t[0] + (double)a->R[i * 3 + 1] * b->t[1] +
                                    (double)a->R[i * 3 + 2] * b->t[2];
-        r.t[i] = a->t[i] + (float)floor(translation + 0.5);
+        r.t[i] = a->t[i] + (float)floor(translation / (1 << 29) + 0.5);
     }
     *o = r;
 }
@@ -1578,47 +1574,54 @@ static int wp_run(world3d_paths *P, wp_task *t, int32_t now)
         a[0] = (int32_t)((uint32_t)a[0] - (uint32_t)dos_asin((int32_t)(dy << 13)));
     }
     for (k = 0; k < 3; k++) a[k] = wp_angle(&t->ang[k], a[k], now);
-    int32_t rotation[9];
-    dos_rotation(a[0], a[1], a[2], rotation);
-    for (k = 0; k < 9; k++) r->local[t->node].R[k] = (float)rotation[k] / (1 << 29);
+    dos_rotation(a[0], a[1], a[2], r->local[t->node].R);
     return 1;
 }
 
-/* the node's local rotation turned in its own frame: R = R x Rpyr (0x1000f9d0 -> 0x1000f940: 0x1002ed60 local x M), then
- * re-orthonormalised (the engine does that every 64-191 turns, 0x1002f500) */
-static void wp_turn(wp_xf *x, float pitch, float yaw, float roll)
+/* GBL 0x3b790 normalizes the three rows and then the three columns. */
+static void wp_normalize(int32_t matrix[9], int first, int stride)
 {
-    float M[9], o[9], l;
-    int i, j;
-    wp_pyr(M, pitch, yaw, roll);
-    for (i = 0; i < 3; i++)
-        for (j = 0; j < 3; j++) o[i * 3 + j] = x->R[i * 3] * M[j] + x->R[i * 3 + 1] * M[3 + j] + x->R[i * 3 + 2] * M[6 + j];
-    /* Gram-Schmidt on the columns */
-    l = sqrtf(o[0] * o[0] + o[3] * o[3] + o[6] * o[6]);
-    if (l > 1e-9f) { o[0] /= l; o[3] /= l; o[6] /= l; }
-    l = o[0] * o[1] + o[3] * o[4] + o[6] * o[7];
-    o[1] -= l * o[0]; o[4] -= l * o[3]; o[7] -= l * o[6];
-    l = sqrtf(o[1] * o[1] + o[4] * o[4] + o[7] * o[7]);
-    if (l > 1e-9f) { o[1] /= l; o[4] /= l; o[7] /= l; }
-    o[2] = o[3] * o[7] - o[6] * o[4]; o[5] = o[6] * o[1] - o[0] * o[7]; o[8] = o[0] * o[4] - o[3] * o[1];
-    memcpy(x->R, o, sizeof o);
+    const double x = matrix[first], y = matrix[first + stride], z = matrix[first + stride * 2];
+    const double length = sqrt(x * x + y * y + z * z);
+    if (length == 0) return;
+    const double scale = (1 << 29) / length;
+    matrix[first] = (int32_t)(x * scale);
+    matrix[first + stride] = (int32_t)(y * scale);
+    matrix[first + stride * 2] = (int32_t)(z * scale);
 }
 
+/* GBL 0x1e390: rotate the local matrix in its own reference frame. */
+static void wp_turn(wp_xf *x, uint8_t *turns, int32_t pitch, int32_t yaw, int32_t roll)
+{
+    int32_t rotation[9];
+    dos_rotation(pitch, yaw, roll, rotation);
+    wp_matmul(x->R, x->R, rotation);
+    /* The original staggers these passes among objects across the mission. */
+    if (++*turns == 128) {
+        for (int i = 0; i < 3; i++) wp_normalize(x->R, i * 3, 1);
+        for (int i = 0; i < 3; i++) wp_normalize(x->R, i, 3);
+        *turns = 0;
+    }
+}
+
+/* one run of a type 0-4 task; 0 = the task ends */
 /* A signed x87 store returns the indefinite integer on overflow. */
 static int32_t wp_dos_trunc(double value)
 {
     return value >= INT32_MIN && value < (double)INT32_MAX + 1 ? (int32_t)value : INT32_MIN;
 }
 
-/* one run of a type 0-4 task; 0 = the task ends */
 static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, int32_t now)
 {
     wp_rec *r = &P->recs[t->rec];
     wp_xf *x = &r->local[t->node];
     if (t->type == 0) {   /* spin (0x1000e880, GBL 0x1b652): each angle turns by its rate x elapsed / (seconds x 182) */
-        float q = (float)(now - t->last) / t->k[3];
+        const int32_t ticks = (int32_t)((uint32_t)(now - t->last) << 16);
+        const int64_t fraction = (int64_t)ticks / t->spin_period;
+        int32_t angles[3];
         t->last = now;
-        wp_turn(x, t->k[0] * q, t->k[1] * q, t->k[2] * q);
+        for (int k = 0; k < 3; k++) angles[k] = (int32_t)(((int64_t)t->spin[k] * fraction + 32768) >> 16);
+        wp_turn(x, &r->rotations[t->node], angles[0], angles[1], angles[2]);
         return 1;
     }
     if (t->type == 2) {
@@ -1630,7 +1633,7 @@ static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, int32_t now
         const int32_t turn = (int32_t)(((int64_t)t->circle_turn * dt + 32768) >> 16);
         x->t[0] += (float)(((int64_t)dos_cos(t->circle_angle) * distance + 32768) >> 29);
         x->t[2] += (float)((-(int64_t)dos_sin(t->circle_angle) * distance + 32768) >> 29);
-        wp_turn(x, 0.0f, (float)turn / 65536.0f, 0.0f);
+        wp_turn(x, &r->rotations[t->node], 0, turn, 0);
         t->circle_angle = (int32_t)(((int64_t)t->circle_angle + turn) % (360 * 65536));
         return 1;
     }
@@ -1662,7 +1665,7 @@ static void wp_place_parts(world3d_paths *P, mech3d *world, int only_rec, int on
         } else if (ri < 0) continue;
         if (wp_world(&P->recs[ri], node, &w, 0) != 0) continue;
         pp->pos[0] = (int32_t)lrintf(w.t[0]); pp->pos[1] = (int32_t)lrintf(w.t[1]); pp->pos[2] = (int32_t)lrintf(w.t[2]);
-        memcpy(pp->rot, w.R, sizeof w.R);
+        for (int axis = 0; axis < 9; axis++) pp->rot[axis] = (float)w.R[axis] / (1 << 29);
         pp->has_rot = 1;
     }
 }
@@ -1724,10 +1727,14 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             if (tk.type != 5) {   /* created at load (0x10008280 mode 0): the start time 0 */
                 int ok = 1;
                 if (tk.type == 0) {        /* "%f,%f,%f,%f": pitch, yaw, roll degrees per <4th> seconds (x 182 ticks) */
-                    ok = sscanf(tk.params, "%f,%f,%f,%f", &t->k[0], &t->k[1], &t->k[2], &t->k[3]) == 4;
-                    t->k[3] *= 182.0f;     /* GBL 0x1b729: x 182.0f (0xa02fc; the 3D-card edition 181, 0x102471c4) */
-                    if (fabsf(t->k[3]) < 1e-7f) t->k[3] = 182.0f;   /* 0x1b748: 0xb6 */
-                    if (ok) P->recs[ri].anim[tk.node] = 1;
+                    float a[3], seconds;
+                    ok = sscanf(tk.params, "%f,%f,%f,%f", &a[0], &a[1], &a[2], &seconds) == 4;
+                    if (ok) {
+                        for (int j = 0; j < 3; j++) t->spin[j] = wp_dos_trunc((double)a[j] * 65536.0 + 0.5);
+                        t->spin_period = wp_dos_trunc((double)seconds * 182.0);
+                        if (t->spin_period == 0) t->spin_period = 182;
+                        P->recs[ri].anim[tk.node] = 1;
+                    }
                 } else if (tk.type == 2) { /* "%f,%f,%d,%d": radius, seconds per turn, on (the 4th unused) */
                     float rad = 0, secs = 0;
                     int on = 0;
@@ -1735,8 +1742,8 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                     if (ok) {
                         const double turn = 360.0 / secs * 65536.0 + 0.5;
                         const double speed = rad * 6.283185307179586 / secs * 65536.0 + 0.5;
-                        /* The original keeps stock tasks active even if their
-                         * authored speed overflows the signed 16.16 store. */
+                        /* A stock task can exceed the signed Q16 range. The DOS
+                         * FIST store keeps it active with the indefinite value. */
                         t->circle_turn = wp_dos_trunc(turn);
                         t->circle_speed = wp_dos_trunc(speed);
                     }
@@ -1778,16 +1785,15 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             if (pp->has_rot || strcmp(pp->rec, r->rec) != 0 || node < 0 || node >= WP_NODES || !r->present[node]) continue;
             memset(rest.t, 0, sizeof rest.t);
             for (d = 0; d < 64; d++) {   /* the rest chain (offsets turned by the parents' yaw), as wpos() */
-                yaw += atan2f(r->local[node].R[2], r->local[node].R[0]) * 57.29578f;
+                yaw += atan2f((float)r->local[node].R[2], (float)r->local[node].R[0]) * 57.29578f;
                 if (d == 0) rest = r->local[node];
                 else wp_mul(&r->local[node], &rest, &rest);
                 if (wp_root(r, node)) break;
                 node = r->parent[node];
             }
             wp_yaw(&r->place, pp->yaw - yaw);   /* part = place x rest: yaw adds, the offset turns */
-            r->place.t[0] = (float)pp->pos[0] - (r->place.R[0] * rest.t[0] + r->place.R[2] * rest.t[2]);
-            r->place.t[1] = (float)pp->pos[1] - rest.t[1];
-            r->place.t[2] = (float)pp->pos[2] - (r->place.R[6] * rest.t[0] + r->place.R[8] * rest.t[2]);
+            wp_mul(&r->place, &rest, &rest);
+            for (int axis = 0; axis < 3; axis++) r->place.t[axis] = (float)pp->pos[axis] - rest.t[axis];
             break;
         }
     }
