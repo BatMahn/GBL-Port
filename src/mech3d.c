@@ -1604,6 +1604,12 @@ static void wp_turn(wp_xf *x, float pitch, float yaw, float roll)
     memcpy(x->R, o, sizeof o);
 }
 
+/* A signed x87 store returns the indefinite integer on overflow. */
+static int32_t wp_dos_trunc(double value)
+{
+    return value >= INT32_MIN && value < (double)INT32_MAX + 1 ? (int32_t)value : INT32_MIN;
+}
+
 /* one run of a type 0-4 task; 0 = the task ends */
 static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, int32_t now)
 {
@@ -1619,7 +1625,8 @@ static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, int32_t now
         const int64_t dt = (int64_t)(now - t->last) * 65536 / 182;
         t->last = now;
         /* GBL 0x1b9a0 takes whole centimetres before projecting the step. */
-        const int32_t distance = (int32_t)(((int64_t)t->circle_speed * dt + 32768) >> 32);
+        const int32_t step = (int32_t)(((int64_t)t->circle_speed * dt + 32768) >> 16);
+        const int32_t distance = step >> 16;
         const int32_t turn = (int32_t)(((int64_t)t->circle_turn * dt + 32768) >> 16);
         x->t[0] += (float)(((int64_t)dos_cos(t->circle_angle) * distance + 32768) >> 29);
         x->t[2] += (float)((-(int64_t)dos_sin(t->circle_angle) * distance + 32768) >> 29);
@@ -1728,8 +1735,10 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                     if (ok) {
                         const double turn = 360.0 / secs * 65536.0 + 0.5;
                         const double speed = rad * 6.283185307179586 / secs * 65536.0 + 0.5;
-                        ok = turn >= INT32_MIN && turn <= INT32_MAX && speed >= INT32_MIN && speed <= INT32_MAX;
-                        if (ok) { t->circle_turn = (int32_t)turn; t->circle_speed = (int32_t)speed; }
+                        /* The original keeps stock tasks active even if their
+                         * authored speed overflows the signed 16.16 store. */
+                        t->circle_turn = wp_dos_trunc(turn);
+                        t->circle_speed = wp_dos_trunc(speed);
                     }
                     if (ok) P->recs[ri].anim[tk.node] = 1;
                 } else if (tk.type == 1) { /* up to 16 comma-separated palette indices, stored << 4 */
