@@ -6705,6 +6705,7 @@ int main(int argc, char **argv)
             if (!g_auto_on && g_sim_ok && g_sim.now < 4000 && dt > 0.05f) dt = 0.05f;
             if (g_mm_depth || g_paused) dt = 0;   /* the MAIN MENU (and PAUSE_GAME) pauses the game (WinMain 0x10009770: "pause timer TRUE") */
             mech3d all;
+            int32_t player_pose_delta[3] = {0};
             int i;
             aprev = now;
             /* the cheats' clock (0x1591c / 0x1593c: the frame's ticks x 8 with time compression, else / 4 with time expansion) */
@@ -7501,6 +7502,11 @@ int main(int argc, char **argv)
                 if (!g_mm_depth && !g_paused) msim_step(&g_sim, frame_ms);
             }
             if (g_pl_ok && g_pilot) {
+                /* The pose supplies the eye and model together. DOS places
+                 * both at the new origin after this frame's movement. */
+                if (g_sim_kind == 3 && g_sim_ok)
+                    for (int axis = 0; axis < 3; axis++)
+                        player_pose_delta[axis] = g_pl.origin[axis] - g_pl_pose_origin[axis];
                 /* camera: chase (behind and above the torso's facing) or cockpit */
                 float aim = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;
                 v.free_cam = 1;
@@ -7514,7 +7520,7 @@ int main(int argc, char **argv)
                     if ((g_plpit_ok && !getenv("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, hp) == 0) || mech3d_head_point(&g_pl, hp) == 0) {
                         if (getenv("MW2_EYE_DY")) hp[1] += (float)atof(getenv("MW2_EYE_DY"));   /* tests */
                         if (getenv("MW2_EYE_DF")) { float df = (float)atof(getenv("MW2_EYE_DF")), hh2 = g_pl.heading * 3.14159265f / 180.0f; hp[0] += sinf(hh2) * df; hp[2] += cosf(hh2) * df; }
-                        v.eye[0] = hp[0]; v.eye[1] = hp[1]; v.eye[2] = hp[2];
+                        for (int axis = 0; axis < 3; axis++) v.eye[axis] = hp[axis] + (float)player_pose_delta[axis];
                         {   /* the view's roll: half the eye object's (0x3a060: 0x1e190's roll, from 0x3c33f: atan2 of the
                              * matrix's +3 / +4 - its x axis' rise against its y axis') - nonzero when the torso is both twisted
                              * and tilted: the tilt turns the torso about the legs' x axis, then the twist (0x26d05 ->
@@ -7637,6 +7643,7 @@ int main(int argc, char **argv)
                     for (q = 0; q < pm->part_count; q++) {
                         if (mech3d_fly_loc(pm, q, fly)) continue;
                         all.parts[all.part_count] = pm->parts[q];
+                        for (int axis = 0; axis < 3; axis++) all.parts[all.part_count].pos[axis] += player_pose_delta[axis];
                         all.parts[all.part_count].dos_link = (g_ulink_pl << 8) + q;
                         all.parts[all.part_count++].dmg_nib = loc_nibble(&g_sim.player_unit, pm->parts[q].group);   /* (0x1002b9b0) */
                     }
@@ -7770,11 +7777,12 @@ int main(int argc, char **argv)
                         static wtb_poly *cpoly[16];
                         static int ccap[16];
                         for (q = 0; q < g_plpit.part_count && q < 16; q++) {
+                            mech3d_part pp = g_plpit.parts[q];
                             const mech3d_part *src = &g_plpit.parts[q];
                             const wtb_object *o;
-                            mech3d_part pp;
                             int k3, n = 0;
                             if (!src->model.object_count) continue;
+                            for (int axis = 0; axis < 3; axis++) pp.pos[axis] += player_pose_delta[axis];
                             o = &src->model.objects[0];
                             if (ccap[q] < o->poly_count) { free(cpoly[q]); cpoly[q] = malloc(sizeof(wtb_poly) * (size_t)o->poly_count); ccap[q] = cpoly[q] ? o->poly_count : 0; }
                             if (!cpoly[q]) continue;
@@ -7785,12 +7793,12 @@ int main(int argc, char **argv)
                                 if (pg->n < 3) continue;
                                 for (j3 = 0; j3 < 3; j3++) {
                                     const wtb_vertex *vv = &o->verts[pg->idx[j3]];
-                                    if (src->has_rot) for (c3 = 0; c3 < 3; c3++) wv[j3][c3] = src->rot[c3 * 3] * vv->x + src->rot[c3 * 3 + 1] * vv->y + src->rot[c3 * 3 + 2] * vv->z + (float)src->pos[c3];
+                                    if (src->has_rot) for (c3 = 0; c3 < 3; c3++) wv[j3][c3] = src->rot[c3 * 3] * vv->x + src->rot[c3 * 3 + 1] * vv->y + src->rot[c3 * 3 + 2] * vv->z + (float)pp.pos[c3];
                                     else {
                                         float yy = src->yaw * 3.14159265f / 180.0f;
-                                        wv[j3][0] = cosf(yy) * vv->x + sinf(yy) * vv->z + (float)src->pos[0];
-                                        wv[j3][1] = vv->y + (float)src->pos[1];
-                                        wv[j3][2] = -sinf(yy) * vv->x + cosf(yy) * vv->z + (float)src->pos[2];
+                                        wv[j3][0] = cosf(yy) * vv->x + sinf(yy) * vv->z + (float)pp.pos[0];
+                                        wv[j3][1] = vv->y + (float)pp.pos[1];
+                                        wv[j3][2] = -sinf(yy) * vv->x + cosf(yy) * vv->z + (float)pp.pos[2];
                                     }
                                 }
                                 for (c3 = 0; c3 < 3; c3++) { e1[c3] = wv[1][c3] - wv[0][c3]; e2[c3] = wv[2][c3] - wv[0][c3]; }
@@ -7801,7 +7809,6 @@ int main(int argc, char **argv)
                             cul[q] = *o;
                             cul[q].polys = cpoly[q];
                             cul[q].poly_count = n;
-                            pp = *src;
                             pp.model.objects = &cul[q];
                             pp.model.object_count = 1;
                             pp.dos_pit = 1;
@@ -7814,6 +7821,7 @@ int main(int argc, char **argv)
                             for (q = 0; q < g_pl.part_count; q++)
                                 if (g_pl.parts[q].node == g_pit[k2].node && strcmp(g_pl.parts[q].model_name, g_pit[k2].model_name) == 0) {
                                     mech3d_part pp = g_pl.parts[q];
+                                    for (int axis = 0; axis < 3; axis++) pp.pos[axis] += player_pose_delta[axis];
                                     pp.model = g_pit[k2].model;
                                     pp.flat = 0;
                                     all.parts[all.part_count++] = pp;
