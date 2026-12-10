@@ -2881,6 +2881,28 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
     }
 }
 
+/* GBL 0x2b430 places the authored slot through the leader's placed
+ * transform. The follow controller uses the prior waypoint, then 0x23900
+ * replaces it with the slot calculated from the new leader pose. */
+static void formation_goal(msim *s, int i, int leader, ai_view *view, int32_t next[2])
+{
+    const world_actor *actor = &s->actors[i];
+    const ai_mind *mind = &s->minds[i];
+    const mech3d *model = leader < 0 ? NULL : &s->actors[leader].mech;
+    const int32_t heading = (int32_t)lrintf((leader < 0 ? s->player_facing : model->heading) * 65536.0f);
+    const int32_t x = (int32_t)lrintf(actor->form_x), z = (int32_t)lrintf(actor->form_z);
+    const int64_t c = dos_cos(heading), sn = dos_sin(heading);
+    next[0] = (leader < 0 ? (int32_t)s->player[0] : model->origin[0]) + (int32_t)dos_r29(c * x + sn * z);
+    next[1] = (leader < 0 ? (int32_t)s->player[2] : model->origin[2]) + (int32_t)dos_r29(c * z - sn * x);
+    const int32_t *goal = mind->state == AI_FOLLOW && mind->formation_goal_valid ? mind->formation_goal : next;
+    int32_t geometry[4];
+    msim_target_geometry(goal[0] - actor->mech.origin[0], 0, goal[1] - actor->mech.origin[2], geometry);
+    view->has_goal = 1;
+    view->goal_radius = 3000.0f;
+    view->goal_bearing = (float)geometry[0] / 65536.0f;
+    view->goal_dist = (float)geometry[2];
+}
+
 void msim_step(msim *s, int32_t dt_ms)
 {
     if (dt_ms <= 0) return;   /* a sub-millisecond frame: its time is carried to the next one (glview sim_ms) */
@@ -2943,6 +2965,8 @@ void msim_step(msim *s, int32_t dt_ms)
         int cur = ac->table < s->logic.table_count ? s->logic.current[ac->table] : -1, prog;
         world_actor *l = group_leader(s, ac->table);
         float dx, dz;
+        int32_t next_formation[2];
+        int has_formation = 0;
         int enemy_who = -1, in_star = ac->friendly && ac->table == 0 && !s->player_unit.destroyed;
         float enemy_cy = 0;   /* the target's object height (+0x54: a unit's centre, a point's own y) for the elevation */
         if (!s->armed[i] || s->units[i].destroyed || (dummy_unit(s, i) && ac->unit_class != 3)) continue;
@@ -3164,27 +3188,17 @@ void msim_step(msim *s, int32_t dt_ms)
                     v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
                 }
             } else if (star && c != MSIM_CMD_ATTACK && c != MSIM_CMD_SHUTDOWN) {
-                /* follow the player: the formation slot relative to the player's facing */
-                float h = s->player_facing * 3.14159265f / 180.0f;
-                float sx = s->player[0] + cosf(h) * ac->form_x + sinf(h) * ac->form_z;
-                float sz = s->player[2] - sinf(h) * ac->form_x + cosf(h) * ac->form_z;
-                dx = sx - (float)ac->mech.origin[0]; dz = sz - (float)ac->mech.origin[2];
-                v.has_goal = 1; v.goal_radius = 3000.0f;   /* formation slots are 30 m nav points (0x1001cab0) */
-                v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
                 if (m->state == AI_IDLE || m->state == AI_PATROL) m->state = AI_FOLLOW;
+                formation_goal(s, i, -1, &v, next_formation);
+                has_formation = 1;
                 l = NULL;                                  /* the leader is the player, not an actor */
             }
             if (star) goto star_done;
         }
         if (!ac->leader && l && l != ac) {
-            /* follower: its formation slot behind the leader */
-            float h = l->mech.heading * 3.14159265f / 180.0f;
-            float sx = (float)l->mech.origin[0] + cosf(h) * ac->form_x + sinf(h) * ac->form_z;
-            float sz = (float)l->mech.origin[2] - sinf(h) * ac->form_x + cosf(h) * ac->form_z;
-            dx = sx - (float)ac->mech.origin[0]; dz = sz - (float)ac->mech.origin[2];
-            v.has_goal = 1; v.goal_radius = 3000.0f;   /* formation slots are 30 m nav points (0x1001cab0) */
-            v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
-            if (m->state == AI_IDLE || (m->state == AI_PATROL && !m->node_tgt)) m->state = AI_FOLLOW;   /* (a node's guard: kept) */
+            if (m->state == AI_IDLE || (m->state == AI_PATROL && !m->node_tgt)) m->state = AI_FOLLOW;
+            formation_goal(s, i, (int)(l - s->actors), &v, next_formation);
+            has_formation = 1;
         } else if (cur >= 0) {
             const mtbl_node *n = &s->logic.tables[ac->table].nodes[cur];
             float tx, tz, r;
@@ -3230,6 +3244,8 @@ void msim_step(msim *s, int32_t dt_ms)
             if (s->boot_frame > 1) ai_step(&s->ai, m, &v, frame_ticks, sim_ticks(s));
             m->roll = NULL;
             m->roll_context = NULL;
+            m->formation_goal_valid = has_formation && m->state == AI_FOLLOW;
+            if (m->formation_goal_valid) memcpy(m->formation_goal, next_formation, sizeof m->formation_goal);
             if (m->entered && was_down && m->state != AI_REST && m->state != AI_SHUTDOWN) ai_wake(s, i);
             else if (m->entered && !was_down && (m->state == AI_REST || m->state == AI_SHUTDOWN)) ai_power_down(s, i);   /* a pop back to 10 / 11 */
             if (s->powered_down && s->powered_down[i]) { m->throttle = 0; m->turn = 0; m->wants_fire = 0; }

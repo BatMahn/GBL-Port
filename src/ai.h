@@ -123,6 +123,8 @@ typedef struct {
 typedef struct ai_mind {
     int   state, prev_state;
     int   target;            /* 1 = engaged with the enemy, 0 = none */
+    int32_t formation_goal[2];
+    int   formation_goal_valid;
     int   counter;           /* saved state depth (GBL unit +0x13c) */
     int   saved_tgt, saved_node_tgt, saved_target, saved_to_navref;
     int   progs[3];          /* slot 0 default, 1 order program, 2 unused */
