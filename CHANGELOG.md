@@ -4,7 +4,7 @@
 
 - AI collision recovery advances on DOS frame ticks. Autopilot, formation steering and moving scenery use the original timing and fixed-point movement rules.
 - Projectile collision uses the previous frame’s hull and the current camera selects detail for the next frame. Scenery contacts, wreck inspection, waypoint arrival and cockpit shake use DOS thresholds and timing.
-- The DOS look draws directly at 320×200 with the original VGA aspect. Radar and satellite map geometry scale to that grid.
+- The DOS look draws directly at 320×200 with the original VGA aspect. Radar and satellite map geometry scale to that grid. The widescreen HUD anchors the satellite range and bearing to the left edge.
 - DOS palette fades and effect sprites follow the current palette across renderer switches. `drone` enables the free-eye camera and `clark` shows hidden edges in the DOS and Enhanced looks.
 - Mission equipment uses archive IDs even when its accompanying names are stale. Custom loadouts still resolve by filename.
 - The original-executable comparison passed 220,688 checks across 97 groups. The renderer-switch comparison passed all 23 campaign openings. Animated muzzle precision and pixel-level rendering differences remain under review.

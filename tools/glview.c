@@ -9038,9 +9038,11 @@ int main(int argc, char **argv)
                     char lb[32];
                     float hr = 500.0f / (float)(1 << g_sat_i), bh = fmodf(g_pl.heading + g_pl.twist + 720.0f, 360.0f);
                     if (hr >= 1000.0f) snprintf(lb, sizeof lb, "Range: %3.1lfkm", (double)hr / 1000.0); else snprintf(lb, sizeof lb, "Range: %3.1lfm", (double)hr);
+                    HUD_SIDE(-1);
                     hud_text(g_hud, 6.4f, 4.8f, lb, green);
                     snprintf(lb, sizeof lb, "Bearing: %3.1lf", (double)bh);
                     hud_text(g_hud, 6.4f, 24.0f, lb, green);
+                    HUD_SIDE(0);
                 }
                 if (!pxr && !g_satmap) hud_circle(g_hud, cx, cy, rad, 1.5f, yellow);   /* (pxr: the circle and label after the blips) */
                 if (pxr) {   /* the view cone (0x10003d40 / DOS 0x14670 -> 0x147c0): two lines in colour 1 (DOSBox 121,97,0) from the
