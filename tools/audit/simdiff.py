@@ -2494,7 +2494,7 @@ def avoid_deadline(rep, rnd, n):
     controls_type = ctypes.c_int32 * 2
     check.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int),
                       controls_type)
-    check.restype = None
+    check.restype = ctypes.c_int
     for _ in range(n):
         due = rnd.randint(100, 50000)
         for tick in (due - 1, due, due + rnd.randint(1, 800)):
@@ -2511,9 +2511,10 @@ def avoid_deadline(rep, rnd, n):
                 avoidance = e.call(0x2de80, eax=actor)
                 deadline, side = ctypes.c_int32(due), ctypes.c_int(old_side)
                 controls = controls_type(*previous)
-                check((tick * 1000 + 181) // 182, reverse, immobile, ctypes.byref(deadline), ctypes.byref(side), controls)
-                expected = (e.r32(actor + 0x18a), e.rs16(actor + 0x18e), *(previous if avoidance else (60 * 65536, 512)))
-                actual = (deadline.value, side.value, *controls)
+                active = check((tick * 1000 + 181) // 182, reverse, immobile, ctypes.byref(deadline), ctypes.byref(side), controls)
+                expected = (avoidance, e.r32(actor + 0x18a), e.rs16(actor + 0x18e),
+                            *(previous if avoidance else (60 * 65536, 512)))
+                actual = (active, deadline.value, side.value, *controls)
                 rep.check(actual == expected, (tick, due, reverse, immobile, old_side, expected, actual))
 
 
@@ -3544,20 +3545,19 @@ def dos_unit_probe(rep, rnd, n):
         hit = e.call(0x3b1d5, eax=obj, edx=seg) != 0x7fffffff
         got = probe(I3(*start), I3(*move), I3(*centre), radius)
         rep.check(got == hit, f'move {move}, sphere {centre, radius}: DOS {hit}, port {got}')
-        for cockpit in (False, True):
-            # The original nearest-object query includes world spheres and
-            # cockpit pieces. The latter carry class 0x50 in 0x2dfd3.
-            e.w32(obj + 0x2, 0x50 if cockpit else 0)
+        for cockpit_class in (0, 0x50, 0xa0):
+            # GBL 0x2dfd3 checks the class of the nearest entry.
+            e.w32(obj + 0x2, cockpit_class)
             for axis in range(3):
                 e.w32(seg + 12 + 4 * axis, start[axis] + move[axis])
                 e.w32(seg + 24 + 4 * axis, move[axis])
             e.w32(seg + 0x34, 0)
             e.call(0x1dbb0, eax=seg)
             nearest = bool(e.call(0x1c640, eax=seg, edx=result, ebx=1))
-            expected = (1 | (2 if cockpit else 0)) if nearest else 0
-            actual = obstacle(I3(*start), I3(*move), I3(*centre), radius, cockpit)
+            expected = (1 | (2 if cockpit_class == 0x50 else 0)) if nearest else 0
+            actual = obstacle(I3(*start), I3(*move), I3(*centre), radius, cockpit_class)
             rep.check(actual == expected,
-                      f'move {move}, sphere {centre, radius}, cockpit={cockpit}: DOS {expected}, port {actual}')
+                      f'move {move}, sphere {centre, radius}, class={cockpit_class:#x}: DOS {expected}, port {actual}')
 
 
 

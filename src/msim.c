@@ -1381,7 +1381,7 @@ static float wrap180(float a);
 static int los_blocked(const msim *s, float x0, float y0, float z0, float x1, float y1, float z1, int target_thing);
 static int jump_line_clear(const msim *s, int i, int who, float y, const float to[3]);
 static int fire_line_blocked(const msim *s, int i, int who, int thing, const float to[3]);
-static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float previous_turn, float previous_throttle);
+static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float previous_turn, float previous_throttle);
 struct attack_avoid_ctx { msim *sim; int actor; };
 static int attack_avoid_obstacles(void *context, ai_mind *mind, float bearing, float turn, float throttle);
 static unsigned rnd_ms(unsigned *x);
@@ -7243,9 +7243,9 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
                 if (!(e < tt) || !(hl < tt)) continue;
                 tt = hl;
                 hit = 2;
-                /* The cockpit pieces have class 0x50. 0x2dfd3 lets the
-                 * avoidance ray stop at them without steering around them. */
-                *climb = dos && k == -1 && s->pl_pit_ok && s->player_cockpit;
+                /* GBL 0x2dfd3 permits class 0x50 through the avoidance test.
+                 * Cockpit geometry can use solid classes, such as 0xa0. */
+                *climb = dos && pp->dos_class == 0x50;
                 *ox = sph[0]; *oz = sph[2]; probe_unit_hit = k; probe_entry_hit = -1;
                 if (getenv("MW2_PROBE_TRACE")) fprintf(stderr, "probe %.2fs actor %d: unit %d piece %s r %.0f at %.0f of %.0f\n", s->now / 1000.0, self, k, pp->model_name, sph[3], hl, g0.len);   /* TEST ONLY */
             }
@@ -7360,7 +7360,7 @@ static void avoid_probe_points(const float origin[3], int32_t heading, int32_t l
     to[2] = oz + (float)dos_r29(c * z - sn * x);
 }
 
-static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float previous_turn, float previous_throttle)
+static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float previous_turn, float previous_throttle)
 {
     world_actor *ac = &s->actors[i];
     float x = (float)ac->mech.origin[0], z = (float)ac->mech.origin[2], accum = 0;
@@ -7369,12 +7369,12 @@ static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, floa
     /* GBL 0x2de80 runs before the new steering and throttle are written.
      * While there is a remembered obstacle, the current inputs hold until
      * the next scan. A manoeuvre or rule can change those inputs in between. */
-    if (m->reverse || ac->speed <= 0.0f || s->units[i].immobile) return;
-    if (side == 0 && previous_throttle <= 0.0f) return;
+    if (m->reverse || ac->speed <= 0.0f || s->units[i].immobile) return 0;
+    if (side == 0 && previous_throttle <= 0.0f) return 0;
     const int32_t now = sim_ticks(s);
     if (now < s->avoid_next[i]) {
         if (side != 0) { m->turn = previous_turn; m->throttle = previous_throttle; }
-        return;
+        return side != 0;
     }
     if (side == 0) {
         const float yaw = ac->mech.heading * 3.14159265f / 180.0f;
@@ -7430,15 +7430,15 @@ static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, floa
         if (ac->unit_class == 6) m->turn = m->throttle = 0;
     }
     s->avoid_next[i] = now + (side == 0 ? 182 : 91);
+    return accum != 0;
 }
 
 static int attack_avoid_obstacles(void *context, ai_mind *mind, float bearing, float turn, float throttle)
 {
     const struct attack_avoid_ctx *c = context;
     msim *s = c->sim;
-    if (s->avoid_next && s->avoid_side && s->avoid_len && unit_up(s, c->actor, mind))
-        avoid_obstacles(s, c->actor, mind, bearing, turn, throttle);
-    return s->avoid_side && s->avoid_side[c->actor] != 0;
+    if (!s->avoid_next || !s->avoid_side || !s->avoid_len || !unit_up(s, c->actor, mind)) return 0;
+    return avoid_obstacles(s, c->actor, mind, bearing, turn, throttle);
 }
 
 /* The player's autopilot obstacle avoidance: DOS 0x2db80 (from the autopilot 0x24ca0), the same scan as the AI's

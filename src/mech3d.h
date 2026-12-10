@@ -30,6 +30,7 @@ typedef struct {
     wtb_model model;
     int       flat;          /* draw untextured, in each polygon's palette colour (cockpit frame) */
     int       objtype;       /* world objects: OBJ type word (bwd_obj.objtype); 0 for mech parts */
+    uint8_t   dos_class;     /* unit representation OBJ class used for collision in DOS */
     int       parent_obj;    /* world objects: the OBJ parent's index in the same record (-1 none) */
     int       gt_debris;     /* world objects: GT flag 0x8000 - flies off as debris when its parent is destroyed */
     int       gt_side;       /* world objects: a GT thing's intact or destroyed object (every GT, whatever its hit points): its

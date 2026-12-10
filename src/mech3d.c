@@ -18,6 +18,7 @@ typedef struct {
     int16_t parent;
     int32_t offset[3];
     uint16_t model;
+    uint8_t  dos_class;
 } node;
 
 /* Position of node i; parents missing from a reduced set come from set 0. */
@@ -119,6 +120,7 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
             dst[o.index].parent = o.parent;
             memcpy(dst[o.index].offset, o.offset, sizeof o.offset);
             dst[o.index].model = o.model;
+            dst[o.index].dos_class = (uint8_t)(o.objtype & 0xf0);
         }
     }
     (void)prev;
@@ -140,6 +142,7 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
         memset(p, 0, sizeof *p);
         snprintf(p->model_name, sizeof p->model_name, "%s", mr.name);
         p->node = i;
+        p->dos_class = nodes[i].dos_class;
         if (world_pos(nodes, root_set, i, p->pos, 0) != 0 || wtb_parse(mr.data, mr.size, &p->model) != 0) {
             prj_record_free(&mr);
             goto done;

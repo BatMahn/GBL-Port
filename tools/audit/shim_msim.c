@@ -436,7 +436,7 @@ unsigned shim_group_volley_warning(int selection, unsigned seed, int *maneuver)
     return sim.dos_rng;
 }
 
-void shim_avoid_deadline(int now_ms, int reverse, int immobile, int32_t *deadline, int *side, int32_t controls[2])
+int shim_avoid_deadline(int now_ms, int reverse, int immobile, int32_t *deadline, int *side, int32_t controls[2])
 {
     world_actor actor = {.unit_class = 2, .speed = 525.0f};
     combat_unit unit = {.immobile = immobile};
@@ -444,9 +444,10 @@ void shim_avoid_deadline(int now_ms, int reverse, int immobile, int32_t *deadlin
     int32_t length = 1499;
     msim sim = {.actors = &actor, .units = &unit, .actor_count = 1, .now = now_ms,
                 .avoid_next = deadline, .avoid_side = side, .avoid_len = &length};
-    avoid_obstacles(&sim, 0, &mind, 0, (float)controls[0] / 65536.0f, (float)controls[1] / 1024.0f);
+    const int active = avoid_obstacles(&sim, 0, &mind, 0, (float)controls[0] / 65536.0f, (float)controls[1] / 1024.0f);
     controls[0] = (int32_t)lrintf(mind.turn * 65536.0f);
     controls[1] = (int32_t)lrintf(mind.throttle * 1024.0f);
+    return active;
 }
 int shim_avoid_turn_side(int32_t dx, int32_t dz, int32_t heading) { return avoid_turn_side(dx, dz, heading); }
 
@@ -1201,21 +1202,20 @@ int shim_dos_probe(const int32_t *origin, const int32_t *move, const int32_t *ce
 }
 
 int shim_dos_obstacle(const int32_t origin[3], const int32_t move[3], const int32_t centre[3],
-                      int32_t radius, int cockpit)
+                      int32_t radius, int cockpit_class)
 {
     const float sphere[4] = {(float)centre[0], (float)centre[1], (float)centre[2], (float)radius};
-    mech3d_part piece = {.objl = 1, .objtype = 0x50, .dos_sphere = {centre[0], centre[1], centre[2], radius}};
+    mech3d_part piece = {.objl = 1, .dos_class = (uint8_t)cockpit_class, .dos_sphere = {centre[0], centre[1], centre[2], radius}};
     mech3d world = {.parts = &piece, .part_count = 1};
     cobj_t object = {.type = 6};
     memcpy(object.sph, sphere, sizeof sphere);
     int stamp = 0;
     terrain_t terrain = {.co = &object, .nco = 1, .nparts = 1, .stamp = &stamp};
     msim sim = {0};
-    if (cockpit) {
+    if (cockpit_class) {
         sim.pl_mech_ok = sim.pl_pit_ok = sim.player_cockpit = 1;
         sim.pl_pit = world;
     } else {
-        piece.objtype = 0;
         sim.world = &world;
         sim.terrain = &terrain;
     }
