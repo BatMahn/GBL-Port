@@ -965,7 +965,7 @@ static texture *fx_texture(int cel)
         /* the mission archive's own frame: a DOS CEL (palette indices) in the mission's palette (index 0xff transparent);
          * a 3D archive's frame (no DOS archive given): ARGB4444 (tex.h TEX_4444) */
         if (tex_decode(r.data, r.size, da != g_fx_ta || g_fx_ati == 3 ? TEX_DOS : TEX_4444, t) != 0) t->rgba = NULL;
-        else if (da != g_fx_ta || g_fx_ati == 3) {
+        else if (da != g_fx_ta && g_fx_ati != 3) {
             size_t q;
             for (q = 0; q < (size_t)t->w * (size_t)t->h; q++) {
                 unsigned ix = t->rgba[q] & 0xff, al = t->rgba[q] >> 24;
@@ -1813,7 +1813,8 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
                 if (x < 0 || x >= w) continue;
                 tx = t->rgba[(size_t)((y - (sy - a)) * t->h / (2 * a)) * (size_t)t->w + (size_t)((x - (sx - a)) * t->w / (2 * a))];
                 if ((tx >> 24) < 128) continue;
-                memcpy(&g_sat_rgba[4 * ((size_t)y * (size_t)w + (size_t)x)], &tx, 3);
+                const void *rgb = g_tex_kind == 3 ? (const void *)g_scene.palette[tx & 0xffu] : &tx;
+                memcpy(&g_sat_rgba[4 * ((size_t)y * (size_t)w + (size_t)x)], rgb, 3);
                 g_sat_rgba[4 * ((size_t)y * (size_t)w + (size_t)x) + 3] = 255;
             }
         }

@@ -1496,8 +1496,22 @@ static rb_tex sprite_texture(glr *r, const texture *t)
     for (k = 0; k < 64; k++) if (r->spr_src[k] == t) return r->spr_tex[k];
     k = r->spr_next;
     r->spr_next = (r->spr_next + 1) & 63;
+    if (r->dos) {
+        const size_t count = (size_t)t->w * (size_t)t->h;
+        uint32_t *rgba = malloc(count * sizeof *rgba);
+        if (!rgba) return 0;
+        for (size_t i = 0; i < count; i++) {
+            const uint32_t pixel = t->rgba[i];
+            const uint8_t *colour = r->dos_img[16][pixel & 0xffu];
+            rgba[i] = (pixel & 0xff000000u) | colour[0] |
+                      ((uint32_t)colour[1] << 8) | ((uint32_t)colour[2] << 16);
+        }
+        rb_tex_image(r->spr_tex[k], t->w, t->h, rgba, 1);
+        free(rgba);
+    } else {
+        rb_tex_image(r->spr_tex[k], t->w, t->h, t->rgba, 1);
+    }
     r->spr_src[k] = t;
-    rb_tex_image(r->spr_tex[k], t->w, t->h, t->rgba, 1);
     rb_tex_wrap(r->spr_tex[k], RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     return r->spr_tex[k];
 }
@@ -1588,6 +1602,7 @@ void glr_set_dos_ie_triangles(glr *r, int on) { r->dos_ie_tri = on; }
 void glr_set_dos_palette(glr *r, const uint8_t pal[256][3])
 {
     int x;
+    memset(r->spr_src, 0, sizeof r->spr_src);   /* Their indexed CELs use the new DAC colours. */
     for (x = 0; x < 256; x++) { r->dos_img[16][x][0] = pal[x][0]; r->dos_img[16][x][1] = pal[x][1]; r->dos_img[16][x][2] = pal[x][2]; }
     rb_tex_image(r->dos_tex, 256, 17, r->dos_img, 0);   /* (the whole table: a backend upload replaces it all) */
 }
