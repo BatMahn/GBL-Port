@@ -3036,11 +3036,25 @@ static int nav_step(int cur, int dir)
     return -1;
 }
 
+static void player_select_nav(int step)
+{
+    const int current = step != 0 ? g_nav_sel : -1;
+    g_nav_sel = nav_step(current, current < 0 ? 1 : step);
+    g_tgt_sel = g_tgt_thing = -1;
+    g_tgt_any = 0;
+}
+
 static void player_cancel_autopilot(void)
 {
     g_autopilot = 0;
     if (g_ap_avoiding) g_throttle = g_ap_saved_thr;
     hud_message_v2("Autopilot disengaged.", 65, 84);
+}
+
+static void player_toggle_autopilot(void)
+{
+    if (g_autopilot) player_cancel_autopilot();
+    else { g_autopilot = 1; hud_message_v2("Autopilot engaged.", 65, 80); }
 }
 
 /* GBL 0x24fc0 reads the position and heading after the movement pass. */
@@ -5480,13 +5494,50 @@ static void draw_snow(float x, float y, float w, float h)
  * flag as it stood); otherwise the target stays as it was. Then DAT_1024c8b0 = 1: a plain structure is taken only by
  * a second q, or a first one after another q / Ctrl+t - DOSBox SILVSCN1, the reticle on the Airbase Hanger (878 m):
  * q nothing, q "Airbase Hanger"; t "Wolf Marauder", q still the Marauder, q the hangar; Ctrl+t nothing, q the hangar */
-static void target_at_reticle(void)
+static int target_at_reticle(void)
 {
-    int a = g_sim.reticle_actor, b = g_sim.reticle_bld;
+    const int a = g_sim.reticle_actor, b = g_sim.reticle_bld;
+    int entry = -1;
     if (a >= 0 && a < g_actor_count && g_sim.armed[a] && !g_sim.units[a].destroyed) {
-        if (unit_targetable(a, -1, NULL)) { g_tgt_sel = a; g_tgt_thing = -1; }   /* 0x1001d050(0) with DAT_1024c8b0 as it stood */
-    } else if (thing_targetable(b, NULL)) { g_tgt_sel = -1; g_tgt_thing = b; }
+        if (unit_targetable(a, -1, NULL)) entry = a;
+    } else if (thing_targetable(b, NULL)) entry = g_actor_count + b;
     g_tgt_any = 1;
+    return entry;
+}
+
+enum target_action { TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_FRIENDLY,
+                     TARGET_NEAREST_ENEMY, TARGET_RETICLE, TARGET_CLEAR };
+
+static void player_select_target(enum target_action action)
+{
+    int entry = -1;
+    if (action == TARGET_RETICLE) {
+        entry = target_at_reticle();
+        if (entry < 0) return;
+    } else if (action != TARGET_CLEAR) {
+        g_tgt_any = 0;
+        if (action == TARGET_NEAREST_ENEMY) {
+            /* GBL 0x2b070 starts at the first enemy entry on every press. */
+            int walk[512], count = target_walk(0, 1, walk, 512);
+            float nearest = 1e30f;
+            for (int i = 0; i < count; i++) {
+                const int candidate = walk[i];
+                float distance = 1e30f;
+                if (candidate < g_actor_count) unit_targetable(candidate, 1, &distance);
+                else thing_targetable(candidate - g_actor_count, &distance);
+                if (distance < nearest) { nearest = distance; entry = candidate; }
+            }
+            if (entry < 0 || nearest > 175000.0f) return;
+        } else {
+            const int step = action == TARGET_PREVIOUS ? -1 : action == TARGET_FIRST ? 0 : 1;
+            target_walk(step, action == TARGET_FRIENDLY ? 0 : -1, &entry, 1);
+        }
+    }
+    g_tgt_sel = entry >= 0 && entry < g_actor_count ? entry : -1;
+    g_tgt_thing = entry >= g_actor_count ? entry - g_actor_count : -1;
+    g_nav_sel = -1;
+    /* GBL 0x2a3d1 / 0x2ae7a: selecting a combat target requests manual disengagement. */
+    if (g_autopilot && entry >= 0) player_cancel_autopilot();
 }
 /* ---- TEST ONLY (tests/sequences): held keys, a machine-readable state dump, timed screenshots, player hits ----
  * MW2_HOLD="t0-t1:key,..."  keys held between autopilot times t0 and t1 (names as MW2_KEYS, + shift+/ctrl+/alt+)
@@ -6620,60 +6671,13 @@ int main(int argc, char **argv)
                                                  A("TARGET_FRIENDLY") || A("TARGET_AT_RETICLE"))) {
                     /* DOS 0x27bbb only consumes targeting controls in controller state 2. */
                     if (g_sim.player_unit.destroyed || !pl_move_tests()) continue;
-                    int best = -1, nxt = A("NEXT_TARGET");
-                    float bd = 1e30f;
-                    int had = g_tgt_sel * 65536 + g_tgt_thing;
-                    if (A("TARGET_AT_RETICLE")) target_at_reticle();   /* keeps the target when nothing may be taken */
-                    else if (!A("RESET_TARGETTING")) g_tgt_any = 0;   /* 0x1001cca0: the cycling keys clear DAT_1024c8b0 */
-                    if (A("RESET_TARGETTING")) { g_tgt_sel = -1; g_tgt_thing = -1; }   /* 0x1001ce80: DAT_1024c8b0 left as it is */
-                    else if (A("TARGET_AT_RETICLE")) {}
-                    else if (A("TARGET_NEAREST_ENEMY")) {
-                        /* 0x1001db60: walks 0x1001cca0 with 0x40008 (0x1001db40: units and things of alliance 1 -
-                         * 0x10019040 / 0x10019060 - by the 0x1001d050 / 0x1001d2d0 rules) one full round from the FIRST
-                         * entry (the first call with step 0, then +1; DOS 0x2acf0 the same), keeping the first nearest
-                         * (+0xc4, strict <); none, or the nearest beyond 1750 m (a 0x1000 thing): the old selector put
-                         * back - the target stays (DOSBox TNJ1SCN1: e with only the neutral Instructor and the resting
-                         * Timber Wolf: nothing; t, then e: still the Instructor). So e never cycles: every press takes
-                         * the nearest enemy, armed or not (DOSBox ORANSCN1 at Nav Alpha: e the Trainer Maddog / the
-                         * unarmed Training Firemoth, whichever is nearer at the press; t cycles Maddog, Kitfox,
-                         * Firemoth, Nova) */
-                        int wl[512], nw = target_walk(0, 1, wl, 512), k;
-                        int n2 = g_actor_count;
-                        for (k = 0; k < nw; k++) {
-                            float dd = 1e30f;
-                            if (wl[k] < n2) unit_targetable(wl[k], 1, &dd); else thing_targetable(wl[k] - n2, &dd);
-                            if (dd < bd) { bd = dd; best = wl[k]; }
-                        }
-                        if (best < 0 || bd > 175000.0f) had = -1;   /* the old selector stays: no change */
-                        else if (best < n2) { g_tgt_sel = best; g_tgt_thing = -1; }
-                        else { g_tgt_sel = -1; g_tgt_thing = best - n2; }
-                    } else {                                                          /* NEXT / PREV_TARGET, TARGET_FRIENDLY */
-                        /* 0x1001cca0 (t / r: +1 / -1 with flags 8; f: 0x1001db20(1), +1 with 0x20008 - the player's side
-                         * only, one step, not the nearest - DOSBox TNJ1SCN1: f with no friendly unit: nothing, the target
-                         * cleared): the first entry target_walk finds (units by unit_targetable, things by
-                         * thing_targetable); none may be taken: no target */
-                        int wl[1], fr = A("TARGET_FRIENDLY");
-                        int nw = target_walk(nxt || fr ? 1 : -1, fr ? 0 : -1, wl, 1), n2 = g_actor_count;
-                        g_tgt_sel = -1; g_tgt_thing = -1;
-                        if (nw > 0) { if (wl[0] < n2) g_tgt_sel = wl[0]; else g_tgt_thing = wl[0] - n2; }
-                    }
-                    /* one selector (+0xdc): a unit or thing taken - or none left by Ctrl+t / a cycle that found nothing -
-                     * replaces a selected nav point (q taking nothing and e finding nothing leave it) */
-                    if (A("RESET_TARGETTING") || (A("TARGET_AT_RETICLE") ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1)) {
-                        g_nav_sel = -1;
-                        /* GBL 0x2a3d1 / 0x2ae7a: selecting a combat target requests manual disengagement. */
-                        if (g_autopilot && (g_tgt_sel >= 0 || g_tgt_thing >= 0)) player_cancel_autopilot();
-                    }
+                    enum target_action action = A("NEXT_TARGET") ? TARGET_NEXT : A("PREV_TARGET") ? TARGET_PREVIOUS :
+                                                A("TARGET_NEAREST_ENEMY") ? TARGET_NEAREST_ENEMY : A("TARGET_FRIENDLY") ? TARGET_FRIENDLY :
+                                                A("TARGET_AT_RETICLE") ? TARGET_RETICLE : TARGET_CLEAR;
+                    player_select_target(action);
                 }
                 else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT")) && g_sim.nav_count > 0) {
-                    /* nothing selected yet (the player's selector +0xdc = 0x1000 at the mission load, 0x100235e0
-                     * at 0x100237fe): 0x1001cca0 restarts at the first entry going forward whatever the key (step 1), so
-                     * NEXT and PREV both pick the first selectable nav point - Nav Alpha on TNJ1 (DOSBox: nothing in
-                     * the target viewer at the start, N -> "Nav Alpha 528m", N -> "Nav Beta"); the port had stepped on
-                     * from the nav the HUD shows (Alpha) to Beta */
-                    g_nav_sel = g_nav_sel >= 0 ? nav_step(g_nav_sel, A("PREV_NAVPOINT") ? -1 : 1) : nav_step(-1, 1);
-                    g_tgt_sel = -1; g_tgt_thing = -1;   /* the nav point shows in the target display (a selected target had hidden it) */
-                    g_tgt_any = 0;   /* 0x1001dac0 -> 0x1001cca0 */
+                    player_select_nav(A("PREV_NAVPOINT") ? -1 : 1);
                 }
                 else if (g_world && g_satmap && (A("RADAR_ZOOM_IN") || A("RADAR_ZOOM_OUT")))   /* 0x10004040 on mode 4: halve / double, wrapping */
                     g_sat_i = (g_sat_i + (A("RADAR_ZOOM_OUT") ? 4 : 1)) % 5;
@@ -6692,10 +6696,7 @@ int main(int argc, char **argv)
                     * YELLSCN1: F3, F2, F3 -> the small radar) */
                 else if (g_world && g_sim_ok && (A("SHUTDOWN_MECH") || A("STARTUP_MECH")) && g_pilot)
                     msim_player_toggle_power(&g_sim);
-                else if (g_world && g_sim_ok && A("TOGGLE_AUTOPILOT") && g_pilot) {
-                    if (g_autopilot) player_cancel_autopilot();
-                    else { g_autopilot = 1; hud_message_v2("Autopilot engaged.", 65, 80); }
-                }
+                else if (g_world && g_sim_ok && A("TOGGLE_AUTOPILOT") && g_pilot) player_toggle_autopilot();
                 else if (g_world && (A("INFRARED") || A("ENHANCED_VISION")) && g_pilot) {
                     vision_toggle(A("INFRARED") ? VISION_AMPLIFY : VISION_ENHANCE, 0);
                 }
@@ -7515,12 +7516,11 @@ int main(int argc, char **argv)
                     int all = g_auto_on && g_auto_fire;
                     g_im_dev.mouse_buttons = SDL_GetMouseState(NULL, NULL);
                     {   /* INPUT.MAP controls that act once per press, from any device: on the press (rising edge) */
-                        static const char *const PRESS[] = {"weapon_cycle", "weapon_cycle_group", "toggle_group_fire", "advance_target",
-                                                            "previous_target", "target_reticle", "target_friendly", "nearest_enemy",
-                                                            "inspect_target", "advance_nav", "reset_target"};
-                        static int was[16];
-                        int q, n2 = g_actor_count;
-                        for (q = 0; q < (int)(sizeof PRESS / sizeof PRESS[0]); q++) {
+                        static const char *const PRESS[] = {"weapon_cycle", "weapon_cycle_group", "toggle_group_fire", "advance_nav",
+                                                            "previous_nav", "reset_nav", "advance_target", "previous_target", "reset_target",
+                                                            "nearest_enemy", "target_friendly", "target_reticle", "inspect_target", "autopilot"};
+                        static int was[sizeof PRESS / sizeof PRESS[0]];
+                        for (int q = 0; q < (int)(sizeof PRESS / sizeof PRESS[0]); q++) {
                             int now_on = H(PRESS[q]);
                             if (now_on && !was[q] && !g_sim.ending && !g_sim.player_unit.destroyed && pl_move_tests()) {
                                 switch (q) {
@@ -7529,30 +7529,17 @@ int main(int argc, char **argv)
                                         break;
                                 case 1: next_weapon_group(); break;
                                 case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
-                                case 3: case 4: {
-                                    int i2, qq, step = q == 3 ? 1 : n2 - 1;
-                                    for (i2 = 1; i2 <= n2; i2++) {
-                                        qq = ((g_tgt_sel < 0 ? (q == 3 ? -1 : 0) : g_tgt_sel) + step * i2 + n2 * 4) % n2;
-                                        if (g_sim.armed[qq] && !g_sim.units[qq].destroyed && !g_actors[qq].friendly) { g_tgt_sel = qq; break; }
-                                    }
-                                    break; }
-                                case 5: target_at_reticle(); break;   /* TARGET_AT_RETICLE (q) */
-                                case 6: case 7: {
-                                    int qq, best = -1;
-                                    float bd = 1e30f;
-                                    for (qq = 0; qq < n2; qq++) {
-                                        float ddx, ddy, ddz, dd;
-                                        if (!g_sim.armed[qq] || g_sim.units[qq].destroyed || g_actors[qq].friendly != (q == 6)) continue;
-                                        ddx = (float)g_actors[qq].mech.origin[0] - (float)g_pl.origin[0]; ddz = (float)g_actors[qq].mech.origin[2] - (float)g_pl.origin[2];
-                                        ddy = msim_unit_centre_y(&g_sim, qq) - msim_unit_centre_y(&g_sim, -1);
-                                        dd = ddx * ddx + ddy * ddy + ddz * ddz;
-                                        if (dd < bd) { bd = dd; best = qq; }
-                                    }
-                                    g_tgt_sel = best;
-                                    break; }
-                                case 8: inspect_now(); break;
-                                case 9: if (g_sim.nav_count > 0) g_nav_sel = nav_step(g_nav_sel, 1); break;   /* input +0x30, as N: from nothing the first (0x1001cca0) */
-                                case 10: g_tgt_sel = -1; break;
+                                case 3: player_select_nav(1); break;
+                                case 4: player_select_nav(-1); break;
+                                case 5: player_select_nav(0); break;
+                                case 6: player_select_target(TARGET_NEXT); break;
+                                case 7: player_select_target(TARGET_PREVIOUS); break;
+                                case 8: player_select_target(TARGET_FIRST); break;
+                                case 9: player_select_target(TARGET_NEAREST_ENEMY); break;
+                                case 10: player_select_target(TARGET_FRIENDLY); break;
+                                case 11: player_select_target(TARGET_RETICLE); break;
+                                case 12: inspect_now(); break;
+                                case 13: player_toggle_autopilot(); break;
                                 }
                             }
                             was[q] = now_on;

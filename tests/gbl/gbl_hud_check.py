@@ -147,8 +147,31 @@ def main():
     wire = os.path.join(work, 'wire.ppm')
     camera = os.path.join(work, 'camera.ppm')
     os.remove(os.path.join(inst, 'USERSTAR.BWD'))
-    os.remove(os.path.join(inst, 'INPUT.MAP'))
-    os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), os.path.join(inst, 'INPUT.MAP'))
+    input_map = os.path.join(inst, 'INPUT.MAP')
+    with open(input_map, 'w', encoding='ascii') as f:
+        for action, key in (('advance_target', 'G'), ('reset_target', 'H'), ('previous_nav', 'Y'),
+                            ('reset_nav', 'P'), ('autopilot', 'D')):
+            f.write('%s {\n\t+ keyboard\t%s\n}\n' % (action, key))
+    out = run(inst, {
+        'MW2_AUTOPILOT': '3.8,0,-999,0,%s,1' % os.path.join(work, 'custom-input.ppm'),
+        'MW2_HOLD': '0.25-0.4:g,0.60-0.75:g,0.95-1.1:h,1.3-1.45:p,1.95-2.1:y,2.55-2.7:p,2.9-3.05:d,3.25-3.4:g',
+        'MW2_KEYS': '1.65:n,2.25:n', 'MW2_STATE_DUMP': '/0.05',
+        'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    }, scene='MAROSCN1')
+    states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
+    moments = (0.45, 0.8, 1.15, 1.55, 1.8, 2.15, 2.4, 2.75, 3.1, 3.5)
+    frames = [next((state for state in states if float(state['t']) >= t), {}) for t in moments]
+    targets = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[:3]]
+    navs = [frame.get('nav') for frame in frames[3:8]]
+    check('INPUT.MAP target reset returns to the first target',
+          ('-1', '-1') not in targets and targets[0] != targets[1] and targets[0] == targets[2], str(targets))
+    check('INPUT.MAP previous and reset nav follow the waypoint order', navs == ['8', '9', '8', '9', '8'], str(navs))
+    check('INPUT.MAP autopilot disengages when targeting a unit',
+          frames[8].get('autopilot') == '1' and frames[9].get('autopilot') == '0' and
+          frames[9].get('nav') == '-1' and frames[9].get('tgt', '-1') != '-1',
+          str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in frames[8:]]))
+    os.remove(input_map)
+    os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), input_map)
     out = run(inst, {
         'MW2_AUTOPILOT': '2.45,0,-999,0,%s,1' % os.path.join(work, 'autopilot.ppm'),
         'MW2_KEYS': '0.9:t,1.2:a,2:t', 'MW2_STATE_DUMP': '/0.05',
