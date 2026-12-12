@@ -295,9 +295,8 @@ static void gl_masses(const mek_def *d, mek_mass *m)
 {
     int k, pts = 0, x, sinktype;
     mek_masses(d, m);
-    m->rating = (int)(d->tonnage * d->walk_mp);
-    if (m->rating < 10) m->rating = 10;
-    if (m->rating > 400) m->rating = 400;
+    const uint64_t rating = (uint64_t)d->tonnage * d->walk_mp;
+    m->rating = rating < 10 ? 10 : rating > 400 ? 400 : (int)(rating - rating % 5);
     m->xl = gl_any_slot(d, 1, 1, 5850) > 0;
     m->endo = gl_any_slot(d, 0, MEK_LOC_COUNT - 1, 8001) > 0;
     m->ferro = gl_any_slot(d, 0, MEK_LOC_COUNT - 1, 9001) > 0;
@@ -351,6 +350,9 @@ static int gl_lab_dump(const char *list)
 static void gl_ed_masses(const medit *e, mek_mass *m)   /* = ed_masses on gl_masses */
 {
     gl_masses(&e->d, m);
+    m->rating = e->rating;
+    m->engine = engine_std_tons(m->rating) / (m->xl ? 2.0 : 1.0);
+    m->gyro = ceil(m->rating / 100.0);
     /* Endo-steel chosen counts at once, its 7 criticals placed or still unassigned: the shell's toggle 0x32900 flips
      * the flag 0xabe98 that the masses read (0x34b30 sets it only when loading a design, from a placed 8001) */
     m->endo = ed_endo(e); m->ferro = ed_ferro(e);
@@ -615,9 +617,7 @@ static void gl_delete_fitted_weapon(medit *e)
 static void gl_cust_click(int x, int y, int double_click)
 {
     medit *e = &gl_E;
-    mek_mass mm;
     int pg = e->page, row, k;
-    gl_ed_masses(e, &mm);
     if (x >= 14 && x <= 200 && y >= 108 && y < 218) {   /* the component rows */
         static const int PAGE[10] = {0, -1, -1, 3, 4, 5, 6, 7, 8, 9};
         row = (y - 108) / 11;
@@ -627,14 +627,8 @@ static void gl_cust_click(int x, int y, int double_click)
     if (x >= 14 && x <= 200 && y >= 260 && y < 273) { e->page = 10; return; }   /* Assign Criticals */
     if (x >= 440 && x <= 626) {   /* the right panel */
         if (pg == 0) {
-            int r = ed_rating(e);
             if (y >= 97 && y < 108) ed_toggle_xl(e);
-            if (y >= 163 && y < 174 && r + (int)e->d.tonnage <= 400) { e->d.walk_mp++; ed_sync_sinks(e); }   /* FASTER */
-            if (y >= 174 && y < 185 && e->d.walk_mp > 1) {                                                 /* SLOWER */
-                e->d.walk_mp--;
-                while (e->d.jump_mp > e->d.walk_mp) ed_del_jump_jet(e);
-                ed_sync_sinks(e);
-            }
+            if (y >= 163 && y < 185) ed_adjust_engine_speed(e, y < 174 ? 1 : -1);
         } else if (pg == 3) {
             int per = e->dbl ? 2 : 1;
             if (y >= 97 && y < 108) ed_toggle_sink_type(e);
@@ -752,9 +746,9 @@ static void gl_cust_draw(int mx, int my)
         /* running MP = (walk x 3 + 2) / 2 (FUN_00032f50: 0xabed4 = (0xabed0 x 3 + 2) / 2; D2_cust.png Kodiak 4 -> 75.6 kph) */
         double walk = e->d.walk_mp * 10.8, run = (double)(((int)e->d.walk_mp * 3 + 2) / 2) * 10.8;
         gl_g(444, 64, "ENGINE");
-        gl_g(444, 86, "Rating"); snprintf(t, sizeof t, "%d%s", ed_rating(e), ed_is_xl(e) ? "XL" : ""); gl_g(544, 86, t);
+        gl_g(444, 86, "Rating"); snprintf(t, sizeof t, "%d%s", mm.rating, mm.xl ? "XL" : ""); gl_g(544, 86, t);
         gl_g(444, 97, "Type"); gl_w(544, 97, ed_is_xl(e) ? "XL" : "Std");
-        gl_g(444, 108, "Manufacturer"); gl_g(544, 108, engine_maker(ed_rating(e)));
+        gl_g(444, 108, "Manufacturer"); gl_g(544, 108, engine_maker(mm.rating));
         gl_g(444, 119, "Mass"); snprintf(t, sizeof t, "%.2f T", mm.engine); gl_g(544, 119, t);
         gl_g(444, 130, "Walking Speed"); snprintf(t, sizeof t, "%.1f kph", walk); gl_g(544, 130, t);
         gl_g(444, 141, "Running Speed"); snprintf(t, sizeof t, "%.1f kph", run); gl_g(544, 141, t);
@@ -1005,7 +999,7 @@ static int gbl_mech_lab(void)
                 if (!gl_have) break;
                 gl_cust_slot = s;
                 gl_masses(&gl_d, &mm);
-                ed_init(&gl_E, &gl_d, mm.dbl);
+                ed_init(&gl_E, &gl_d, &mm);
                 gl_E.page = 0;
                 cust = 1;
                 gl_show(0, 0); gl_show(4, 0); gl_show(0x10, 0);

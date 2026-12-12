@@ -650,6 +650,7 @@ typedef struct {
     int      npool;
     int      page;                /* 0 engine, 3 heat sinks, 4 jump jets, 5 internal, 6 armor, 7 weapons, 8 ammo, 9 equipment, 10 criticals */
     int      armor_loc, crit_loc, sel_fit, sel_table, sel_pool;
+    int      rating;              /* engine table rating, which may not divide evenly by tonnage */
     int      masc;                /* tons */
     int      dbl;                 /* double heat sinks (else single: 1 slot, dissipation 1 each) */
     int      external_sinks;      /* DOS also counts sinks with no corresponding criticals in the design */
@@ -661,7 +662,6 @@ static const char *ARMOR_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left
 static const int INTERNAL_ORDER[8] = {0, 1, 2, 3, 4, 5, 6, 7};   /* as the Armor page (DOS) */
 static const char *LOC_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg"};
 
-static int ed_rating(const medit *e) { return (int)(e->d.walk_mp * e->d.tonnage); }
 static double ed_ppt(const medit *e, int ferro) { (void)e; return ferro ? 19.2 : 16.0; }
 static int ed_count(const medit *e, uint16_t id)   /* slots holding id, placed or pooled */
 {
@@ -729,8 +729,7 @@ static void ed_toggle_xl(medit *e)
 static int ed_external_sinks(const medit *e)
 {
     const int per = e->dbl ? 2 : 1;
-    const int rating = ed_rating(e);
-    const int need = (int)e->d.heat_sinking / per - (rating < 400 ? rating : 400) / 25;
+    const int need = (int)e->d.heat_sinking / per - e->rating / 25;
     return need > 0 ? need : 0;
 }
 
@@ -751,6 +750,18 @@ static void ed_del_jump_jet(medit *e)
     if (!e->d.jump_mp) return;
     ed_remove(e, (uint16_t)(7000 + e->d.jump_mp), 99);
     e->d.jump_mp--;
+}
+
+static void ed_adjust_engine_speed(medit *e, int step)
+{
+    const int64_t proposed = ((int64_t)e->d.walk_mp + step) * e->d.tonnage;
+    if (proposed < 10 || proposed > 400) return;
+    /* FASTER/SLOWER (0x30e50 / 0x311b0) select the lower 5-point
+     * table entry, then derive walk and jump limits from that engine. */
+    e->rating = (int)(proposed - proposed % 5);
+    e->d.walk_mp = (uint32_t)e->rating / e->d.tonnage;
+    ed_sync_sinks(e);
+    while (e->d.jump_mp > e->d.walk_mp) ed_del_jump_jet(e);
 }
 
 static void ed_toggle_sink_type(medit *e)
@@ -853,7 +864,7 @@ static void ed_renumber_ammo_links(mek_def *d)
         }
 }
 
-static void ed_init(medit *e, const mek_def *d, int double_sinks)
+static void ed_init(medit *e, const mek_def *d, const mek_mass *mass)
 {
     memset(e, 0, sizeof *e);
     e->d = *d;
@@ -862,7 +873,9 @@ static void ed_init(medit *e, const mek_def *d, int double_sinks)
     e->sel_fit = e->sel_table = e->sel_pool = -1;
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
-    e->dbl = double_sinks;
+    e->rating = mass->rating;
+    if (d->tonnage) e->d.walk_mp = (uint32_t)e->rating / d->tonnage;
+    e->dbl = mass->dbl;
     e->external_sinks = ed_external_sinks(e);
 }
 /* GBL allows 14 weapons, 10 ammo bins per weapon, 25 in all, and 78 unassigned items. */
