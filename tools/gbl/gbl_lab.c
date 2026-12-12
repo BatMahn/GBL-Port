@@ -614,6 +614,12 @@ static void gl_delete_fitted_weapon(medit *e)
     }
 }
 
+static void gl_select_location(medit *e, int loc)
+{
+    e->selected_loc = loc;
+    gsnd_play(0x52, 0x28, 0);   /* 0x33860 / 0x33890. */
+}
+
 static void gl_cust_click(int x, int y, int double_click)
 {
     medit *e = &gl_E;
@@ -644,7 +650,7 @@ static void gl_cust_click(int x, int y, int double_click)
             if (ed_endo(e)) { for (k = 1; k < 50; k++) ed_remove(e, (uint16_t)(8000 + k), 9); }
             else for (k = 0; k < 7; k++) ed_pool_add(e, (uint16_t)(8001 + k), 1);
         } else if (pg == 6) {
-            int loc = ARMOR_ORDER[e->armor_loc], alloc = ed_armor_alloc(e), torso = loc == MEK_RT || loc == MEK_LT || loc == MEK_CT;
+            int loc = e->selected_loc, alloc = ed_armor_alloc(e), torso = loc == MEK_RT || loc == MEK_LT || loc == MEK_CT;
             mek_loc *L = &e->d.loc[loc];
             if (y >= 119 && y < 130) {
                 if (ed_ferro(e)) { for (k = 1; k < 50; k++) ed_remove(e, (uint16_t)(9000 + k), 9); }
@@ -661,6 +667,8 @@ static void gl_cust_click(int x, int y, int double_click)
                 if (!full && !nofree) { if (x < 566) L->armor++; else if (torso) L->rear_armor++; }
                 else if (torso) { if (x < 566 && L->rear_armor > 0) { L->rear_armor--; L->armor++; } else if (x >= 566 && L->armor > 0) { L->armor--; L->rear_armor++; } }
             }
+            if (x >= 444 && x < 544 && y >= 185 && y < 196)
+                gl_select_location(e, (loc + 1) % MEK_LOC_COUNT);
             if (y >= 197 && y < 212) { if (x < 566 && L->armor > 0) L->armor--; else if (x >= 566 && torso && L->rear_armor > 0) L->rear_armor--; }
         } else if (pg == 7 || pg == 8) {   /* the WEAPONS TABLE (click 0x33810, sound 0x52 DAT_000acfd0) */
             int list[35], n = gl_wtable(list);
@@ -688,7 +696,7 @@ static void gl_cust_click(int x, int y, int double_click)
                 seen++;
             }
             if (y >= 86 && e->sel_pool >= 0 && e->sel_pool < e->npool) {
-                int r2 = ed_assign(e, e->crit_loc);
+                int r2 = ed_assign(e, e->selected_loc);
                 if (r2 == -1) gbl_frame_dialog("Insufficient criticals|for item placement.#Ok", 0);
                 if (r2 == -2) gbl_frame_dialog("Jump Jets may only|be assigned to torso|or leg sections.#Ok", 0);
                 if (r2 == -3) gbl_frame_dialog("Arrow IV may only|be assigned to left/right torso|or arm sections.#Ok", 0);
@@ -698,8 +706,8 @@ static void gl_cust_click(int x, int y, int double_click)
     }
     if (x >= 218 && x <= 422) {   /* the middle panel */
         if (pg == 6) {
-            if (y >= 86 && y < 174) e->armor_loc = (y - 86) / 11;
-            { int l = gl_diag_hit(x, y); if (l >= 0) { gsnd_play(0x52, 0x28, 0); for (k = 0; k < 8; k++) if (ARMOR_ORDER[k] == l) e->armor_loc = k; } }   /* sound INFERRED: base 0x50 + 2 */
+            int loc = gl_diag_hit(x, y);
+            if (loc >= 0) gl_select_location(e, loc);
         } else if (pg == 7 || pg == 8) {
             int nw = 0, list[35], n = gl_wtable(list);
             for (k = 0; k < e->d.item_count && nw < GL_MAXW; k++) {
@@ -718,14 +726,17 @@ static void gl_cust_click(int x, int y, int double_click)
             if (y >= 262 && y < 273 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) gl_delete_fitted_weapon(e);   /* DELETE WEAPON */
             if (y >= 262 && y < 273 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_ammo(e, e->d.items[e->sel_fit].id);          /* DELETE AMMO */
         } else if (pg == 10) {
-            mek_loc *L = &e->d.loc[e->crit_loc];
+            mek_loc *L = &e->d.loc[e->selected_loc];
             int sl = (y - 79) / 11;
+            if (x >= 224 && x < 324 && y >= 64 && y < 75)
+                gl_select_location(e, (e->selected_loc + 1) % MEK_LOC_COUNT);
             if (y >= 79 && sl < L->slot_count) {
                 uint16_t at = L->slots[sl];
                 if (at >= 5300 && at < 6000) gbl_frame_dialog("Selected critical|can not be removed.#Ok", 0);
-                else if (at) ed_unassign(e, e->crit_loc, sl);
+                else if (at) ed_unassign(e, e->selected_loc, sl);
             }
-            { int l = gl_diag_hit(x, y); if (l >= 0) { gsnd_play(0x52, 0x28, 0); e->crit_loc = l; } }
+            int loc = gl_diag_hit(x, y);
+            if (loc >= 0) gl_select_location(e, loc);
         }
     }
 }
@@ -736,7 +747,7 @@ static void gl_cust_draw(int mx, int my)
     char t[96];
     int pg = e->page, k;
     gl_ed_masses(e, &mm);
-    if (pg == 6 || pg == 10) gl_diag_draw(pg == 6 ? ARMOR_ORDER[e->armor_loc] : e->crit_loc);
+    if (pg == 6 || pg == 10) gl_diag_draw(e->selected_loc);
     gl_header("CUSTOMIZING", gl_title(gl_m));
     gl_g(20, 64, "Variant:");
     snprintf(t, sizeof t, "User Variant #%d", gl_cust_slot - 99); gl_w(65, 64, t);
@@ -770,12 +781,12 @@ static void gl_cust_draw(int mx, int my)
         gl_g(444, 97, "Mass"); snprintf(t, sizeof t, "%.2f T", mm.internal); gl_g(544, 97, t);
         for (k = 0; k < 8; k++) { gl_g(444, 119 + 11 * k, ARMOR_NAME[k]); snprintf(t, sizeof t, "%u", e->d.loc[INTERNAL_ORDER[k]].internal); gl_g(544, 119 + 11 * k, t); }
     } else if (pg == 6) {
-        int loc = ARMOR_ORDER[e->armor_loc], torso = loc == MEK_RT || loc == MEK_LT || loc == MEK_CT;
+        int loc = e->selected_loc, torso = loc == MEK_RT || loc == MEK_LT || loc == MEK_CT;
         gl_g(224, 64, "ARMOR ALLOCATION");
         for (k = 0; k < 8; k++) {
-            const mek_loc *L = &e->d.loc[ARMOR_ORDER[k]];
-            int tor = ARMOR_ORDER[k] == MEK_RT || ARMOR_ORDER[k] == MEK_LT || ARMOR_ORDER[k] == MEK_CT;
-            snprintf(t, sizeof t, "%s (%d)", ARMOR_NAME[k], ed_loc_max(e, ARMOR_ORDER[k])); gl_g(224, 86 + 11 * k, t);
+            const mek_loc *L = &e->d.loc[k];
+            int tor = k == MEK_RT || k == MEK_LT || k == MEK_CT;
+            snprintf(t, sizeof t, "%s (%d)", ARMOR_NAME[k], ed_loc_max(e, k)); gl_g(224, 86 + 11 * k, t);
             if (tor) snprintf(t, sizeof t, "%u/%u", L->armor, L->rear_armor); else snprintf(t, sizeof t, "%u", L->armor);
             gl_g(344 - text_width(&g_fthin, t) / 2, 86 + 11 * k, t);
         }
@@ -786,7 +797,7 @@ static void gl_cust_draw(int mx, int my)
         gl_g(444, 119, "Type"); gl_w(544, 119, ed_ferro(e) ? "Ferro-F" : "Std");
         gl_w(444, 141, "ADD"); gl_w(444, 152, "DELETE");
         gl_w(551, 168, "\x01"); gl_w(581, 168, "\x01");   /* the font's arrows: 1 up, 2 down */
-        snprintf(t, sizeof t, "%s (%d)", ARMOR_NAME[e->armor_loc], ed_loc_max(e, loc)); gl_w(444, 185, t);
+        snprintf(t, sizeof t, "%s (%d)", ARMOR_NAME[loc], ed_loc_max(e, loc)); gl_w(444, 185, t);
         snprintf(t, sizeof t, "%u", e->d.loc[loc].armor); gl_g(551, 185, t);
         if (torso) { snprintf(t, sizeof t, "%u", e->d.loc[loc].rear_armor); gl_g(580, 185, t); } else gl_g(580, 185, "--");
         gl_w(551, 202, "\x02"); gl_w(581, 202, "\x02");
@@ -819,10 +830,10 @@ static void gl_cust_draw(int mx, int my)
         gl_g(444, 86, "Yes"); gl_g(474, 86, "CASE");
         for (k = 0; k < 5; k++) { gl_w(444, 97 + 11 * k, on[k] ? "Yes" : "No"); gl_g(474, 97 + 11 * k, EQ[k]); }
     } else if (pg == 10) {
-        const mek_loc *L = &e->d.loc[e->crit_loc];
+        const mek_loc *L = &e->d.loc[e->selected_loc];
         char nb[64];
         int g = 0, j;
-        gl_w(224, 64, LOC_NAME[e->crit_loc]);
+        gl_w(224, 64, LOC_NAME[e->selected_loc]);
         for (k = 0; k < L->slot_count; k++) gl_g(224, 79 + 11 * k, L->slots[k] ? gl_item_name(&e->d, L->slots[k], nb, sizeof nb) : "-");
         gl_g(444, 64, "UNASSIGNED CRITICALS");
         for (j = 0; j < e->npool; j++) {

@@ -650,7 +650,7 @@ typedef struct {
     uint16_t pool[128];
     int      npool;
     int      page;                /* 0 engine, 3 heat sinks, 4 jump jets, 5 internal, 6 armor, 7 weapons, 8 ammo, 9 equipment, 10 criticals */
-    int      armor_loc, crit_loc, sel_fit, sel_table, sel_pool;
+    int      selected_loc, sel_fit, sel_table, sel_pool;
     int      rating;              /* engine table rating, which may not divide evenly by tonnage */
     int      masc;                /* tons */
     int      dbl;                 /* double heat sinks (else single: 1 slot, dissipation 1 each) */
@@ -658,7 +658,6 @@ typedef struct {
 } medit;
 /* MW2SHELL's location names (0x7f57c), used by index as they stand: 1 Right Torso, 3 Left Torso, 4 Right Arm, 5 Left Arm,
  * 6 Right Leg, 7 Left Leg (the engine's "... Selected" list agrees). mek.h's MEK_RT / MEK_LT etc. name the other way round. */
-static const int ARMOR_ORDER[8] = {0, 1, 2, 3, 4, 5, 6, 7};
 static const char *ARMOR_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg"};
 static const int INTERNAL_ORDER[8] = {0, 1, 2, 3, 4, 5, 6, 7};   /* as the Armor page (DOS) */
 static const char *LOC_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg"};
@@ -867,7 +866,7 @@ static void ed_init(medit *e, const mek_def *d, const mek_mass *mass)
     e->armor_capacity = ed_armor_alloc(e);   /* 0x35290 copies the current allocation during load. */
     e->halftons = (int)(armor_tons(e->armor_capacity, ed_ferro(e)) * 2.0 + 0.5);
     e->sel_fit = e->sel_table = e->sel_pool = -1;
-    e->crit_loc = MEK_HEAD;
+    e->selected_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
     e->rating = mass->rating;
     if (d->tonnage) e->d.walk_mp = (uint32_t)e->rating / d->tonnage;

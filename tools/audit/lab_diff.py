@@ -169,18 +169,23 @@ def dos_assign_critical(emu, location):
 
 def dos_naga_arrow(emu, meks):
     dos_masses(emu, meks, 'nga01std')
-    emu.w32(704380, 4)  # Right Arm.
     row = emu.alloc(40)
+    emu.stub(0x3dd70)  # The location controls play a shell click.
+    emu.w32(row + 36, 4)
+    emu.call(0x33890, eax=row)  # Select Right Arm from the Armor page diagram.
     emu.w32(row + 36, 2)
-    emu.call(0x33a10, eax=row)  # Unassign the fitted Arrow IV.
-    dos_assign_critical(emu, 1)  # Start at the Right Torso and continue into the Right Arm.
+    emu.call(0x33a10, eax=row)  # Unassign the Arrow IV in the same location on Criticals.
+    for _ in range(5):
+        emu.call(0x33860)  # Cycle the Criticals caption to Right Torso.
+    emu.call(0x338b0, eax=emu.alloc(40))
     return dos_critical_layout(emu, 3400)
 
 
 def port_naga_arrow(binary, game):
-    events = ('2:m 297 441;3:c;5:c;8:m 459 441;9:c;12:m 65 412;13:c;16:m 65 266;17:c;'
-              '20:m 244 291;21:c;24:m 233 104;25:c;28:m 269 283;29:c;32:m 455 90;33:c')
-    mek = port_edit(binary, game, 'nga00std', events, save_frame=37)
+    events = ('2:m 297 441;3:c;5:c;8:m 459 441;9:c;12:m 65 412;13:c;16:m 65 177;17:c;'
+              '20:m 244 291;21:c;24:m 65 266;25:c;28:m 233 104;29:c;'
+              '32:m 235 68;33:c;35:c;37:c;39:c;41:c;44:m 455 90;45:c')
+    mek = port_edit(binary, game, 'nga00std', events, save_frame=49)
     return saved_critical_layout(mek, 3400)
 
 
@@ -201,7 +206,8 @@ def port_raven_sinks(binary, game):
 
 def dos_raven_armor(emu, meks):
     dos_masses(emu, meks, 'rvn00std')
-    emu.w32(704380, 1)  # Right Torso.
+    emu.stub(0x3dd70)
+    emu.call(0x33860)  # Cycle the Armor caption from Head to Right Torso.
     emu.call(0x33bd0)  # Increase rear armor.
     return [struct.unpack('<2I', emu.uc.mem_read(705408 + 16 * loc, 8)) for loc in (1, 2, 3)]
 
@@ -209,7 +215,7 @@ def dos_raven_armor(emu, meks):
 def port_raven_armor(binary, game):
     chassis = ';'.join(f'{3 + 2 * k}:c' for k in range(10))  # Timber Wolf -> Raven.
     events = (f'2:m 297 441;{chassis};24:m 65 412;25:c;28:m 70 177;29:c;'
-              '32:m 240 100;33:c;36:m 581 170;37:c')
+              '32:m 455 188;33:c;36:m 581 170;37:c')
     mek = port_edit(binary, game, 'rvn00std', events, save_frame=41)
     return [struct.unpack_from('<2I', mek, 24 + 40 * loc) for loc in (1, 2, 3)]
 
