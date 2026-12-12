@@ -1047,7 +1047,48 @@ static void prm_write(int state, int ctx, int flag, const char *scen)
  * the handoff files (FUN_0001d0b0 / FUN_0001ce30 / FUN_0001d430): USERSTAR.BWD (the friendly star), EN01..05STAR.BWD
  * (the enemy star, skill falling by file), INSTMAP1.BWD (camo; Combat Simulator only). Container as the base (lance.c);
  * the GPS record is 100 bytes in GBL: +54 name 1 (21 chars), +76 name 2 (21). */
-static int g_skill_base = 8;   /* DAT_0007b728 (a mission's second SDSC +0 could set it; none in GBL) */
+static int g_skill_base = 8;   /* DAT_0007b728, overridden by the Combat Simulator's second SDSC */
+static uint32_t g_ia_random_state;
+static int g_ia_random_seeded;
+
+/* The shell's Watcom rand (0x4da67), scaled and truncated by 0x2cb90. */
+static int gbl_ia_random(int limit)
+{
+    if (!g_ia_random_seeded) {
+        g_ia_random_state = (uint32_t)time(NULL);
+        g_ia_random_seeded = 1;
+    }
+    g_ia_random_state = g_ia_random_state * 1103515245u + 12345u;
+    return (int)((g_ia_random_state >> 16 & 0x7fffu) * (uint32_t)limit / 32767u);
+}
+
+/* The five enemy files each get a fresh star in the Combat Simulator (0x1d0b0). */
+static void gbl_ia_enemy_star(gbl_star *star)
+{
+    static const char *const pilots[8] = {
+        "Nova Cpt. Mamais     ", "Nova Cpt. Findley    ", "Nova Cpt. Burton     ", "Nova Cpt. Ferrer     ",
+        "Nova Cpt. tik        ", "Nova Cpt. Lovecraft  ", "Nova Cpt. Franzen    ", "Nova Cpt. Jody       "
+    };
+    unsigned used = 0;
+    star->size = gbl_ia_random(29) / 10 + 1;
+    for (int k = 0; k < star->size; k++) {
+        gbl_slot *slot = &star->slot[k];
+        const int mech = gbl_ia_random(299) / 10;
+        const char *code = GBL_MECHS[mech].code;
+        const char *pilot = "Nova Cpt. Franzen";   /* every Stone Rhino uses this name */
+        if (strcmp(code, "bhm")) {
+            int name;
+            do { name = gbl_ia_random(79) / 10; } while (used & (1u << name));
+            used |= 1u << name;
+            pilot = pilots[name];
+        }
+        slot->mech = mech;
+        snprintf(slot->loadout, sizeof slot->loadout, "%s00std", code);
+        snprintf(slot->name1, sizeof slot->name1, "Enemy Mech");
+        snprintf(slot->name2, sizeof slot->name2, "%s", pilot);
+    }
+}
+
 /* skill rows (table 0x7b6cc = base 0x7a7a8, same values): skill, range, 1, range, pilot level */
 static const short GBL_SKILL[9][5] = {
     {0, 0, 0, 0, 0}, {1, 850, 1, 850, 1}, {2, 700, 1, 700, 2}, {3, 650, 1, 650, 2}, {3, 550, 1, 550, 3},
@@ -1131,11 +1172,17 @@ static int gbl_launch(const char *scen, int ret_state)
         int d = 1;
         FILE *f = dp_fopen("MW2DIF.CFG", "rb");
         uint8_t dif[8] = {0};
+        gbl_star rolled = {0};
         if (f) { if (fread(dif, 1, 8, f) == 8) d = dif[5]; fclose(f); }
         for (k = 1; k <= 5; k++) {
             int sk = g_skill_base - (d == 0 ? 1 : d == 2 ? 3 : 2) - (k - 1);
+            const gbl_star *enemy = &g_gstar[1];
+            if (ret_state == 7) {
+                gbl_ia_enemy_star(&rolled);
+                enemy = &rolled;
+            }
             snprintf(path, sizeof path, "%s/EN%02dSTAR.BWD", save, k);
-            gbl_write_star(a, path, &g_gstar[1], k, sk);
+            gbl_write_star(a, path, enemy, k, sk);
         }
     }
     prj_close(a);
@@ -1157,6 +1204,7 @@ static int gbl_launch(const char *scen, int ret_state)
     if (g_win) SDL_HideWindow(g_win);
     rc = system(line);
     sim_returned(rc);
+    g_ia_random_seeded = 0;   /* DOS starts a fresh shell after the simulation. */
     if (g_win) { SDL_ShowWindow(g_win); SDL_RaiseWindow(g_win); }
     {
         FILE *f = fopen(path, "rb");

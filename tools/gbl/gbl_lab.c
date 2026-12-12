@@ -103,7 +103,7 @@ static int gbl_combat_sim(void)
     gia_from = 1;
     if (from == 1 && pil()) { pil()->ia_star = g_gstar[0]; pil_save(); }   /* the campaign star kept at +0x132 */
     /* 0x2ce30: "pinkscn1" (dead store); a new random scenario from the hall or after a mission, else the previous one */
-    if (from == 1 || from == 10) gia_scen_i = (int)lround((double)(rand() & 0x7fff) / 32767.0 * 89.0) / 10;
+    if (from == 1 || from == 10) gia_scen_i = gbl_ia_random(89) / 10;
     if (gia_scen_i < 0 || gia_scen_i > 8) gia_scen_i = 0;
     snprintf(g_scen, sizeof g_scen, "%s", GIA_SCEN[gia_scen_i]);
     planet = gl_brf2(g_scen, from == 1);

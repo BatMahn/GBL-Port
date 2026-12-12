@@ -33,8 +33,9 @@ text(font, x, y, s, remap) = FUN_00027f00. Background = FUN_00040bb0(gfx, DATABA
 -------------------------------------------------------------------------------------------------------------------
 ## 1. Screen 7: COMBAT SIMULATOR (FUN_0002cc80) - completely rewritten vs base FUN_00029680
 GBL's "Instant Action" is a one-'Mech screen: pick YOUR chassis (or open the Mech Lab), LAUNCH or EXIT. No enemy side,
-no clans, no formations, no scenario choice, no Star Configuration: the scenario is random and both stars come from its
-BRF2 SDSC records. Background slot 9 (DATABASE entry 8: the frame with the Ghost Bear emblem, the LAUNCH frame and
+no clans, no formations, no scenario choice, no Star Configuration. The random scenario's BRF2 SDSC records initialize
+the stars. On launch, FUN_0001d0b0 rolls a fresh enemy star for each EN01STAR through EN05STAR file (C_campaign.md §5.2).
+Background slot 9 (DATABASE entry 8: the frame with the Ghost Bear emblem, the LAUNCH frame and
 "COMBAT SIMULATION PROCESSING" / "RANDOMIZING" baked in; the PCX itself shows "RANDOMIZING" at ~ (170,77), covered by clips).
 Music: tables 0x84d68 / 0x84db0 [7] = 0 (keep the current song). DOSBox: D_ia.png, D_ia2.png, D_ia_hover_lab.png.
 
@@ -51,7 +52,7 @@ Music: tables 0x84d68 / 0x84db0 [7] = 0 (keep the current song). DOSBox: D_ia.pn
 5. Hotspots: FUN_0002bce0(table 0x7f514, count 5) - only 0-4 exist (the table has 25 rows; rows 5-24 and the
    switch cases 5-12 are dead leftovers of the base layout).
 6. Scenario (FUN_0002cc80 0x2ce30): *scenario = "pinkscn1" first (dead store), then when EBX == 1 (hall) or 10 (back from
-   the simulation): DAT_000adbe4 = round(rand() / 32767 x 89) / 10 (rand 0x4da67, seeded once with 0x4da5c / 0x4da8b;
+   the simulation): DAT_000adbe4 = trunc(rand() / 32767 x 89) / 10 (rand 0x4da67, seeded once with 0x4da5c / 0x4da8b;
    constant 0x7762a = 1/32767) -> 0..8; else (back from the Mech Lab) the previous index. Table 0x80360 (9, NULL-ended):
    | i | scenario | BRF2 PDSC planet / text | SDSC player star (?, tons, ?, size) loadouts | SDSC enemy star | SUPS |
    |---|---|---|---|---|---|
