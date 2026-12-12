@@ -1034,7 +1034,7 @@ static int gbl_mech_lab(void)
                 if (gbl_frame_dialog("Delete this 'Mech?|Are you sure?#Yes|No", 1) == 0) {
                     char dn[64], path[1100];
                     snprintf(dn, sizeof dn, "MEK\\%s.MEK", gl_var[gl_vs]);
-                    if (dp_resolve(dn, path, sizeof path) == 0 && remove(path) == 0) {
+                    if (dp_resolve_in(g_dir, dn, path, sizeof path) != 0 || remove(path) == 0) {
                         gl_custom[gl_vs - 100] = 0;
                         gl_var[gl_vs][0] = 0;
                         gl_next_variant();
