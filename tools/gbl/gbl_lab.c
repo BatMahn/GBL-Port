@@ -160,7 +160,7 @@ static int gbl_combat_sim(void)
         in = gbl_frame();
         if (in->quit) { gia_restore(); return -3; }
         h = gh_hit(HOT, 5, NULL, in->mx, in->my);
-        if (in->lclick && h >= 0) {
+        if (gbl_click(in) && h >= 0) {
             switch (h) {
             case 0: {   /* LAUNCH: frame 1, flip, sound 0x50, INSTMAP1.BWD (FUN_0001d430(2, 1): l1gostbr vs l1jadefn) */
                 char err[256];
@@ -975,9 +975,9 @@ static int gbl_mech_lab(void)
         gbl_draw_cursor(g_in.mx, g_in.my);
         in = gbl_frame();
         if (in->quit) { ret = -3; break; }
-        double_click = in->lclick && gp_dbl_click(in);
+        double_click = gp_dbl_click(in);
         h = gh_hit(HOT, 10, en, in->mx, in->my);
-        if (in->lclick && h >= 0) {
+        if (gbl_click(in) && h >= 0) {
             switch (h) {
             case 0: ret = caller; break;   /* EXIT LAB: 7 in context 2, else 5 */
             case 1: case 2:
@@ -1028,7 +1028,7 @@ static int gbl_mech_lab(void)
                 }
                 break;
             }
-        } else if (in->lclick && cust) gl_cust_click(in->mx, in->my, double_click);
+        } else if (gbl_click(in) && cust) gl_cust_click(in->mx, in->my, double_click);
         if (ret == -1) {
             int r = gbl_global_menu();   /* FUN_00026f10 every pass (local_64 == -1) */
             if (r != -1) ret = r;

@@ -66,16 +66,12 @@ static const char *gp_title(int m) { return GP_CAMP_TITLE[m < 0 ? 0 : m > 22 ? 2
 #define GP_F33 33
 #define GP_GREY 6   /* the hotspot object's '<' label colour map: glyph colour 1 -> palette 6 (0x2bd32); hover: own */
 
-static int gp_click(const gbl_input *in)   /* FUN_0003b1d0: a left press; Return counts as one (0x3b2f0, key 0x0d) */
-{
-    return in->lclick || in->key == SDLK_RETURN || in->key == SDLK_KP_ENTER;
-}
 static int gp_dbl_click(const gbl_input *in)   /* FUN_0003b1b0: this press came within 200 ticks of the last one */
 {
     static Uint32 last;
     static int have;
     int r = 0;
-    if (!gp_click(in)) return 0;
+    if (!gbl_click(in)) return 0;
     if (have && g_now - last < 201) r = 1;   /* 0x3b2f0: (now - t) < 0xc9 ticks (INFERRED: ms) */
     else { last = g_now; have = 1; }
     return r;
@@ -455,7 +451,7 @@ static int gbl_pager_from(int bg_idx, const gbl_text *t, int first, const char *
         if (in->key == SDLK_HOME) h = 3;            /* 0x8047 */
         else if (in->key == SDLK_PAGEUP) h = en[1] ? 1 : -1;     /* 0x8049 (a disabled button's key does nothing) */
         else if (in->key == SDLK_PAGEDOWN) h = en[2] ? 2 : -1;   /* 0x8051 */
-        act = gp_click(in) || in->key == SDLK_HOME || in->key == SDLK_PAGEUP || in->key == SDLK_PAGEDOWN;
+        act = gbl_click(in) || in->key == SDLK_HOME || in->key == SDLK_PAGEUP || in->key == SDLK_PAGEDOWN;
         switch (h) {
         case 0:   /* EXIT: the glow picture under the pointer */
             gs_flags(GP_PG_EXIT, GS_HIDDEN, 1); gs_flags(GP_PG_EXITG, GS_HIDDEN, 0);
@@ -704,7 +700,7 @@ static int gbl_roster(void)
             if (in->quit) { next = -3; break; }
         } else in = &g_in;
         h = gh_hit(GP_ROSTER_HOT, 14, st.en, in->mx, in->my);
-        if (reprocess || gp_click(in)) {
+        if (reprocess || gbl_click(in)) {
             int dbl = reprocess ? 0 : gp_dbl_click(in);
             if (!reprocess && st.list && pil()) {   /* a LAUNCH OLD MISSION item (0x3bb60), before the hotspots */
                 int k = gp_lom_hit(in->mx, in->my);
@@ -886,7 +882,7 @@ static int gbl_hall(void)
         case 0:   /* MISSION COMPUTER */
             if (hall == 0 && !hover) { gp_show_play(3); gsnd_play(0x79, 100, 0); hover = 1; }
             else if (hall == 2 && !hover) { gp_show_play(2); gp_pause_hide(1); gsnd_play(0x79, 100, 0); hover = 1; }
-            if (gp_click(in)) {
+            if (gbl_click(in)) {
                 if (hall == 0) { for (k = 1; k <= 6; k++) if (k != 5) gp_pause_hide(k); }
                 else if (hall == 2) { for (k = 1; k <= 3; k++) gp_pause_hide(k); }
                 if (hall != 1) gp_play_slot(hall == 0 ? 5 : 4, hs, h);   /* the click clip to its end */
@@ -897,11 +893,11 @@ static int gbl_hall(void)
             }
             break;
         case 1:   /* EXIT */
-            if (gp_click(in) && gp_dialog("Embrace cowardice?#Yes|No", 1) == 0) next = -3;
+            if (gbl_click(in) && gp_dialog("Embrace cowardice?#Yes|No", 1) == 0) next = -3;
             break;
-        case 2: if (gp_click(in)) next = 12; break;   /* REGISTER */
-        case 3: if (gp_click(in)) next = 7; break;    /* COMBAT SIMULATOR */
-        case 4: if (gp_click(in)) next = 17; break;   /* the hidden one: the developers' photo */
+        case 2: if (gbl_click(in)) next = 12; break;   /* REGISTER */
+        case 3: if (gbl_click(in)) next = 7; break;    /* COMBAT SIMULATOR */
+        case 4: if (gbl_click(in)) next = 17; break;   /* the hidden one: the developers' photo */
         }
         if (hall == 0) {   /* 0x1e864: after the beam (3) the turning emblem (4); the orb restarted when it rests */
             if (hover == 1 && gs_done(3)) { gp_pause_hide(3); gp_show_play(4); hover = 2; }
@@ -957,7 +953,7 @@ static int gbl_bloodname(void)
         gp_frame_end();
         in = gbl_frame();
         if (in->quit) { next = -3; break; }
-        if (gh_hit(hs, 11, NULL, in->mx, in->my) == 0 && gp_click(in)) next = 1;
+        if (gh_hit(hs, 11, NULL, in->mx, in->my) == 0 && gbl_click(in)) next = 1;
         if (next == -1) next = gp_menu();
     }
     return next;
@@ -1008,8 +1004,8 @@ static int gbl_egg(void)
         in = gbl_frame();
         if (in->quit) { next = -3; break; }
         h = gh_hit(GP_EGG_HOT[hall], 9, NULL, in->mx, in->my);
-        if (h == 0 && gp_click(in)) next = back;
-        else if (h >= 1 && h <= 8 && gp_click(in)) {
+        if (h == 0 && gbl_click(in)) next = back;
+        else if (h >= 1 && h <= 8 && gbl_click(in)) {
             int r = gbl_pager_pages(0x16, &pages[h - 1], "", GBL_PAGER_HOT);
             if (r == -3) next = -3;
             if (r == 8) next = 8;

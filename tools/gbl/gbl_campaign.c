@@ -289,7 +289,7 @@ static int gbl_mission_computer(void)
         gstar_set(0, -1, -1, -1, -1);
         for (kk = 0; kk < 3; kk++) mech[kk] = gc_star_mech(kk);
         h = gh_hit(MC_HOT, 13, en, g_in.mx, g_in.my);
-        click = g_in.lclick && h >= 0;
+        click = gbl_click(&g_in) && h >= 0;
         /* button frames (FUN_0003d7c0: 0 idle, 2 under the pointer) */
         gs_show_frame(7, h == 0 ? 2 : 0);
         gs_show_frame(6, h == 1 ? 2 : 0);
@@ -611,7 +611,7 @@ redo:
             goto redo;
         }
         h = gh_hit(DB_HOT, 4, en, g_in.mx, g_in.my);
-        click = g_in.lclick && h >= 0;
+        click = gbl_click(&g_in) && h >= 0;
         gs_show_frame(1, h == 0 ? 2 : 0);
         gs_show_frame(0, h == 1 || h == 2 ? 2 : 0);
         if (status == 2) { gc_hide(2, 0); gc_hide(3, 1); }

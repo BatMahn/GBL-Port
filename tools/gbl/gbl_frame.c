@@ -1608,11 +1608,7 @@ static int gbl_title(void)
     amb = gsnd_get(0x51, 0);
     gsnd_play(0x7e, 0x32, 0);
     g_in.mx = 0x222; g_in.my = 0x1d;
-    if (g_win && g_grd && SDL_GetMouseFocus() == g_win) {   /* windowed: the system pointer, moved to the same place */
-        float wx, wy;
-        SDL_RenderCoordinatesToWindow(g_grd, 0x222, 0x1d, &wx, &wy);
-        SDL_WarpMouseInWindow(g_win, wx, wy);
-    }
+    gbl_warp_pointer(g_in.mx, g_in.my);
     while (next == -1) {
         gbl_input *in;
         int h, vol = (int)((g_now - t0) / 250u);
@@ -1635,8 +1631,8 @@ static int gbl_title(void)
         in = gbl_frame();
         if (in->quit) return -3;
         h = gh_hit(hs, 4, NULL, in->mx, in->my);
-        if (in->lclick && h == 1) { g_ctx = 0; next = 15; }
-        else if (in->lclick && h == 3) {
+        if (gbl_click(in) && h == 1) { g_ctx = 0; next = 15; }
+        else if (gbl_click(in) && h == 3) {
             Uint32 t1 = g_now;
             if (gbl_frame_dialog("Embrace cowardice?#Yes|No", 1) == 0) next = -3;
             gbl_frame_slots_resume(t1);

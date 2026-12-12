@@ -129,6 +129,36 @@ static Uint32 g_now;     /* the shell's clock in ms (virtual when headless) */
 static gbl_input g_in;   /* the last frame's input */
 static int g_quit_all;   /* the window was closed */
 
+static int gbl_click(const gbl_input *in)   /* DOS treats Return as a left press (0x3b2f0). */
+{
+    return in->lclick || in->key == SDLK_RETURN || in->key == SDLK_KP_ENTER;
+}
+
+static void gbl_warp_pointer(int x, int y)
+{
+    float wx, wy;
+    if (g_win && g_grd && SDL_GetMouseFocus() == g_win &&
+        SDL_RenderCoordinatesToWindow(g_grd, (float)x, (float)y, &wx, &wy))
+        SDL_WarpMouseInWindow(g_win, wx, wy);
+}
+
+static void gbl_pointer_keys(gbl_input *in)
+{
+    int moved = 1;
+    switch (in->key) {   /* DOS 0x3b2f0 moves its shell pointer in 10 x 8 steps. */
+    case SDLK_LEFT: in->mx -= 10; break;
+    case SDLK_RIGHT: in->mx += 10; break;
+    case SDLK_UP: in->my -= 8; break;
+    case SDLK_DOWN: in->my += 8; break;
+    default: moved = 0; break;
+    }
+    if (in->mx < 0) in->mx = 0;
+    if (in->my < 0) in->my = 0;
+    if (in->mx >= W) in->mx = W - 1;
+    if (in->my >= H) in->my = H - 1;
+    if (moved) gbl_warp_pointer(in->mx, in->my);
+}
+
 static char g_grab[256];   /* TEST ONLY: a window grab requested by the event script */
 static void gbl_shot(const char *path)
 {
@@ -322,6 +352,7 @@ static gbl_input *gbl_frame(void)
         if (!in->lclick && ld) { in->ldown = 0; in->lup = 1; }   /* a scripted click is one frame long */
         if (!in->rclick) in->rdown = 0;
         if (getenv("GBL_MAX_FRAMES") && g_frame_no > atol(getenv("GBL_MAX_FRAMES"))) { in->quit = 1; g_quit_all = 1; }
+        gbl_pointer_keys(in);
         return in;
     }
 #ifndef MW2_SDL2
@@ -373,10 +404,7 @@ static gbl_input *gbl_frame(void)
         gbl_script(in);
         if (!in->lclick && ld2 && !SDL_GetMouseState(NULL, NULL)) { in->ldown = 0; in->lup = 1; }
     }
-    if (in->mx < 0) in->mx = 0;
-    if (in->my < 0) in->my = 0;
-    if (in->mx >= W) in->mx = W - 1;
-    if (in->my >= H) in->my = H - 1;
+    gbl_pointer_keys(in);
     g_now = (Uint32)SDL_GetTicks();
     return in;
 }
