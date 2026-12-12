@@ -92,6 +92,7 @@ static void keyboard_from_dll(cc_device *d, const char *dir)
     uint8_t *b = NULL;
     long n = 0, i, start = -1;
     char maps[128][24];
+    uint8_t reserved[128];
     int nm = 0, nl = 0;
     if (!f) return;
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -106,8 +107,16 @@ static void keyboard_from_dll(cc_device *d, const char *dir)
                 size_t len = strlen(s);
                 if (len == 0) { p++; if (phase == 0 && nm == 0) continue; if (phase == 1) break; continue; }
                 if (phase == 0 && strcmp(s, "Escape Key") == 0) phase = 1;
-                if (phase == 0) { if (nm < 128) snprintf(maps[nm++], 24, "%s", s[0] == '*' ? s + 1 : s); }
-                else { if (nl < nm) add(d->button, &d->nbutton, 128, maps[nl], s); nl++; if (nl >= nm) break; }
+                if (phase == 0 && nm < 128) {
+                    reserved[nm] = s[0] == '*';
+                    snprintf(maps[nm], sizeof maps[nm], "%s", s + reserved[nm]);
+                    nm++;
+                } else if (phase == 1) {
+                    if (nl >= nm) break;
+                    add(d->button, &d->nbutton, 128, maps[nl], s);
+                    d->button[nl].reserved = reserved[nl];
+                    nl++;
+                }
                 p += (long)len + 1;
             }
         }

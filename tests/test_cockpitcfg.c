@@ -41,6 +41,12 @@ int main(int argc, char **argv)
         cc_drivers_load(&dv, giddi, g);
         if (dv.n < 12 + g || cc_find(&dv, "keyboard") < 0) { printf("cockpitcfg: no GBL GIDDI drivers in %s\n", giddi); return 1; }
         if (g == 0) {   /* the disc's CONFIG00.CPC: Default Config, keyboard + mouse selected (A_cockpit.png) */
+            const cc_device *keyboard = &dv.d[cc_find(&dv, "keyboard")];
+            CHK(keyboard->nbutton > 12 &&
+                keyboard->button[0].reserved && !strcmp(keyboard->button[0].map, "Esc") &&
+                keyboard->button[10].reserved && !strcmp(keyboard->button[10].map, "Zero") &&
+                !keyboard->button[11].reserved && !strcmp(keyboard->button[11].map, "Minus"),
+                "reserved keyboard buttons retain their scan codes and map names");
             snprintf(p, sizeof p, "%s/CONFIG00.CPC", giddi);
             CHK(cc_load(&cfg, p, &dv) == 0, "load CONFIG00.CPC");
             cc_select_from(&cfg, &dv, sel);

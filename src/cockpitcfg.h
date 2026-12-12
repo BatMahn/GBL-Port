@@ -48,7 +48,10 @@ typedef struct {
     cc_binding b[CC_LEVELS][CC_SLOTS];
 } cc_config;
 
-typedef struct { char map[24], label[40]; } cc_input;
+typedef struct {
+    char map[24], label[40];
+    uint8_t reserved;
+} cc_input;
 typedef struct {
     char     shortname[12], title[48];
     int      port;                    /* the port's own driver (the gamepad), not a GIDDI file */

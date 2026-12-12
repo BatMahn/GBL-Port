@@ -1110,7 +1110,7 @@ static void gbl_combat_variables(void)
  * '_' stays under the item's 150 px (0x27ea0; each character on its own: a narrow one can still fit after a wide one did
  * not); Backspace takes the last off; Enter (0xd), Esc (0x1b) or a mouse press ends - the text kept either way, the press
  * does nothing else. Saved with the configuration (Save Custom n renames only "Default Config" / "Custom Config #..").
- * Not ported: the "map to same control" warnings after Save Custom, the hidden ('*') keyboard inputs drawn grey. */
+ * Reserved ('*') keyboard inputs remain visible in grey and cannot be selected (0x1fbb0 / 0x1fdf0). */
 
 static cc_drivers g_ccdv;
 static cc_config g_cccfg;
@@ -1169,8 +1169,10 @@ static int gbl_cc_in(int mx, int my, int x, int y, int w) { return mx >= x && mx
 static void gbl_cc_step(cc_binding *b, int which)
 {
     const cc_device *d = &g_ccdv.d[g_ccshown];
+    const cc_input *input = b->type == 0 ? d->axis : d->button;
     int n = b->type == 0 ? d->naxis : d->nbutton, *v = which ? &b->b : &b->a;
-    *v = *v < 0 ? 0 : *v + 1;
+    do { *v = *v < 0 ? 0 : *v + 1; }
+    while (*v < n && (input[*v].reserved || !input[*v].map[0]));
     if (*v >= n) { *v = -1; b->device = -1; }
 }
 
@@ -1211,7 +1213,10 @@ static void gbl_cc_editor(void)
         gbl_frame_text(GF_DEFAULT, 480, 132, "---Directional---", grey);
         for (k = 0; k < d->naxis && k < 7; k++) gbl_frame_text(GF_DEFAULT, 480, 154 + 11 * k, d->axis[k].label, sel < 0 || selbtn ? grey : white);
         gbl_frame_text(GF_DEFAULT, 480, 242, "---Buttons---", grey);
-        for (k = 0; k < 18 && k + scroll < nb; k++) gbl_frame_text(GF_DEFAULT, 480, 264 + 11 * k, d->button[k + scroll].label, sel < 0 ? grey : white);
+        for (k = 0; k < 18 && k + scroll < nb; k++) {
+            const cc_input *button = &d->button[k + scroll];
+            gbl_frame_text(GF_DEFAULT, 480, 264 + 11 * k, button->label, sel < 0 || button->reserved ? grey : white);
+        }
         if (nb > 18) {
             gbl_frame_text(GF_DEFAULT, 600, 264, "\x01", scroll == 0 ? grey : white);
             gbl_frame_text(GF_DEFAULT, 600, 451, "\x02", scroll >= nb - 18 ? grey : white);
@@ -1255,8 +1260,8 @@ static void gbl_cc_editor(void)
             continue;
         }
         if (in->key == SDLK_ESCAPE) break;
-        if (!in->lclick && !in->rclick) continue;
-        mx = in->mx; my = in->my; right = in->rclick && !in->lclick;
+        if (!gbl_click(in) && !in->rclick) continue;
+        mx = in->mx; my = in->my; right = in->rclick && !gbl_click(in);
         if (gbl_cc_in(mx, my, 20, 286, 150)) {   /* the name item (0x1ecc0) */
             snprintf(nbuf, sizeof nbuf, "%s", g_cccfg.name);
             naming = 1;
@@ -1301,6 +1306,7 @@ static void gbl_cc_editor(void)
             if (gbl_cc_in(mx, my, 480, 264 + 11 * k, 100) && sel >= 0) {
                 cc_binding *b = &g_cccfg.b[level][sel];
                 int i = k + scroll;
+                if (d->button[i].reserved || !d->button[i].map[0]) continue;
                 if (half) {
                     if (b->device != g_ccshown) { b->a = -1; b->device = g_ccshown; }
                     b->b = i;
@@ -1376,7 +1382,7 @@ static void gbl_cockpit_controls(void)
         gbl_draw_cursor(g_in.mx, g_in.my);
         in = gbl_frame();
         if (in->quit || in->key == SDLK_ESCAPE) break;
-        if (!in->lclick && !in->rclick) continue;
+        if (!gbl_click(in) && !in->rclick) continue;
         mx = in->mx; my = in->my;
         if (mx < 0 || mx >= 100) continue;
         if (my >= 154 && my < 154 + 11 * (g_ccdv.n - 1) + fh && (my - 154) % 11 < fh) {   /* 0x20040: a driver on / off */
