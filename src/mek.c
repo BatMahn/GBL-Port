@@ -162,23 +162,28 @@ size_t mek_write(const mek_def *m, uint8_t *out, size_t cap)
     return n;
 }
 
-int mek_load(struct prj_archive *a, const char *name, mek_def *out)
+int mek_load(struct prj_archive *a, const char *name, mek_def *out, enum mek_load_source source)
 {
     prj_record r;
-    char path[64];
-    unsigned char *data = NULL;
-    size_t len = 0;
     int rc;
+    if (source != MEK_ARCHIVE_ONLY) {
+        char path[64];
+        unsigned char *data = NULL;
+        size_t len = 0;
+        snprintf(path, sizeof path, "MEK\\%s.MEK", name);
+        if (dp_read_file(path, &data, &len) == 0) {
+            rc = mek_parse(data, len, out);
+            free(data);
+            return rc;
+        }
+        if (source == MEK_LOOSE_ONLY) return -1;
+    }
     if (a && prj_read_named((prj_archive *)a, "MEK", name, &r) == PRJ_OK) {
         rc = mek_parse(r.data, r.size, out);
         prj_record_free(&r);
         return rc;
     }
-    snprintf(path, sizeof path, "MEK\\%s.MEK", name);
-    if (dp_read_file(path, &data, &len) != 0) return -1;
-    rc = mek_parse(data, len, out);
-    free(data);
-    return rc;
+    return -1;
 }
 
 const mek_weapon *mek_weapon_for(uint32_t id)

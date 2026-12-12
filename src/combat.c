@@ -84,7 +84,7 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
     u->rng = 0x9E3779B9u;
     u->armor_mult = 1.0f;
     u->lock_target = -2;
-    if (mek_load(a, loadout, &d) != 0) return -1;   /* the archive, else a user design MEK\\<name>.MEK */
+    if (mek_load(a, loadout, &d, MEK_LOOSE_OR_ARCHIVE) != 0) return -1;
     if (getenv("MW2_DEBUG_LOADOUT")) fprintf(stderr, "loadout %s: %d items, %d ammo bins, '%s'\n", loadout, d.item_count, d.link_count, d.config_name);
     /* engine 0x10041410: the MEK locations copied as they are (armour, rear, structure made floats; the item
      * list and its count +0x24 kept) */

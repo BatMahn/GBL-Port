@@ -631,7 +631,8 @@ static int load_mek(const char *loadout, mek_def *d)
     snprintf(up, sizeof up, "%s", loadout);
     for (k = 0; up[k]; k++) if (up[k] >= 'a' && up[k] <= 'z') up[k] = (char)(up[k] - 32);
     a = prj_open(gpath("MW2.PRJ"), err, sizeof err);
-    rc = mek_load(a, up, d);   /* the archive, else MEK\<name>.MEK */
+    /* DOS shell 0x34b30 reads stock designs from the archive and other designs from loose files. */
+    rc = mek_load(a, up, d, k >= 8 && !strncmp(up + 5, "STD", 3) ? MEK_ARCHIVE_ONLY : MEK_LOOSE_ONLY);
     if (a) prj_close(a);
     return rc;
 }

@@ -933,7 +933,7 @@ static int gbl_mech_lab(void)
     gs_load(0x1b, "wgbabd", 24, 385, 0x64, 0);
     gs_load(0x1c, "wgbsvd", 24, 418, 0x64, 0);
     gl_chassis();
-    if (!gl_var[gl_vs][0]) {   /* a loadout the list does not offer (e.g. a PRJ-only *USR record): shown as is (ASSUMED) */
+    if (!gl_var[gl_vs][0]) {   /* keep a scenario loadout even if the variant list does not offer it */
         const char *lo = st->slot[st->cur >= 0 && st->cur < 3 ? st->cur : 0].loadout;
         snprintf(gl_var[gl_vs], 13, "%.12s", lo[0] ? lo : gl_var[0]);
         gl_show_variant();

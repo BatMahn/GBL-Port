@@ -86,10 +86,11 @@ int mek_weapon_table_count(void);
 
 /* Parse a MEK payload. Returns 0 on success, -1 if malformed. */
 int mek_parse(const uint8_t *data, size_t len, mek_def *out);
-/* Load a loadout by name: the archive's MEK record, else a user design MEK\<name>.MEK in the install / disc folders
- * (datapath roots; the Mech Lab saves them there). Returns 0 and fills *out. */
+/* Load from MEK\<name>.MEK in the data roots, the archive's MEK record, or try both in that order.
+ * Returns 0 and fills *out. */
 struct prj_archive;
-int mek_load(struct prj_archive *a, const char *name, mek_def *out);
+enum mek_load_source { MEK_LOOSE_OR_ARCHIVE, MEK_LOOSE_ONLY, MEK_ARCHIVE_ONLY };
+int mek_load(struct prj_archive *a, const char *name, mek_def *out, enum mek_load_source source);
 /* Serialise (the exact inverse of mek_parse: every retail record round-trips byte for byte). Returns the length
  * written, or 0 if cap is too small. Set config_name and clear config_raw to name a new design. */
 size_t mek_write(const mek_def *m, uint8_t *out, size_t cap);

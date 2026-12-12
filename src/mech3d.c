@@ -1252,7 +1252,7 @@ int mech3d_walk_rate(prj_archive *a, const mech3d *m, const anim_set *anim, cons
     float stride;
     *speed = 0;
     *keys_per_s = 6.0f;
-    if (mek_load(a, loadout, &md) != 0) return -1;   /* the archive, else a user design MEK\\<name>.MEK */
+    if (mek_load(a, loadout, &md, MEK_LOOSE_OR_ARCHIVE) != 0) return -1;
     /* full throttle = walk MP x 105.4945 / 64 cm per tick at 182 ticks/s = walk MP x 300 cm/s (engine 0x10041410 /
      * 0x1001a180). The cockpit's "NN kph" (0x10018470) prints |v| x 6.516 x 1.5 - half as much again as the true
      * speed - which is why DOS reads 160 kph for the 10-MP training mech (10 x 300 cm/s x 1.5 = 162) and 75 for the
