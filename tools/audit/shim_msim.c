@@ -1104,6 +1104,19 @@ int shim_objective_reach(const int32_t from[3], const int32_t to[3], int32_t rad
     return result;
 }
 
+int shim_ai_nav_approach(int32_t radius, int32_t distance)
+{
+    msim scene = {.nav_count = 1};
+    scene.navs[0].radius = (float)radius;
+    ai_library library = {0};
+    ai_mind mind = {.state = AI_GODIRECT, .man = -1};
+    ai_view view = {.has_goal = 1, .goal_dist = (float)distance};
+    float position[3];
+    if (!task_pos(&scene, 0x10000, position, &view.goal_radius)) return -1;
+    ai_step(&library, &mind, &view, 1, 1);
+    return (int)(mind.throttle * 1024.0f);
+}
+
 int shim_scenery_box_segment(const int32_t start[3], const int32_t delta[3],
                              const int32_t bounds[6], int32_t result[7])
 {

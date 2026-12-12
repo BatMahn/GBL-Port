@@ -3139,6 +3139,25 @@ def objective_reach(rep, rnd, n):
 
 
 @test
+def ai_nav_approach(rep, rnd, n):
+    """GBL 0x22b80/0x22bd0 clamp the AI nav radius and select approach throttle."""
+    e = gblemu.Emu()
+    controller, inputs, unit = e.alloc(0x100), e.alloc(0x10), e.alloc(0x100)
+    e.w32(controller + 0x4c, inputs)
+    e.w32(controller + 0x20, unit)
+    approach = lib('msim').shim_ai_nav_approach
+    approach.argtypes = (ctypes.c_int32, ctypes.c_int32)
+    for raw in (0, 100, 200, 10000, 20000, *(100 * rnd.randint(1, 65535) for _ in range(n))):
+        e.w32(0x10a490, raw)
+        radius = e.call(0x22b80, eax=0x100)
+        for distance in (0, radius - 1, radius, 2 * radius, 2 * radius + 1):
+            e.w32(controller + 0xc0, distance)
+            expected = e.call(0x22bd0, eax=controller, edx=radius)
+            actual = approach(raw, distance)
+            rep.check(actual == expected, f'radius {raw}, distance {distance}: DOS {expected}, port {actual}')
+
+
+@test
 def camera_jolt(rep, rnd, n):
     """GBL 0x28ff0 and 0x406b0 generate the camera's whole-tick impact offsets."""
     from unicorn.x86_const import UC_X86_REG_FPCW

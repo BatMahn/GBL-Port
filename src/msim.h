@@ -42,10 +42,16 @@ typedef struct {
     char  label[22];         /* NAVP name ("Nav Epsilon"), 21 chars like the engine (0x1003ee80); "" = unnamed */
     int   shown;             /* NAVP +16 nonzero: a nav the player can reach / see (0x10009b80 tests it) */
     int   selectable;        /* the player can cycle to it: NAVP +16 nonzero and +22 == 0 (3dfx 0x1001cea0) */
-    float x, y, z, radius;   /* y: the nav point's height (NAVP; the altitude tape's target marker) */
+    float x, y, z, radius;   /* NAVP position and authored radius in centimetres */
     unsigned cls;            /* NAVP +0x1a: the objective nodes attach it by this class (0x1003ff60) */
     int   visited;           /* the player has reached it (0x10009b80 flag 0x20: scan nodes) */
 } msim_nav;
+
+/* Scripted reach objectives use 200 m when the authored radius is zero. */
+static inline float msim_nav_objective_radius(const msim_nav *nav)
+{
+    return nav->radius > 0.0f ? nav->radius : 20000.0f;
+}
 
 #define MSIM_MAX_SHOTS 255
 

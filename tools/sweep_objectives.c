@@ -279,7 +279,7 @@ static int target_xz(const msim *s, const char *t, float *x, float *z, float *r)
 {
     int i = nav_index(s, t);
     *r = 20000.0f;
-    if (i >= 0) { *x = s->navs[i].x; *z = s->navs[i].z; *r = s->navs[i].radius; return 0; }
+    if (i >= 0) { *x = s->navs[i].x; *z = s->navs[i].z; *r = msim_nav_objective_radius(&s->navs[i]); return 0; }
     for (i = 0; i < s->actor_count; i++)
         if (strcasecmp(s->actors[i].group, t) == 0 && !(s->armed[i] && s->units[i].destroyed)) {
             *x = (float)s->actors[i].mech.origin[0]; *z = (float)s->actors[i].mech.origin[2]; return 0;
@@ -305,7 +305,8 @@ static int inside_area(const msim *s, const int *bad, int best, float x, float y
         if (k == best || nd->kind != MTBL_K_LEAVE || !bad[k] || nd->objective == 'M' || !has_target(nd) || s->logic.state[0][k] != MTBL_ACTIVE ||
             (ni = nav_index(s, nd->target)) < 0) continue;
         dx = x - s->navs[ni].x; dy = y - s->navs[ni].y; dz = z - s->navs[ni].z;
-        if (dx * dx + dy * dy + dz * dz > s->navs[ni].radius * s->navs[ni].radius * 0.9f) return 0;
+        float radius = msim_nav_objective_radius(&s->navs[ni]);
+        if (dx * dx + dy * dy + dz * dz > radius * radius * 0.9f) return 0;
     }
     return 1;
 }
@@ -757,7 +758,8 @@ static int run_scene(prj_archive *a, const char *scene)
                 /* a nav whose 3D radius takes a floor a little above its point (BRANSCN1 node 15 "Airlock" branst01: the lift
                  * the player started on has risen 13 m), or one in mid-air over a floor (node 2 "Go to hole" brangou1, 113 m
                  * over the deck below): the player stands on the floor within the radius, or drops through the nav point */
-                float r = s.navs[s.player_nav].radius, g2 = msim_ground(&s, s.player[0], s.player[2], place_y_ref + r * 0.9f);
+                float r = msim_nav_objective_radius(&s.navs[s.player_nav]);
+                float g2 = msim_ground(&s, s.player[0], s.player[2], place_y_ref + r * 0.9f);
                 if (fabsf(g2 - place_y_ref) <= r * 0.9f) gy = g2;
                 else if (place_y_ref - gy <= 20000.0f && inside_area(&s, bad, best, s.player[0], gy, s.player[2])) drop_y = place_y_ref;
             }

@@ -231,6 +231,9 @@ int msim_is_player_rec(const msim *s, const char *t)
     return strcasecmp(t, "UserStar") == 0;
 }
 
+/* GBL 0x22b80: an AI nav reference uses the authored range with a 1 m minimum. */
+static float nav_task_radius(const msim_nav *nav) { return fmaxf(nav->radius, 100.0f); }
+
 /* position of a named target: nav point, a group (by its spawn record), or the player */
 static int target_pos(msim *s, const char *name, float *x, float *z, float *radius)
 {
@@ -239,7 +242,7 @@ static int target_pos(msim *s, const char *name, float *x, float *z, float *radi
     *radius = 20000.0f;
     /* objects and groups: 200 m (engine 0x10009b80 compares squared distance with 4e8) */
     if (msim_is_player_rec(s, name)) { *x = s->player[0]; *z = s->player[2]; *radius = 20000.0f; return 0; }
-    if (n) { *x = n->x; *z = n->z; *radius = n->radius; return 0; }
+    if (n) { *x = n->x; *z = n->z; *radius = nav_task_radius(n); return 0; }
     for (i = 0; i < s->actor_count; i++)
         if (s->actors[i].leader && strcasecmp(s->actors[i].group, name) == 0) {
             *x = (float)s->actors[i].mech.origin[0]; *z = (float)s->actors[i].mech.origin[2]; *radius = 20000.0f;
@@ -276,7 +279,7 @@ static int tgt_within(msim *s, int table, int type, int idx)
     if (type == 1) {
         const msim_nav *n = &s->navs[idx];
         target[0] = n->x; target[1] = n->y; target[2] = n->z;
-        if (n->radius > 0.0f) radius = n->radius;
+        radius = msim_nav_objective_radius(n);
     } else if (type == 2) {
         unit_centre(s, idx, target);
     } else if (!msim_thing_point(s, idx, target)) {
@@ -843,7 +846,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
                 s->navs[s->nav_count].y = (float)nv.y;
                 s->navs[s->nav_count].z = (float)nv.z;
                 /* NAVP radius x100 (assumed metres -> cm); engine default 20,000 when unset */
-                s->navs[s->nav_count].radius = nv.radius > 0 ? (float)nv.radius * 100.0f : 20000.0f;
+                s->navs[s->nav_count].radius = (float)nv.radius * 100.0f;
                 {   /* NAVP +0x1a: the class the objective nodes attach it by (0x1003ef3a) */
                     const bwd_chunk *nc = &m.records[i].chunks[k];
                     s->navs[s->nav_count].cls = nc->size >= 28 ? (unsigned)(nc->data[26] | nc->data[27] << 8) : 0x100u;
@@ -1239,7 +1242,7 @@ static int task_pos(const msim *s, int code, float p[3], float *range)
     if (type == 1) {
         if (idx >= s->nav_count) return 0;
         p[0] = s->navs[idx].x; p[1] = s->navs[idx].y; p[2] = s->navs[idx].z;
-        *range = s->navs[idx].radius >= 100.0f ? s->navs[idx].radius : 100.0f;
+        *range = nav_task_radius(&s->navs[idx]);
         return 1;
     }
     if (type == 4) return thing_point(s, idx, p);   /* GBL 0x2a940 -> 0x37210 */
@@ -3136,7 +3139,8 @@ void msim_step(msim *s, int32_t dt_ms)
                     if (m->guard_n > 0) { tx = m->guard[0][0]; tz = m->guard[0][1]; r = 3000.0f; ok = 1; }
                 }
                 if (c == MSIM_CMD_DISENGAGE && s->player_nav >= 0 && s->player_nav < s->nav_count) {
-                    tx = (float)s->navs[s->player_nav].x; tz = (float)s->navs[s->player_nav].z; r = (float)s->navs[s->player_nav].radius; ok = 1;
+                    const msim_nav *nav = &s->navs[s->player_nav];
+                    tx = nav->x; tz = nav->z; r = nav_task_radius(nav); ok = 1;
                 }
                 if (ok) {
                     dx = tx - (float)ac->mech.origin[0]; dz = tz - (float)ac->mech.origin[2];

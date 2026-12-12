@@ -166,11 +166,11 @@ static int ref_get(const ai_mind *m, const ai_view *v, int ref, float *d, float 
     switch (ref) {
     case 0x2a:
         if (!v->has_goal) return 0;
-        *d = v->goal_dist; *radius = v->goal_radius > 100.0f ? v->goal_radius : 10000.0f;
+        *d = v->goal_dist; *radius = v->goal_radius >= 100.0f ? v->goal_radius : 10000.0f;
         return 1;
     case 0x2101:
         if (!v->navref_ok) return 0;
-        *d = v->navref_dist; *radius = v->navref_radius > 100.0f ? v->navref_radius : 10000.0f;
+        *d = v->navref_dist; *radius = v->navref_radius >= 100.0f ? v->navref_radius : 10000.0f;
         return 1;
     case 0x2201:
         if (!v->leader_ok) return 0;
@@ -824,13 +824,13 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
         case AI_FLEE:
             want = v->has_enemy ? v->enemy_bearing + 180.0f : v->heading; dist = 1e9f; break;
         case AI_GODIRECT:
-            if (m->to_navref && v->navref_ok) { want = v->navref_bearing; dist = v->navref_dist; R = v->navref_radius > 100 ? v->navref_radius : 10000.0f; break; }
+            if (m->to_navref && v->navref_ok) { want = v->navref_bearing; dist = v->navref_dist; R = v->navref_radius >= 100 ? v->navref_radius : 10000.0f; break; }
             if (m->target && v->has_enemy) { want = v->enemy_bearing; dist = v->enemy_dist; R = 10000.0f; break; }
             if (!v->has_goal) { moving = 0; break; }
-            want = v->goal_bearing; dist = v->goal_dist; R = v->goal_radius > 100 ? v->goal_radius : 10000.0f; break;
+            want = v->goal_bearing; dist = v->goal_dist; R = v->goal_radius >= 100 ? v->goal_radius : 10000.0f; break;
         case AI_FOLLOW: case AI_RECON: case AI_PATROL:
             if (!v->has_goal) { moving = 0; break; }
-            want = v->goal_bearing; dist = v->goal_dist; R = v->goal_radius > 100 ? v->goal_radius : 10000.0f; break;
+            want = v->goal_bearing; dist = v->goal_dist; R = v->goal_radius >= 100 ? v->goal_radius : 10000.0f; break;
         default:
             moving = 0;
         }
