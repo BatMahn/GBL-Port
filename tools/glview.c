@@ -1732,6 +1732,10 @@ static void sat_debris(satmap *map)
 static const texture *sat_texture(int slot)
 {
     const int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+    if (g_fx_ok && (slot < GLR_SLOTS || g_fxw.mode[slot])) {
+        const texture *frame = fx_texture_for_look(fx_slot_frame(&g_fxd, &g_fxw, slot, now), 1);
+        if (frame) return frame;
+    }
     if (slot >= GLR_SLOTS) {
         const int bank_slot = slot - GLR_SLOTS;
         /* 0x387f9 starts authored DOS texture clocks at tick -1. */
@@ -1744,9 +1748,6 @@ static const texture *sat_texture(int slot)
         const uint16_t cel = g_scene.dos_cels[bank_slot][f];
         return cel ? fx_texture_for_look(cel, 1) : NULL;
     }
-    const int cel = g_fx_ok ? fx_slot_frame(&g_fxd, &g_fxw, slot, now) : -1;
-    const texture *frame = fx_texture_for_look(cel, 1);
-    if (frame) return frame;
     if (g_tex_kind == 3) return g_scene.bank0[slot];
     return g_scene.dos_bank0[slot] ? fx_texture_for_look(g_scene.dos_bank0[slot], 1) : NULL;
 }
@@ -1759,8 +1760,9 @@ static void sat_effects(satmap *map)
         const fx_live *e = &g_fxw.e[i];
         if (!e->alive || e->slot < 0 || e->slot >= 32) continue;
         fx_map_card *card = &g_fxd.map_card[e->type][e->slot];
-        if (card->polygon.n != 3) continue;
-        objects[i] = (wtb_object){.verts = card->corners, .vert_count = 3, .polys = &card->polygon, .poly_count = 1};
+        if (card->poly_count == 0) continue;
+        objects[i] = (wtb_object){.verts = card->corners, .vert_count = card->vert_count,
+                                .polys = card->polygons, .poly_count = card->poly_count};
         mech3d_part *part = &parts[i];
         part->model = (wtb_model){.objects = &objects[i], .object_count = 1};
         part->objtype = card->objtype;
@@ -8398,8 +8400,10 @@ int main(int argc, char **argv)
              * projectile pool slot was freed before this frame was drawn. */
             if (g_sim_ok && g_sim.fxw) {
                 for (k = 0; k < (int)(sizeof g_fxw.epoch / sizeof g_fxw.epoch[0]); k++)
-                    if (g_sim.fxw->epoch[k] > g_fxw.epoch[k])
+                    if (g_sim.fxw->mode[k] && g_sim.fxw->epoch[k] >= g_fxw.epoch[k]) {
                         g_fxw.epoch[k] = g_sim.fxw->epoch[k];
+                        g_fxw.mode[k] = g_sim.fxw->mode[k];
+                    }
             }
             /* Place an attached fire on the same piece as its damage area. */
             for (k = 0; g_sim_ok && k < FX_LIVE; k++) {

@@ -204,18 +204,22 @@ int fx_load(prj_archive *a, fx_defs *d) { return fx_load_scene(a, d, NULL); }
 
 static void load_map_card(fx_map_card *card, const wtb_object *object, const float scale[3], int objtype, int sortkey)
 {
-    const wtb_poly *poly = &object->polys[0];
-    if ((poly->color & 0x7000) != 0x3000 || poly->n != 3) return;
-    for (int i = 0; i < 3; i++) {
-        if (poly->idx[i] >= object->vert_count) return;
-        const wtb_vertex *vertex = &object->verts[poly->idx[i]];
+    if (object->vert_count > 4 || object->poly_count > 2) return;
+    for (int i = 0; i < object->poly_count; i++) {
+        const wtb_poly *p = &object->polys[i];
+        if (((p->color & 0x7000) == 0x3000 && p->n == 3) ||
+            ((p->color & 0xff00) == 0x7f00 && p->n >= 3))
+            card->polygons[card->poly_count++] = *p;
+    }
+    if (card->poly_count == 0) return;
+    card->vert_count = object->vert_count;
+    for (int i = 0; i < object->vert_count; i++) {
+        const wtb_vertex *vertex = &object->verts[i];
         card->corners[i] = (wtb_vertex){
             .x = (int32_t)(vertex->x * scale[0]), .y = (int32_t)(vertex->y * scale[1]),
             .z = (int32_t)(vertex->z * scale[2]), .a = vertex->a, .b = vertex->b
         };
     }
-    card->polygon = *poly;
-    for (int i = 0; i < 3; i++) card->polygon.idx[i] = (uint16_t)i;
     card->objtype = (objtype & 0xf0) ? objtype : objtype | 0x20; /* XPLO defaults to class 0x20 at 0x50410 */
     card->sortkey = sortkey;
 }
@@ -306,7 +310,7 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
                                 const int colour = m.objects[0].polys[0].color;
                                 if ((colour & 0xf000) == 0x3000)
                                     d->card_slot[type][si] = (colour >> 4) & 0xff;
-                                else if (colour & 0x8000)
+                                else if ((colour & 0x7000) == 0x7000 || (colour & 0x8000))
                                     d->card_slot[type][si] = 0x100 | (colour & 0xff);
                                 load_map_card(&d->map_card[type][si], &m.objects[0], sc3, objtype, sortkey);
                             }
@@ -405,7 +409,7 @@ int fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_
     w->e[free_i].follow_node = -1;
     w->e[free_i].has_rot = 0;
     w->e[free_i].dos_link = 0;
-    if (d->card_xplo[type][slot] >= 0) fx_anim_restart(w, d->card_xplo[type][slot], now);
+    fx_anim_restart(w, d->card_xplo[type][slot], now, type == 0x0a);
     return free_i;
 }
 
@@ -415,15 +419,19 @@ int fx_adopt(fx_world *w, const fx_defs *d, const fx_live *src)
     for (k = 0; k < FX_LIVE; k++)
         if (!w->e[k].alive) {
             w->e[k] = *src;
-            if (src->slot >= 0 && src->slot < 32 && d->card_xplo[src->type][src->slot] >= 0) fx_anim_restart(w, d->card_xplo[src->type][src->slot], src->start);
+            if (src->slot >= 0 && src->slot < 32)
+                fx_anim_restart(w, d->card_xplo[src->type][src->slot], src->start, src->type == 0x0a);
             return k;
         }
     return -1;
 }
 
-void fx_anim_restart(fx_world *w, int slot, int32_t now)
+void fx_anim_restart(fx_world *w, int slot, int32_t now, int loop)
 {
-    if (slot >= 0 && slot < 512) w->epoch[slot] = now;
+    if (slot < 0 || slot >= 512) return;
+    w->epoch[slot] = now;
+    /* The effect table at 0xb0d04 selects once for every XPLO except burning. */
+    w->mode[slot] = loop ? 1 : 2;
 }
 
 int fx_slot_frame(const fx_defs *d, const fx_world *w, int slot, int32_t now)
@@ -433,9 +441,11 @@ int fx_slot_frame(const fx_defs *d, const fx_world *w, int slot, int32_t now)
     if (slot < 0 || slot >= 512) return -1;
     an = &d->tex[slot];
     if (an->frames <= 0) return -1;
-    t = now - (w ? w->epoch[slot] : 0);
+    t = now - (w && w->mode[slot] ? w->epoch[slot] : -1);   /* 0x387f9 initializes authored clocks to -1. */
     if (t < 0) t = 0;
-    return an->cel[(int)(t / (an->rate > 0 ? an->rate : 45)) % an->frames];
+    const int step = t / (an->rate > 0 ? an->rate : 45);
+    const int frame = w && w->mode[slot] == 2 && step >= an->frames ? 0 : step % an->frames;
+    return an->cel[frame];
 }
 
 void fx_update(fx_world *w, int32_t now)

@@ -38,8 +38,9 @@ typedef struct {
 } fx_anim;
 
 typedef struct {
-    wtb_vertex corners[3]; /* scaled OBJ vertices in authored polygon order */
-    wtb_poly polygon;      /* n = 0 for an effect without a type-3 card */
+    wtb_vertex corners[4]; /* scaled OBJ vertices of a DOS billboard or affine card */
+    wtb_poly polygons[2];
+    int vert_count, poly_count;
     int objtype, sortkey;
 } fx_map_card;
 
@@ -86,10 +87,10 @@ typedef struct {
 
 typedef struct {
     fx_live e[FX_LIVE];
-    /* GBL: when each texture slot's animation was last restarted (ticks; 0 = the mission's start, where the BSEC slots
-     * start running, 0x4fae7): by an effect's start (its XPLO slot) and by a Flamer shot (flags 0x20: slots +0x0c..+7,
-     * 0x53823 -> FUN_00038880 / FUN_00038830) */
+    /* GBL: each slot starts at tick -1, then restarts on an XPLO effect or
+     * a Flamer shot (the latter restarts eight slots at 0x539a9). */
     int32_t epoch[512];
+    uint8_t mode[512];      /* 0 = no restart yet, 1 = loop, 2 = once and back to frame zero */
 } fx_world;
 
 /* Load MW2_SHT1 and mw2_xpl1 from the models archive. 0 on success. */
@@ -136,12 +137,12 @@ void fx_update(fx_world *w, int32_t now);
 /* show an effect another pool already started (msim's, fx_start): a copy of its entry (slot, times, follow, orientation) in
  * w, its XPLO slot's animation restarted at its start as fx_spawn does. Returns the index, -1 when w is full */
 int  fx_adopt(fx_world *w, const fx_defs *d, const fx_live *src);
-/* The cel id an effect shows at `now` (looping its animation), -1 if none. */
+/* The CEL id an effect shows at `now`, or -1 when it has no texture. */
 int  fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now);
 /* GBL: restart a texture slot's animation (FUN_00038880 frame 0 + FUN_00038830): fx_world.epoch */
-void fx_anim_restart(fx_world *w, int slot, int32_t now);
-/* the frame a texture slot shows at `now` as it runs from its last restart (the DOS animation table 0x13f850 stepping
- * every `rate` ticks, looping): a cel id, -1 none */
+void fx_anim_restart(fx_world *w, int slot, int32_t now, int loop);
+/* The CEL a texture slot shows at `now` according to the last restart and
+ * the DOS animation mode (0x13f850). Returns -1 when no CEL is loaded. */
 int  fx_slot_frame(const fx_defs *d, const fx_world *w, int slot, int32_t now);
 
 #endif
