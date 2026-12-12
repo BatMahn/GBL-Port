@@ -187,6 +187,15 @@ def main():
           final.get('autopilot') == '0' and final.get('nav') == '-1' and int(final.get('tgt', '-1')) >= 0,
           str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in selections]))
     out = run(inst, {
+        'MW2_AUTOPILOT': '1.1,0,-999,0,%s,1' % os.path.join(work, 'nav-range.ppm'),
+        'MW2_KEYS': '0.5:n', 'MW2_TEST_TARGET_RANGE': '1',
+        'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    }, scene='BRANSCN1')
+    # Nav Alpha is about 145 m from the airlock horizontally and about 188 m in 3D.
+    ranges = [int(m) for m in re.findall(r'^HUDRANGE \d+\s+(\d+)m$', out, re.M)]
+    check('Target viewer includes the elevation of Nav Alpha',
+          bool(ranges) and all(187 <= value <= 191 for value in ranges), str(ranges))
+    out = run(inst, {
         'MW2_TEST_TARGET': '0', 'MW2_TEST_PASSIVE': '1',
         'MW2_KEYS': '0.1:f8,0.25:f5,0.5:f4,0.85:ctrl+z,1.06:shift+2,1.1:backslash',
         'MW2_HOLD': '0.55-0.8:z,0.85-1.04:ctrl+z,1.2-1.45:ctrl+up,1.55-1.84:space',

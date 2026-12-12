@@ -1681,24 +1681,40 @@ static const char *inspect_text(int actor, int thing)
  * for the player as it starts, TARGET_AT_RETICLE 0x1001d870 sets it as it ENDS (also with nothing under the reticle);
  * RESET_TARGETTING (0x1001ce80) leaves it. While it is 0 the player may take only things flagged 0x400 / 0x1000 */
 static int g_tgt_any;
+
+/* The selector stores the quantized slant range at unit +0xc4. */
+static int32_t player_target_range(float x, float y, float z)
+{
+    int32_t geometry[4];
+    msim_target_geometry((int32_t)lrintf(x) - g_pl.origin[0],
+                         (int32_t)lrintf(y) - (int32_t)lrintf(msim_unit_centre_y(&g_sim, -1)),
+                         (int32_t)lrintf(z) - g_pl.origin[2], geometry);
+    return geometry[3];
+}
+
+static int32_t unit_target_range(int actor)
+{
+    const int32_t *origin = g_actors[actor].mech.origin;
+    return player_target_range((float)origin[0], msim_unit_centre_y(&g_sim, actor), (float)origin[2]);
+}
+
 /* may the player target thing b (engine 0x1001d2d0 for the player, DOS 0x2a4xx the same)? not destroyed (record flag 4,
  * the runtime destroyed bit - no GT record carries it), flag 0x400 or 0x1000 unless g_tgt_any, never flag 0x800 (TNJ4's
  * 16 "none" markers), its object there (0x10025760 / 0x10025780), and within 1750 m (0x482ae600 / DOS 0x2ab98) of the
  * player's centre at its object's position (GBL 0x2a945 / 0x37210) unless flagged 0x1000. Game data: 0x400 on the dropships,
  * gunships and engagement spheres (65 GT records), 0x1000 on PLUM's shielded dropships and UMBE's hovertrain (3), 0x800
  * on 16; every other thing is 0. dist: the range (the 3D distance; 0x1001d970's range ASSUMED 3D) */
-static int thing_targetable(int b, float *dist)
+static int thing_targetable(int b, int32_t *dist)
 {
-    float p[3], dx, dy, dz, d;
+    float p[3];
     int fl;
     if (!g_sim_ok || b < 0 || b >= g_sim.bld_count || g_sim.bld[b].hp <= 0) return 0;
     fl = g_sim.bld[b].flags;
     if (!g_tgt_any && !(fl & 0x1400)) return 0;
     if (fl & 0x800) return 0;
     if (!msim_thing_point(&g_sim, b, p)) return 0;
-    dx = p[0] - g_sim.player[0]; dy = p[1] - msim_unit_centre_y(&g_sim, -1); dz = p[2] - g_sim.player[2];
-    d = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (!(fl & 0x1000) && d > 175000.0f) return 0;
+    const int32_t d = player_target_range(p[0], p[1], p[2]);
+    if (!(fl & 0x1000) && d > 175000) return 0;
     if (dist) *dist = d;
     return 1;
 }
@@ -1876,19 +1892,16 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
     hud_end(g_hud);
     g_sat_drawn = 1;
 }
-static int unit_targetable(int q, int side, float *dist)
+static int unit_targetable(int q, int side, int32_t *dist)
 {
-    float dx, dy, dz, d;
     if (!g_sim_ok || q < 0 || q >= g_actor_count || !g_sim.armed[q] || g_sim.units[q].destroyed) return 0;
     if (!g_tgt_any && ((g_sim.powered_down && g_sim.powered_down[q]) || g_sim.units[q].shutdown)) return 0;
     if (side >= 0 && unit_side(q) != side) return 0;
     if (!g_tgt_any && !(g_actors[q].unit_flags & 0x1400)) return 0;   /* +0x15 & 0x14 */
     if (g_actors[q].unit_flags & 0x800) return 0;                     /* +0x15 & 8 */
-    dx = (float)g_actors[q].mech.origin[0] - (float)g_pl.origin[0]; dz = (float)g_actors[q].mech.origin[2] - (float)g_pl.origin[2];
     /* GBL 0x2a721 uses the two unit object centres (+0x50..0x58). */
-    dy = msim_unit_centre_y(&g_sim, q) - msim_unit_centre_y(&g_sim, -1);
-    d = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (d > 175000.0f && !(g_actors[q].unit_flags & 0x1000)) return 0;   /* +0x15 & 0x10 */
+    const int32_t d = unit_target_range(q);
+    if (d > 175000 && !(g_actors[q].unit_flags & 0x1000)) return 0;   /* +0x15 & 0x10 */
     if (dist) *dist = d;
     return 1;
 }
@@ -3455,7 +3468,7 @@ static void drop_screen_draw(SDL_Window *win)
  * 1.07499999999999995559 to 17 digits is the tie 1.0750000000000000, to even 1.08 (glibc's exact rounding gives 1.07); with
  * the constant patched so the double is exactly 1.125: "1.12k" (half to even, not up); so that it is
  * 1.03499999999999992006: "1.03k" (17 digits, not 16) */
-static void range_text(char *out, size_t n, float cm)
+static void range_text(char *out, size_t n, int32_t cm)
 {
     long m = (long)cm / 100;
     if (m < 1001) snprintf(out, n, "%3ldm", m);
@@ -3476,6 +3489,7 @@ static void range_text(char *out, size_t n, float cm)
         }
         snprintf(out, n, "%lld.%02lldk", v / 100, v % 100);
     } else snprintf(out, n, "%2.2fk", (double)((float)m * 0.001f));
+    if (getenv("MW2_TEST_TARGET_RANGE")) printf("HUDRANGE %d %s\n", cm, out);
 }
 
 /* the target viewer's wireframe (DOS footage: the targeted mech or structure drawn as a blue line model in the box,
@@ -5519,15 +5533,15 @@ static void player_select_target(enum target_action action)
         if (action == TARGET_NEAREST_ENEMY) {
             /* GBL 0x2b070 starts at the first enemy entry on every press. */
             int walk[512], count = target_walk(0, 1, walk, 512);
-            float nearest = 1e30f;
+            int32_t nearest = INT32_MAX;
             for (int i = 0; i < count; i++) {
                 const int candidate = walk[i];
-                float distance = 1e30f;
+                int32_t distance = INT32_MAX;
                 if (candidate < g_actor_count) unit_targetable(candidate, 1, &distance);
                 else thing_targetable(candidate - g_actor_count, &distance);
                 if (distance < nearest) { nearest = distance; entry = candidate; }
             }
-            if (entry < 0 || nearest > 175000.0f) return;
+            if (entry < 0 || nearest > 175000) return;
         } else {
             const int step = action == TARGET_PREVIOUS ? -1 : action == TARGET_FIRST ? 0 : 1;
             target_walk(step, action == TARGET_FRIENDLY ? 0 : -1, &entry, 1);
@@ -5793,7 +5807,7 @@ static void test_dump(const char *tag)
     }
     {   /* per unit: the range e would see (unit_targetable side 1, cm; -1 refused) and its weapon count */
         printf(" erng=");
-        for (i = 0; i < g_actor_count; i++) { float dd = -1.0f; if (!unit_targetable(i, 1, &dd)) dd = -1.0f; printf("%s%.0f", i ? ";" : "", (double)dd); }
+        for (i = 0; i < g_actor_count; i++) { int32_t dd = -1; unit_targetable(i, 1, &dd); printf("%s%d", i ? ";" : "", dd); }
         printf(" uwpn=");
         for (i = 0; i < g_actor_count; i++) printf("%s%d", i ? ";" : "", g_sim.armed[i] ? g_sim.units[i].weapon_count : -1);
     }
@@ -8776,7 +8790,6 @@ int main(int argc, char **argv)
             float ux = -sinf(pit) * sinf(yaw), uy = cosf(pit), uz = -sinf(pit) * cosf(yaw);
             g_wire_r[0] = rx; g_wire_r[1] = rz; g_wire_f[0] = sinf(yaw); g_wire_f[1] = cosf(yaw);
             float th = tanf(v.vfov * 0.5f * 3.14159265f / 180.0f), aspect = (float)w / (float)(h > 0 ? h : 1);
-            float tdist = -1.0f;
             /* not up (controller state 1 starting / 3 shut down, engine 0x1001e340): only the start-up (+0x78) / shutdown
              * (+0x80) callbacks draw - the radar, target display and viewport windows growing / shrinking, and in
              * start-up the weapon names (see pow_update); the reticle, compass, altitude tape, bars, ammunition and
@@ -8813,10 +8826,6 @@ int main(int argc, char **argv)
             if (!hud_dead) {   /* the instruments (dark while shut down) */
             /* target: the selected one only (the DOS footage shows the nav point with no selection) */
             if (tgt >= g_actor_count || (tgt >= 0 && g_sim.armed[tgt] && g_sim.units[tgt].destroyed)) tgt = g_tgt_sel = -1;
-            if (tgt >= 0) {
-                float ddx = (float)g_actors[tgt].mech.origin[0] - (float)g_pl.origin[0], ddz = (float)g_actors[tgt].mech.origin[2] - (float)g_pl.origin[2];
-                tdist = sqrtf(ddx * ddx + ddz * ddz);   /* cm */
-            }
             /* compass (engine 0x10022b10 / 0x10022960; window 24 = (115,1)-(205,35) in 320x200 -> 640 units x 230-411,
              * y 2-84; its reference point (0.5, 0.4) of the window = local (91, 33) -> (321, 35); the HUD record's
              * positions are never read). The tape shows the LEGS' heading: COMPASS by its hotspot (the 00 mark) at
@@ -9636,7 +9645,7 @@ int main(int argc, char **argv)
                             hud_text(g_hud, nx, ty, it ? it : g_actors[tgt].name[0] ? g_actors[tgt].name : "Mech",
                                      g_actors[tgt].alliance == 2 ? HP(6) : g_actors[tgt].friendly ? HP(0xe) : HP(0xa));
                         }
-                        range_text(info, sizeof info, tdist);
+                        range_text(info, sizeof info, unit_target_range(tgt));
                         hud_text(g_hud, rgx, rgy, info, green);
                     } else if (g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count && (g_sim.bld[g_tgt_thing].hp <= 0 ||
                                (g_world && g_sim.bld[g_tgt_thing].intact >= 0 && g_sim.bld[g_tgt_thing].intact < g_mech.part_count && g_mech.parts[g_sim.bld[g_tgt_thing].intact].hidden))) {
@@ -9672,8 +9681,11 @@ int main(int argc, char **argv)
                             const char *it = inspect_text(-1, g_tgt_thing);
                             hud_text(g_hud, nx, ty, it ? it : gb->name[0] ? gb->name : "Installation", gb->side == 1 ? HP(10) : gb->side == 2 ? HP(6) : HP(0xe));
                         }
-                        range_text(info, sizeof info, sqrtf(cx * cx + cz * cz));
-                        hud_text(g_hud, rgx, rgy, info, green);
+                        float point[3];
+                        if (msim_thing_point(&g_sim, g_tgt_thing, point)) {
+                            range_text(info, sizeof info, player_target_range(point[0], point[1], point[2]));
+                            hud_text(g_hud, rgx, rgy, info, green);
+                        }
                     } else {
                         const char *label = NULL;
                         /* only a nav point the player selected (NEXT / PREV_NAVPOINT): the viewer draws the player's target
@@ -9691,8 +9703,8 @@ int main(int argc, char **argv)
                             /* the range as for any target (the player's +0xc4, formatted by range_text) in the text
                              * routine's colour 0xe (DOS 0x30180 / 3Dfx 0x1002118f reset it after the name): DOSBox YELLSCN1
                              * "1.08k" in green for Nav Epsilon at 1075 m (the port had " 1075m" in the name's yellow) */
-                            range_text(info, sizeof info, sqrtf((g_sim.navs[nv].x - (float)g_pl.origin[0]) * (g_sim.navs[nv].x - (float)g_pl.origin[0]) +
-                                                                (g_sim.navs[nv].z - (float)g_pl.origin[2]) * (g_sim.navs[nv].z - (float)g_pl.origin[2])));
+                            const msim_nav *nav = &g_sim.navs[nv];
+                            range_text(info, sizeof info, player_target_range(nav->x, nav->y, nav->z));
                             hud_text(g_hud, rgx, rgy, info, green);
                         }
                     }
