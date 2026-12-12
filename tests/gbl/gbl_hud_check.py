@@ -203,6 +203,27 @@ def main():
     check('Compass shows the bearing of a selected structure',
           bool(re.search(r'^cmp rel \d+(?:\.\d+)? mx \S+ tex [1-9]\d*$', out, re.M)),
           str([line for line in out.splitlines() if line.startswith('cmp ')]))
+    snd_cfg = os.path.join(inst, 'MW2SND.CFG')
+    if os.path.lexists(snd_cfg):
+        os.remove(snd_cfg)
+    with open(snd_cfg, 'wb') as f:
+        snd_data = bytearray(60)
+        struct.pack_into('<I', snd_data, 8, 65536)  # Voice on, Effects and Music off.
+        f.write(snd_data)
+    out = run(inst, {
+        'MW2_AUTOPILOT': '22,0,-999,0,%s,1' % os.path.join(work, 'radio.ppm'),
+        'MW2_TEST_RADIO': '0.15:BET5,0.35:ZZNOSPEECH,0.35:BET10,0.4:ZZNOCOCKPIT',
+        'MW2_KEYS': '0.45:a', 'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1', 'MW2_STATE_DUMP': '1',
+        'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    }, scene='MAROSCN1')
+    radio = {name: int(time) for time, name in re.findall(r'^RADIO now=(\d+) (\S+) id=', out, re.M)}
+    cockpit = re.search(r'^SFXLOG ([\d.]+) snd 65 .* voice$', out, re.M)
+    check('Unavailable radio lines retire on the same update as the next playable line',
+          'BET10' in radio and radio.get('ZZNOSPEECH') == radio['BET10'] and
+          cockpit is not None and radio.get('ZZNOCOCKPIT') == round(float(cockpit[1]) * 1000), str(radio))
+    os.remove(snd_cfg)
+    if os.path.isfile(os.path.join(src, 'MW2SND.CFG')):
+        os.symlink(os.path.realpath(os.path.join(src, 'MW2SND.CFG')), snd_cfg)
     out = run(inst, {
         'MW2_TEST_TARGET': '0', 'MW2_TEST_PASSIVE': '1',
         'MW2_KEYS': '0.1:f8,0.25:f5,0.5:f4,0.85:ctrl+z,1.06:shift+2,1.1:backslash',

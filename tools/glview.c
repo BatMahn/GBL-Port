@@ -1240,98 +1240,8 @@ static int ui_click(void)
     return 1;
 }
 static float g_fade_level = 1.0f;   /* the opening palette fade: 0 black .. 1 done (see the frame end) */
-static int   g_voice_off;   /* the VOICE slider at 0: the outcome is shown as text instead (0x10031440) */
-static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
-static int   g_radio_waiting;   /* mission radio lines queued, not yet playing (the voice queue lets them go first) */
-/* mission radio messages (mtbl node start / finish SNDS names): on the voice channel, one at a time - a message that
- * arrives while another plays waits for it */
-static void on_radio(void *user, const char *name)
-{
-    static char queue[8][12];
-    static int qn, qpri[8], flushed;
-    (void)user;
-    g_radio_qn = qn + (g_sfx && sfx_voice_busy(g_sfx));
-    g_radio_waiting = qn;
-    if (!flushed && g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at) {
-        /* the end sequence's flush (0x10031640(1)): queued lines below priority 0x50 dropped (the outcome line is 0x50) */
-        int a = 0, b;
-        for (b = 0; b < qn; b++) if (qpri[b] >= 0x50) { memcpy(queue[a], queue[b], sizeof queue[0]); qpri[a++] = qpri[b]; }
-        qn = a;
-        flushed = 1;
-    }
-    if (!name) {   /* drain: start the next queued line when the voice channel is free */
-        int st, id;
-        static int32_t t_free = -100000;
-        int32_t now = g_sim.now;
-        /* pacing (mission time): a line starts as soon as it is queued - DOSBox: YELLSCN1's opener (yell00bS, queued by
-         * the start node at t = 0) one frame after the power-up sound, TNJ1SCN1's trn1_01S as its node completes (2 s);
-         * the port had waited 4 s from the start. A 1.2 s pause after each line (port, kept: the engine plays them back
-         * to back) */
-        if (!g_sfx || sfx_voice_busy(g_sfx)) { t_free = now; return; }
-        if (!qn || !g_ma || now - t_free < 1200) return;
-        st = prj_find_type(g_ma, "SNDS");
-        id = st >= 0 ? prj_find_id(g_ma, st, queue[0]) : -1;
-        if (getenv("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0], id);   /* TEST hook (tests/sequences) */
-        if (id > 0) sfx_play_voice(g_sfx, id, 1.0f);
-        else {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
-            static unsigned char *pcm;   /* the line playing (one at a time) */
-            const char *cd = getenv("MW2_CD_DIR");
-            char path[1200], up[16];
-            FILE *f;
-            int k;
-            for (k = 0; queue[0][k] && k < 15; k++) up[k] = (char)toupper((unsigned char)queue[0][k]);
-            up[k] = '\0';
-            if (!cd || !cd[0]) { static portcfg pc; static int got; if (!got) { const char *bp = SDL_GetBasePath(); portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL); got = 1; } cd = pc.cd; }
-            snprintf(path, sizeof path, "%s/KEATING/%s.SFL", cd ? cd : ".", up);
-            if ((f = fopen(path, "rb"))) {
-                long n;
-                unsigned char *raw;
-                fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
-                if (n > 14 && (raw = malloc((size_t)n))) {
-                    if (fread(raw, 1, (size_t)n, f) == (size_t)n) {
-                        unsigned char *dec = NULL;
-                        int len = sfx_decode_sflx(raw, (size_t)n, &dec);
-                        if (len > 0) { sfx_stop_pcm(g_sfx, pcm); free(pcm); pcm = dec; sfx_play_pcm_voice(g_sfx, pcm, len, 1.0f); }
-                        else free(dec);
-                    }
-                    free(raw);
-                }
-                fclose(f);
-            }
-        }
-        memmove(queue[0], queue[1], sizeof queue[0] * 7); memmove(qpri, qpri + 1, sizeof qpri[0] * 7); qn--;
-        return;
-    }
-    if (getenv("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", name);
-    if (qn < 8) {   /* lines queued together play in their numbered order (trn1_01S, the 41 s introduction, before trn1_02S) */
-        int q2 = qn++;
-        snprintf(queue[q2], sizeof queue[0], "%s", name);
-        qpri[q2] = g_sim.ending ? 0x50 : 0x32;   /* the outcome line (queued as the end begins) outranks the flush */
-        while (q2 > 0 && strncasecmp(queue[q2 - 1], queue[q2], 5) == 0 && strcasecmp(queue[q2 - 1], queue[q2]) > 0) {   /* same series only */
-            char tmp[12];
-            int tp = qpri[q2 - 1];
-            memcpy(tmp, queue[q2 - 1], 12); memcpy(queue[q2 - 1], queue[q2], 12); memcpy(queue[q2], tmp, 12);
-            qpri[q2 - 1] = qpri[q2]; qpri[q2] = tp;
-            q2--;
-        }
-    }
-}
-/* a mission radio message with its text (msim on_radio_msg: GBL 0x164f0 / 0x165e0 -> 0x42ed0 -> the queue 0x42630):
- * the queue keeps the text (up to 0x33 characters, "." added when there is room) and 0x42950 shows it on a message line
- * (0x11020: 0x71c ticks, priority 0x32) only when no voice can play (no digital sound driver, or voices off:
- * DAT_000a8750 & 2) - with voices the line is heard, not shown, and a line without a voice is dropped. DOSBox BASSSCN1,
- * the first enemy killed (palex): no sound card - "Enemy mech destroyed." / "Destroy First 'Mech successful." on the two
- * message lines; SB16 - neither (ref/AO_b1_*, AO_b1s_*). The port: the VOICE slider at 0 or no audio = no voice */
-static void on_radio_msg(void *user, const char *sound, const char *text)
-{
-    if (text && text[0] && (!g_sfx || g_voice_off || getenv("MW2_VOICE_TEXT"))) {
-        char t[64];
-        size_t l = strlen(text) < 0x33 ? strlen(text) : 0x33;
-        snprintf(t, sizeof t, "%.*s%s", (int)l, text, l < 0x33 ? "." : "");
-        hud_message_ex(t, 0x71c, 0x32);
-    }
-    if (sound && sound[0]) on_radio(user, sound);
-}
+static int g_voice_off;   /* the VOICE slider is at zero */
+
 #define PROJ_SLOTS 12   /* 0-2 LASER1-3, 3 LRM, 4 BULLET, 5 PPCSHOT1, 6 SRM, 7-8 debris, 9 TORPEDO, 10 ARROW4, 11 NARC */
 static float g_proj_len[PROJ_SLOTS];   /* the laser models' length (MW2_DOS_LASERS' glowing balls) */
 static int   g_dos_lasers;
@@ -2749,71 +2659,173 @@ static int vq_rec(int v, int field)
     while (lo <= hi) { int m = (lo + hi) / 2; if (VQ_TBL[m][0] == v) return VQ_TBL[m][field]; if (VQ_TBL[m][0] < v) lo = m + 1; else hi = m - 1; }
     return -1;
 }
-static struct { int v1, v2, pri; } g_vq[16];
-static int g_vq_n;          /* entries; g_vq[0] is the head once started */
-static int g_vq_phase;      /* the head: 0 not started, 1 its first line playing, 2 its second */
-static int32_t g_vq_flush_done;   /* the end_flush_at the flush was done for */
-static int vq_flushed(void) { return g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at; }
-static void vq_pop(void) { if (g_vq_n > 0) { memmove(g_vq, g_vq + 1, sizeof g_vq[0] * (size_t)(g_vq_n - 1)); g_vq_n--; } g_vq_phase = 0; }
-/* once a frame: 0x100313d0 - the head done (its lines said) -> the next one starts */
-static void vq_drain(void)
+/* GBL 0x42630 / 0x428d0 use one eight-slot queue for cockpit and mission speech. */
+enum speech_phase { SPEECH_QUEUED, SPEECH_FIRST, SPEECH_LAST, SPEECH_CAPTION };
+typedef struct {
+    int voice, suffix, priority;
+    char name[12], text[52];
+} speech_line;
+static speech_line g_speech[8];
+static int g_speech_count, g_speech_rejected, g_speech_flushed;
+static enum speech_phase g_speech_phase;
+static int32_t g_speech_caption_until;
+static unsigned char *g_speech_pcm;
+
+static void speech_pop(void)
 {
-    static int32_t last_now;
-    if (g_sim.now < last_now) { g_vq_n = 0; g_vq_phase = 0; }   /* a new mission's clock: the old queue goes */
-    last_now = g_sim.now;
-    if (!g_sfx) return;
-    if (vq_flushed() && g_vq_flush_done != g_sim.end_flush_at) {   /* 0x10031640(1) */
-        int a = 0, b;
-        g_vq_flush_done = g_sim.end_flush_at;
-        if (g_vq_n && g_vq_phase && g_vq[0].pri < 0x50) {
-            if (sfx_voice_busy(g_sfx)) sfx_stop_voice(g_sfx, g_vq_phase == 2 ? g_vq[0].v2 : g_vq[0].v1);
-            vq_pop();
-        }
-        for (b = 0; b < g_vq_n; b++) if ((b == 0 && g_vq_phase) || g_vq[b].pri >= 0x50) g_vq[a++] = g_vq[b];
-        g_vq_n = a;
-    }
-    if (!g_vq_n || sfx_voice_busy(g_sfx)) return;
-    if (g_vq_phase == 1 && g_vq[0].v2 > 0) { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; return; }   /* the second line (sample user data 3) */
-    if (g_vq_phase) vq_pop();
-    if (!g_vq_n || (g_radio_waiting && g_vq[0].pri < 0x50)) return;   /* queued radio (0x50) goes first */
-    if (g_vq[0].v1 > 0) { sfx_play_voice(g_sfx, g_vq[0].v1, 0.9f); g_vq_phase = 1; }
-    else { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; }
+    memmove(g_speech, g_speech + 1, (size_t)--g_speech_count * sizeof g_speech[0]);
+    g_speech_phase = SPEECH_QUEUED;
 }
-/* 0x10031150 for a voiced message: text (the parts joined, "." added) shown only when the voice can't play (0x10031440:
- * 0x712 ticks at priority 0x32, MW2_VOICE_TEXT=1 always); the voices queued. The duration is the DOS queue's: GBL 0x42950
- * shows a queued line's text for 0x71c ticks (0x11020(text, 0, 0x71c, 0x32)) - the 3Dfx DLL's 0x712 is not GBL's */
-static void hud_message_v2(const char *m, int voice, int suffix)
+
+static void speech_stop(void)
 {
-    char txt[96];
-    int pri, lim, k, n = 0, at, v1 = voice > 0 ? voice : 0, v2 = suffix > 0 ? suffix : 0;
-    size_t l = strlen(m);
-    snprintf(txt, sizeof txt, "%s%s", m, l && m[l - 1] != '.' && (v1 || v2) ? "." : "");
-    if (getenv("MW2_STATE_DUMP")) {   /* TEST hook (tests/sequences): the text as posted, " +N" the second voice */
-        if (v2) printf("MSGV now=%d voice=%d %s +%d\n", (int)g_sim.now, v1, m, v2);
-        else printf("MSGV now=%d voice=%d %s\n", (int)g_sim.now, v1, m);
+    if (g_speech_phase == SPEECH_FIRST) sfx_stop_voice(g_sfx, g_speech[0].voice);
+    else if (g_speech_phase == SPEECH_LAST) {
+        if (g_speech[0].voice > 0 || g_speech[0].suffix > 0)
+            sfx_stop_voice(g_sfx, g_speech[0].suffix > 0 ? g_speech[0].suffix : g_speech[0].voice);
+        else sfx_stop_voice(g_sfx, -1);   /* decoded file speech has no archive id */
     }
-    if (vq_flushed()) return;   /* DAT_1024f6c4: nothing posted once the end sequence has flushed the queue */
-    if (!(v1 || v2) || !sfx_voice_audible(g_sfx, v1 ? v1 : v2)) {
-        /* DOSBox (SB16 on / off, the S key): "Shutting down" is spoken without text when voices play, shown when silent */
-        hud_message_ex(txt, v1 || v2 ? 0x71c : 0x16c, 0x32);
-        return;
+}
+
+static void speech_reset(void)
+{
+    speech_stop();
+    free(g_speech_pcm);
+    g_speech_pcm = NULL;
+    g_speech_count = g_speech_rejected = g_speech_flushed = 0;
+    g_speech_phase = SPEECH_QUEUED;
+}
+
+static int speech_play_file(const char *name)
+{
+    char path[26];
+    unsigned char *raw, *pcm = NULL;
+    size_t size;
+    snprintf(path, sizeof path, "KEATING/%.11s.SFL", name);
+    if (dp_read_file(path, &raw, &size) != 0) return 0;
+    const int len = sfx_decode_sflx(raw, size, &pcm);
+    free(raw);
+    if (len <= 0) { free(pcm); return 0; }
+    sfx_stop_pcm(g_sfx, g_speech_pcm);
+    free(g_speech_pcm);
+    g_speech_pcm = pcm;
+    return sfx_play_pcm_voice(g_sfx, pcm, len, 1.0f);
+}
+
+static int speech_is_file(const speech_line *line) { return line->voice <= 0 && line->name[0]; }
+
+static void speech_flush(void)
+{
+    if (!g_speech_count || g_speech_flushed || !g_sim.end_flush_at || g_sim.now < g_sim.end_flush_at) return;
+    if (g_speech[0].voice > 0 && g_speech[0].priority < 0x50) {
+        speech_stop();
+        speech_pop();
     }
-    if (getenv("MW2_VOICE_TEXT")) hud_message_ex(txt, 0x71c, 0x32);
-    pri = v1 ? vq_rec(v1, 1) : -1;   /* +0x18 from the first voice's record (param -1) */
-    lim = v1 ? vq_rec(v1, 2) : -1;
-    for (k = g_vq_phase ? 1 : 0, at = g_vq_n; k < g_vq_n; k++) {
-        if (v1 && g_vq[k].v1 == v1 && (g_vq[k].v2 == 0 || g_vq[k].v2 == v2) && (lim == -1 || lim <= ++n)) {
-            if (getenv("MW2_STATE_DUMP")) printf("VQDROP now=%d voice=%d suffix=%d\n", (int)g_sim.now, v1, v2);   /* TEST hook */
+    if (!g_speech_count) return;
+    int kept = 1;
+    for (int k = 1; k < g_speech_count; k++)
+        if (speech_is_file(&g_speech[k]) || (g_speech[k].voice > 0 && g_speech[k].priority >= 0x50))
+            g_speech[kept++] = g_speech[k];
+    g_speech_count = kept;
+    g_speech_flushed = 1;
+}
+
+static void speech_drain(void)
+{
+    const int32_t tick = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+    speech_flush();
+    while (g_speech_count) {
+        const speech_line *line = &g_speech[0];
+        if (g_speech_phase == SPEECH_CAPTION && tick < g_speech_caption_until) return;
+        if (sfx_voice_busy(g_sfx)) return;
+        if (g_speech_phase == SPEECH_FIRST && sfx_play_voice(g_sfx, line->suffix, 0.9f)) {
+            g_speech_phase = SPEECH_LAST;
             return;
         }
-        if (g_vq[k].pri < pri) { at = k; break; }
+        if (g_speech_phase != SPEECH_QUEUED) { speech_pop(); continue; }
+        if (line->name[0] && getenv("MW2_STATE_DUMP"))
+            printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, line->name, line->voice);
+        if (!g_sfx || g_voice_off) {
+            if (line->text[0]) {
+                hud_message_ex(line->text, 0x71c, 0x32);
+                g_speech_caption_until = tick + 0x71c;
+                g_speech_phase = SPEECH_CAPTION;
+                return;
+            }
+        } else if (line->voice > 0 || line->suffix > 0) {
+            const int primary = line->voice > 0 ? line->voice : line->suffix;
+            if ((line->voice <= 0 || line->suffix <= 0 || sfx_voice_audible(g_sfx, line->suffix)) &&
+                sfx_play_voice(g_sfx, primary, line->name[0] ? 1.0f : 0.9f)) {
+                g_speech_phase = line->voice > 0 && line->suffix > 0 ? SPEECH_FIRST : SPEECH_LAST;
+                return;
+            }
+        } else if (speech_is_file(line)) {
+            if (speech_play_file(line->name)) { g_speech_phase = SPEECH_LAST; return; }
+        } else if (line->text[0]) hud_message_ex(line->text, 0x71c, 0x32);
+        /* 0x42909 immediately advances past a line that could not start. */
+        speech_pop();
     }
-    if (g_vq_n >= 16) return;
-    memmove(g_vq + at + 1, g_vq + at, sizeof g_vq[0] * (size_t)(g_vq_n - at));
-    g_vq[at].v1 = v1; g_vq[at].v2 = v2; g_vq[at].pri = pri;
-    g_vq_n++;
-    g_sim.radio_busy = 1;   /* posted inside a sim step (a kill): the mission's end waits for it this step too (0x1000a9b0) */
-    vq_drain();   /* an empty queue starts it at once (0x10031150 -> 0x10031440) */
+}
+
+static void speech_post(const speech_line *line)
+{
+    enum { SPEECH_SLOTS = sizeof g_speech / sizeof g_speech[0] };
+    if (g_speech_flushed || g_speech_count + g_speech_rejected >= SPEECH_SLOTS) return;
+    const int first = g_speech_count > 0 ? 1 : 0;   /* the head keeps its place */
+    int at = g_speech_count, duplicates = 0;
+    const int limit = line->voice > 0 ? vq_rec(line->voice, 2) : -1;
+    for (int k = first; k < g_speech_count; k++) {
+        const speech_line *queued = &g_speech[k];
+        const int same_file = speech_is_file(line) && speech_is_file(queued) && strcasecmp(queued->name, line->name) == 0;
+        const int same_voice = line->voice > 0 && queued->voice == line->voice &&
+                               (!queued->suffix || queued->suffix == line->suffix);
+        if (same_file || (same_voice && (limit < 0 || ++duplicates >= limit))) {
+            /* 0x42730 reserves the slot before the duplicate checks return. */
+            g_speech_rejected++;
+            return;
+        }
+        if (queued->priority < line->priority) { at = k; break; }
+    }
+    memmove(g_speech + at + 1, g_speech + at, (size_t)(g_speech_count - at) * sizeof g_speech[0]);
+    g_speech[at] = *line;
+    if (++g_speech_count == 1) speech_drain();
+    g_sim.radio_busy = g_speech_count > 0;
+}
+
+/* Mission captions and disc voice names enter the same queue as cockpit speech. */
+static void on_radio_msg(void *user, const char *sound, const char *text)
+{
+    (void)user;
+    speech_line line = {.priority = 0x50};   /* GBL 0x42ed0 */
+    if (sound && sound[0]) {
+        snprintf(line.name, sizeof line.name, "%s", sound);
+        const int type = g_ma ? prj_find_type(g_ma, "SNDS") : -1;
+        line.voice = type >= 0 ? prj_find_id(g_ma, type, line.name) : -1;
+        if (getenv("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", line.name);
+    }
+    if (text && text[0]) {
+        const size_t limit = sizeof line.text - 1;
+        const size_t len = strlen(text) < limit ? strlen(text) : limit;
+        snprintf(line.text, sizeof line.text, "%.*s%s", (int)len, text, len < limit ? "." : "");
+        if (g_sfx && !g_voice_off && sound && sound[0] && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
+    }
+    if (line.name[0] || line.text[0]) speech_post(&line);
+}
+
+static void hud_message_v2(const char *m, int voice, int suffix)
+{
+    const size_t len = strlen(m);
+    speech_line line = {.voice = voice > 0 ? voice : 0, .suffix = suffix > 0 ? suffix : 0,
+                        .priority = voice > 0 ? vq_rec(voice, 1) : -1};
+    if (getenv("MW2_STATE_DUMP")) {
+        if (line.suffix) printf("MSGV now=%d voice=%d %s +%d\n", (int)g_sim.now, line.voice, m, line.suffix);
+        else printf("MSGV now=%d voice=%d %s\n", (int)g_sim.now, line.voice, m);
+    }
+    if (!line.voice && !line.suffix) { hud_message_ex(m, 0x16c, 0x32); return; }
+    const size_t limit = sizeof line.text - 1;
+    snprintf(line.text, sizeof line.text, "%.*s%s", (int)limit, m, len && len < limit && m[len - 1] != '.' ? "." : "");
+    if (g_sfx && !g_voice_off && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
+    speech_post(&line);
 }
 /* a message with one voice line (0 = none: a plain acknowledgement, 0x16c ticks at 0x32 - GBL's 0x11020 callers all
  * pass 0x16c (Automatic ejection, GIF saved, ...); 0x16a was the 3Dfx edition's) */
@@ -4609,6 +4621,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
     g_snd_ok = 0; g_snd_pit = 1;   /* no camera yet: the sounds hear the cockpit eye (snd_listener) */
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); g_have_mech = 0; }
     g_dos_b8 = 0;
+    speech_reset();
     if (g_sim_ok) { msim_free(&g_sim); g_sim_ok = 0; }
     world3d_free_actors(g_actors, g_actor_count);
     g_actors = NULL; g_actor_count = 0;
@@ -4665,7 +4678,6 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_sim.on_sound = on_sound;
         g_sim.on_player_down = on_player_down;
         g_sim.player_unit.on_display_hit = on_display_hit;
-        g_sim.on_radio = on_radio;
         g_sim.on_radio_msg = on_radio_msg;
         g_sim.debug_invulnerable = getenv("MW2_DEBUG_INVULN") != NULL;   /* tests: the player survives */
         memset(&g_fxw, 0, sizeof g_fxw);
@@ -5825,6 +5837,11 @@ static void test_node_ok(const char *r)
     g_sim.logic.state[0][n] = MTBL_OK;
     g_sim.logic.ended[0][n] = g_sim.now;
 }
+static void test_radio(const char *rest)
+{
+    char sound[12];
+    if (sscanf(rest, "%11[^,]", sound) == 1) on_radio_msg(NULL, sound, NULL);
+}
 static int test_fired;   /* volleys the player has fired (a weapon leaving READY for FIRING / REPEAT / RECYCLE) */
 static void test_dump(const char *tag)
 {
@@ -6037,6 +6054,7 @@ static void test_frame(int w, int h)
     }
     test_timed("MW2_TEST_PHIT", &d_phit, test_phit);
     test_timed("MW2_TEST_NODE_OK", &d_node, test_node_ok);
+    { static int d_radio; test_timed("MW2_TEST_RADIO", &d_radio, test_radio); }
     { static int d_ahit; test_timed("MW2_TEST_AHIT", &d_ahit, test_ahit); }
     { static int d_shotseg; test_timed("MW2_TEST_SHOTSEG", &d_shotseg, test_shotseg); }
     { static int d_fireline; test_timed("MW2_TEST_FIRELINE", &d_fireline, test_fireline); }
@@ -6570,7 +6588,7 @@ int main(int argc, char **argv)
         }
         sfx_log_time = g_sim_ok && g_world ? g_sim.now / 1000.0 : -1;   /* TEST ONLY (MW2_SFX_LOG) */
         if (g_sfx && g_sim_ok && g_world) sfx_test_clock(g_sfx, g_sim.now / 1000.0);   /* TEST ONLY (MW2_SFX_WAV) */
-        vq_drain();   /* the voice queue (0x100313d0) */
+        if (g_sim_ok && g_world) speech_drain();
         if (g_sim_ok && g_world && g_sfx) {   /* missile lock tones: MECBYHLX as a guided weapon starts acquiring (0x40),
                                                * MECXLOCK when it locks (0x80) - by their names */
             static int t_trk = -1, t_lock = -1;
@@ -6593,7 +6611,6 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (g_sim_ok && g_world) on_radio(NULL, NULL);   /* the radio queue */
         if (g_auto_on && getenv("MW2_MOUSE")) {   /* TEST ONLY: "secs:dx:dy,..." mouse motion (SDL relative units) at autopilot times */
             static int msent;
             const char *q = getenv("MW2_MOUSE");
@@ -7718,7 +7735,7 @@ int main(int argc, char **argv)
                 }
                 /* the lock works on the selected target (T / E / Q): a unit, or a thing (kind 0x400, 0x10044560) */
                 g_sim.player_lock_target = g_tgt_sel >= 0 ? g_tgt_sel : g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : -1;
-                g_sim.radio_busy = g_radio_qn > 0 || g_vq_n > 0;   /* the engine's one queue (DAT_1024f6bc): radio and messages */
+                g_sim.radio_busy = g_speech_count > 0;
                 if (!g_mm_depth && !g_paused) {
                     if (g_camode == 0) {
                         /* GBL updates the cockpit view at 0x15e60 before its projectiles at
@@ -10086,6 +10103,7 @@ int main(int argc, char **argv)
         free(g_sat_fxtex[k]);
         g_sat_fxtex[k] = NULL;
     }
+    speech_reset();
     sfx_destroy(g_sfx);
     glr_destroy(r);
     syskeys_update(0);   /* the system's shortcuts back (atexit too, for the other ways out) */
