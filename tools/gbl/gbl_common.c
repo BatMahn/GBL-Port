@@ -958,12 +958,7 @@ static int ed_toggle_actuator(medit *e, int arm, int hand)   /* arm: location 4 
     int k, at = hand ? 3 : 2;
     for (k = 0; k < l->slot_count; k++) if (l->slots[k] == want) { l->slots[k] = 0; return 1; }
     if (at >= l->slot_count) return 0;
-    if (l->slots[at]) {
-        uint16_t was = l->slots[at];
-        int n = 0;
-        for (k = 0; k < l->slot_count; k++) if (l->slots[k] == was) { l->slots[k] = 0; n++; }
-        ed_pool_add(e, was, n);
-    }
+    if (l->slots[at]) ed_unplace_all(e, l->slots[at]);   /* DOS 0x33c80 removes the item from all locations. */
     l->slots[at] = want;
     return 1;
 }

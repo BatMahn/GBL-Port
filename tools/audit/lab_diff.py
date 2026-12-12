@@ -162,11 +162,15 @@ def saved_critical_layout(mek, base):
             if base < token < base + 100]
 
 
+def dos_assign_critical(emu, location):
+    emu.w32(0xabf7c, location)
+    emu.call(0x338b0, eax=emu.alloc(40))  # Assign the first unassigned critical.
+
+
 def dos_raven_sinks(emu, meks):
     dos_masses(emu, meks, 'rvn00std')
     emu.call(0x311b0)  # Engine Slower.
-    emu.w32(0xabf7c, 3)  # Left Torso.
-    emu.call(0x338b0, eax=emu.alloc(40))  # Assign the first unassigned critical.
+    dos_assign_critical(emu, 3)  # Left Torso.
     return emu.r32(0xabed0), dos_critical_layout(emu, 6000)
 
 
@@ -191,13 +195,17 @@ def port_jenner_jets(binary, game):
     return struct.unpack_from('<I', mek, 8)[0], saved_critical_layout(mek, 7000)
 
 
+def dos_equipment_toggle(emu, item, enabled):
+    widget, state = emu.alloc(44), emu.alloc(4)
+    emu.w32(widget + 36, state)
+    emu.w32(widget + 40, item)
+    emu.w32(state, enabled)
+    emu.call(0x33c80, eax=widget)
+
+
 def dos_executioner_masc(emu, meks):
     dos_masses(emu, meks, 'exe00std')
-    widget, enabled = emu.alloc(44), emu.alloc(4)
-    emu.w32(widget + 36, enabled)
-    emu.w32(widget + 40, 5000)
-    emu.w32(enabled, 1)
-    emu.call(0x33c80, eax=widget)  # Toggle the fitted MASC off.
+    dos_equipment_toggle(emu, 5000, 1)
     return dos_critical_layout(emu, 5000)
 
 
@@ -206,6 +214,21 @@ def port_executioner_masc(binary, game):
     events = f'2:m 297 441;{chassis};17:m 65 412;18:c;21:m 70 213;22:c;26:m 455 102;27:c'
     mek = port_edit(binary, game, 'exe00std', events, save_frame=34)
     return saved_critical_layout(mek, 5000)
+
+
+def dos_horned_owl_actuator(emu, meks):
+    dos_masses(emu, meks, 'prg00std')
+    dos_equipment_toggle(emu, 5451, 0)  # Add a right hand actuator.
+    dos_assign_critical(emu, 1)  # Move the displaced Ferro-Fibrous into Right Torso.
+    return dos_critical_layout(emu, 9000)
+
+
+def port_horned_owl_actuator(binary, game):
+    chassis = ';'.join(f'{3 + 2 * k}:c' for k in range(11))  # Timber Wolf -> Horned Owl.
+    events = (f'2:m 181 441;{chassis};26:m 65 412;27:c;30:m 70 213;31:c;34:m 455 123;35:c;'
+              '38:m 70 266;39:c;42:m 269 283;43:c;46:m 455 90;47:c')
+    mek = port_edit(binary, game, 'prg00std', events, save_frame=50)
+    return saved_critical_layout(mek, 9000)
 
 
 def main():
@@ -269,6 +292,7 @@ def main():
             ('Raven slower engine', dos_raven_sinks, port_raven_sinks),
             ('Jenner IIC jump jet deletion', dos_jenner_jets, port_jenner_jets),
             ('Executioner MASC removal', dos_executioner_masc, port_executioner_masc),
+            ('Horned Owl right hand actuator', dos_horned_owl_actuator, port_horned_owl_actuator),
         ):
             expected = dos_edit(emu, meks)
             try:
