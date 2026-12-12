@@ -5318,6 +5318,11 @@ int msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance)
 
 /* ---------------- terrain (collision types 0 and 5) ---------------- */
 struct cobj; struct cpoly; struct qnode;
+typedef struct { int first, count; } face_range;
+typedef struct {
+    int mesh, count;
+    face_range *faces;
+} scenery_hull;
 typedef struct { float minx, maxx, minz, maxz, top; } box_t;
 typedef struct { int *idx; int n, cap; } cell_t;
 typedef struct {
@@ -5335,6 +5340,7 @@ typedef struct {
      * quadtrees, the fixed entries per 50 m cell */
     struct cobj *co; int nco;
     struct cpoly *cp; int ncp, capcp;
+    scenery_hull *scenery;   /* associated with world part indices */
     struct qnode *qn; int nqn, capqn;
     int *qidx; int nqidx, capqidx;
     cell_t *ccell;
@@ -5354,6 +5360,8 @@ static void terrain_free(terrain_t *t)
     free(t->thing_of); free(t->stamp);
     for (i = 0; t->ccell && i < t->gw * t->gh; i++) free(t->ccell[i].idx);
     free(t->ccell); free(t->co); free(t->cp); free(t->qn); free(t->qidx);
+    for (i = 0; t->scenery && i < t->nparts; i++) free(t->scenery[i].faces);
+    free(t->scenery);
     free(t->mov); free(t->mov_box); free(t);
 }
 
@@ -5438,9 +5446,8 @@ typedef struct qnode { float r[6]; int ch[4]; int np, p0; } qnode_t;   /* r: x0 
 typedef struct cobj { int part, type, moving; float box[6], sph[4], lsph[4]; int p0, np, root; } cobj_t;
 
 /* the engine's normal of polygon pg of part wp (world), 0 when degenerate */
-static int eng_poly_normal(const mech3d_part *wp, const wtb_poly *pg, float nw[3])
+static int eng_poly_normal(const mech3d_part *wp, const wtb_object *o, const wtb_poly *pg, float nw[3])
 {
-    const wtb_object *o = &wp->model.objects[0];
     int j;
     if (pg->has_normal) {
         wtb_vertex nv;
@@ -5536,14 +5543,14 @@ static void dos_poly_normal(const int32_t (*V)[3], int n, int32_t out[3])
 }
 
 /* a part's polygons as engine faces (world vertices, normal, extent) */
-static void cpoly_fill(cpoly_t *c, const mech3d_part *wp, const wtb_poly *pg, const float nrm[3])
+static void cpoly_fill(cpoly_t *c, const mech3d_part *wp, const wtb_object *o, const wtb_poly *pg, const float nrm[3])
 {
     int j, a;
     int32_t iv[WTB_MAX_POLY_VERTS][3];
     c->n = pg->n > WTB_MAX_POLY_VERTS ? WTB_MAX_POLY_VERTS : pg->n;
     for (a = 0; a < 3; a++) { c->mn[a] = 3.4e38f; c->mx[a] = -3.4e38f; c->nrm[a] = nrm[a]; }
     for (j = 0; j < c->n; j++) {
-        part_vertex(wp, &wp->model.objects[0].verts[pg->idx[j]], c->v[j]);
+        part_vertex(wp, &o->verts[pg->idx[j]], c->v[j]);
         for (a = 0; a < 3; a++) { if (c->v[j][a] < c->mn[a]) c->mn[a] = c->v[j][a]; if (c->v[j][a] > c->mx[a]) c->mx[a] = c->v[j][a]; }
         for (a = 0; a < 3; a++) iv[j][a] = (int32_t)lrintf(c->v[j][a]);
     }
@@ -5654,12 +5661,44 @@ static int qt_child(terrain_t *t, const cobj_t *o, int parent, int b)
 
 static void qt_faces_update(terrain_t *t, const cobj_t *c, const mech3d_part *part)
 {
+    const wtb_object *object = &part->model.objects[0];
     for (int k = 0; k < c->np; k++) {
         cpoly_t *face = &t->cp[c->p0 + k];
-        const wtb_poly *poly = &part->model.objects[0].polys[face->poly];
+        const wtb_poly *poly = &object->polys[face->poly];
         float normal[3];
-        if (eng_poly_normal(part, poly, normal)) cpoly_fill(face, part, poly, normal);
+        if (eng_poly_normal(part, object, poly, normal)) cpoly_fill(face, part, object, poly, normal);
     }
+}
+
+static face_range cache_collision_faces(terrain_t *t, const mech3d_part *part, const wtb_object *object)
+{
+    const int first = t->ncp;
+    for (int k = 0; k < object->poly_count; k++) {
+        const wtb_poly *poly = &object->polys[k];
+        float normal[3];
+        if (poly->n < 3 || !eng_poly_normal(part, object, poly, normal)) continue;
+        if (t->ncp == t->capcp) {
+            const int cap = t->capcp ? t->capcp * 2 : 1024;
+            cpoly_t *faces = realloc(t->cp, (size_t)cap * sizeof *faces);
+            if (!faces) break;
+            t->cp = faces;
+            t->capcp = cap;
+        }
+        cpoly_t *face = &t->cp[t->ncp++];
+        face->poly = k;
+        cpoly_fill(face, part, object, poly, normal);
+    }
+    return (face_range){first, t->ncp - first};
+}
+
+/* 0x3d8b5 installs the new mesh only after the renderer visits the object.
+ * Type 7's segment handler (0x1f310) uses that mesh on subsequent rays. */
+void msim_dos_scenery_lod(msim *s, int part, int mesh)
+{
+    terrain_t *t = s->terrain;
+    if (!t || !t->scenery || part < 0 || part >= t->nparts) return;
+    scenery_hull *hull = &t->scenery[part];
+    if (mesh >= 0 && mesh < hull->count) hull->mesh = mesh;
 }
 
 static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
@@ -5673,7 +5712,22 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         cobj_t *c;
         float bmn[3] = {3.4e38f, 3.4e38f, 3.4e38f}, bmx[3] = {-3.4e38f, -3.4e38f, -3.4e38f}, lmn[3] = {3.4e38f, 3.4e38f, 3.4e38f}, lmx[3] = {-3.4e38f, -3.4e38f, -3.4e38f}, r2 = 0, l2 = 0;
         if (p->coll < 0 || p->coll > 9 || p->coll == 4 || p->hidden || p->model.object_count < 1 || p->model.objects[0].vert_count < 1) continue;
-        o = &p->model.objects[0];
+        int first = 0;
+        if (p->coll == 7 && p->model.object_count > 1) {
+            first = wtb_dos_lod_first(&p->model);
+            if (p->model.objects[first].dos_lod < 0) first = 0;
+            else {
+                if (!t->scenery) t->scenery = calloc((size_t)w->part_count, sizeof *t->scenery);
+                if (t->scenery) {
+                    scenery_hull *hull = &t->scenery[i];
+                    hull->mesh = first;
+                    hull->count = p->model.object_count;
+                    if (!p->moving) hull->faces = calloc((size_t)hull->count, sizeof *hull->faces);
+                }
+            }
+        }
+        o = &p->model.objects[first];
+        if (o->vert_count < 1) continue;
         c = &t->co[t->nco];
         memset(c, 0, sizeof *c);
         c->part = i; c->type = p->coll; c->moving = p->moving; c->root = -1;
@@ -5709,21 +5763,16 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
             tree_part = &local;
         }
         if ((!c->moving || c->type == 5) && (c->type == 2 || c->type == 5 || c->type == 7)) {
-            c->p0 = t->ncp;
-            for (k = 0; k < o->poly_count; k++) {
-                const wtb_poly *pg = &o->polys[k];
-                float nrm[3];
-                if (pg->n < 3 || !eng_poly_normal(tree_part, pg, nrm)) continue;
-                if (t->ncp == t->capcp) {
-                    cpoly_t *q = realloc(t->cp, (size_t)(t->capcp ? t->capcp * 2 : 1024) * sizeof *q);
-                    if (!q) break;
-                    t->cp = q; t->capcp = t->capcp ? t->capcp * 2 : 1024;
+            const face_range base = cache_collision_faces(t, tree_part, o);
+            c->p0 = base.first;
+            c->np = base.count;
+            scenery_hull *hull = t->scenery ? &t->scenery[i] : NULL;
+            if (hull && hull->faces) {
+                for (int mesh = 0; mesh < hull->count; mesh++) {
+                    hull->faces[mesh] = mesh == first ? base
+                                      : cache_collision_faces(t, p, &p->model.objects[mesh]);
                 }
-                cpoly_t *face = &t->cp[t->ncp++];
-                face->poly = k;
-                cpoly_fill(face, tree_part, pg, nrm);
             }
-            c->np = t->ncp - c->p0;
         }
         if (c->type == 5 && (c->root = qt_new(t)) >= 0) {
             const int root = c->root;
@@ -5757,7 +5806,7 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         const float *box = c->root >= 0 ? t->qn[c->root].r : c->box;
         const int sphere_only = c->type == 3 || c->type == 6 || c->type == 8 || c->type == 9;
         float limits[4] = {box[0], box[1], box[4], box[5]};
-        if (sphere_only) {
+        if (sphere_only || (t->scenery && t->scenery[c->part].count)) {
             int32_t centre[3];
             const int32_t radius = dos_piece_sphere(&w->parts[c->part], centre);
             const float x = radius ? (float)centre[0] : c->sph[0];
@@ -6140,19 +6189,21 @@ static int cobj_seg(const msim *s, const cobj_t *c, const float box[6], const fl
     }
     case 2: case 7: {   /* 0x1000d7b0: the first face crossed, in polygon order */
         int k;
+        const scenery_hull *hull = t->scenery ? &t->scenery[c->part] : NULL;
         if (c->moving) {   /* where the path task has it now */
             const mech3d_part *p = &s->world->parts[c->part];
-            const wtb_object *o = &p->model.objects[0];
+            const wtb_object *o = &p->model.objects[hull ? hull->mesh : 0];
             for (k = 0; k < o->poly_count; k++) {
                 cpoly_t cp;
                 float nrm[3];
-                if (o->polys[k].n < 3 || !eng_poly_normal(p, &o->polys[k], nrm)) continue;
-                cpoly_fill(&cp, p, &o->polys[k], nrm);
+                if (o->polys[k].n < 3 || !eng_poly_normal(p, o, &o->polys[k], nrm)) continue;
+                cpoly_fill(&cp, p, o, &o->polys[k], nrm);
                 if (eseg_poly(&cp, g, n)) return 1;
             }
             return 0;
         }
-        for (k = 0; k < c->np; k++) if (eseg_poly(&t->cp[c->p0 + k], g, n)) return 1;
+        const face_range faces = hull && hull->faces ? hull->faces[hull->mesh] : (face_range){c->p0, c->np};
+        for (k = 0; k < faces.count; k++) if (eseg_poly(&t->cp[faces.first + k], g, n)) return 1;
         return 0;
     }
     case 5:   /* GBL 0x1f1c0 tests the original quadtree bounds and the current world faces. */
@@ -7011,8 +7062,16 @@ void msim_set_world(msim *s, const mech3d *world)
         s->paths = s->arch && s->scene[0] ? world3d_paths_load(s->arch, s->scene, (mech3d *)world) : NULL;
         buildings_init(s, world);
     }
-    terrain_free((terrain_t *)s->terrain);
-    s->terrain = terrain_build(world, s->clist_seq, s->clist_seq_n);
+    terrain_t *old_terrain = s->terrain;
+    terrain_t *new_terrain = terrain_build(world, s->clist_seq, s->clist_seq_n);
+    s->terrain = new_terrain;
+    if (s->world == world && old_terrain && new_terrain &&
+        old_terrain->scenery && new_terrain->scenery && old_terrain->nparts == new_terrain->nparts) {
+        for (int part = 0; part < new_terrain->nparts; part++)
+            if (old_terrain->scenery[part].count)
+                msim_dos_scenery_lod(s, part, old_terrain->scenery[part].mesh);
+    }
+    terrain_free(old_terrain);
     if (getenv("MW2_CLIST_TRACE") && s->terrain && ((terrain_t *)s->terrain)->nco > 0) {   /* TEST ONLY: the list's head */
         const terrain_t *tt = (const terrain_t *)s->terrain;
         int q;

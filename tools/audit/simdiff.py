@@ -596,6 +596,56 @@ def shot_terrain(rep, rnd, n):
                 rep.check(t == expected, f'moving={moving}, type={kind}, back={back}, shot={projectile}: DOS {expected}, port {t}')
 
 @test
+def scenery_lod_contact(rep, rnd, n):
+    """GBL 0x3d830 installs the authored mesh that the type 7 handler 0x1f310 uses."""
+    e = gblemu.Emu()
+    camera, obj, seg = e.alloc(0xbc), e.alloc(0x78), e.alloc(0x38)
+    first, last = (e.alloc(0x18 + 4 * 0x2c + 0x44) for _ in range(2))
+    e.w32(0xa795c, camera)
+    e.w32(obj + 0x1c, first)
+    e.w32(first + 0xc, last)
+    e.call(0x3b630)
+    for mesh, distance in ((first, 1), (last, 1000)):
+        e.w32(mesh, distance)
+        e.w16(mesh + 4, 4)
+        e.w16(mesh + 6, 1)
+        e.w32(mesh + 8, 0x18 + 4 * 0x2c)
+        polygon = mesh + e.r32(mesh + 8)
+        e.w16(polygon + 2, 4)
+        e.w32(polygon + 4, 0x40)
+        for v in range(4):
+            e.w8(polygon + 0x40 + v, v)
+    e.stub(0x3ec8e)
+    I2 = ctypes.c_int32 * 2
+    run = lib('msim').shim_scenery_lod
+    run.argtypes = (I2, I2, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_int32)
+    for _ in range(n * 4):
+        heights = [rnd.randint(700, 1500), rnd.randint(1750, 2200)]
+        sizes = [rnd.randint(25, 225), rnd.randint(250, 350)]
+        scale = rnd.randint(32768, 262144)
+        threshold = (1000 * scale + 32768) >> 16
+        depth = threshold + rnd.choice((-1, 0, 1, 100, -100))
+        x = rnd.randint(-400, 400)
+        for mesh, height, size in zip((last, first), heights, sizes):
+            for v, (vx, vz) in enumerate(((-size, -size), (size, -size), (size, size), (-size, size))):
+                for axis, value in enumerate((vx, height, vz)):
+                    e.w32(mesh + 0x18 + v * 0x2c + axis * 4, value)
+                    e.w32(mesh + 0x18 + v * 0x2c + 0xc + axis * 4, value)
+            e.call(0x38b30, eax=mesh + e.r32(mesh + 8), edx=mesh + 0x18)
+        e.w32(camera + 0xb8, scale)
+        e.call(0x3d830, eax=obj, edx=depth)
+        for axis, (start, end) in enumerate(((x, x), (2500, 250), (0, 0))):
+            for offset, value in ((0, start), (12, end), (24, end - start)):
+                e.w32(seg + axis * 4 + offset, value)
+        e.w32(seg + 0x34, 0)
+        e.call(0x1dbb0, eax=seg)
+        expected = e.rs32(seg + 0x10) if e.call(0x1f310, eax=obj, edx=seg) else -1
+        for moving, rebuild in ((0, 0), (1, 0), (0, 1)):
+            actual = run(I2(*heights), I2(*sizes), depth, scale, moving, rebuild, x)
+            rep.check(actual == expected,
+                      f'camera {depth}, threshold {threshold}, ray x {x}, moving {moving}, rebuild {rebuild}: DOS {expected}, port {actual}')
+
+@test
 def projectile_scenery(rep, rnd, n):
     """GBL 0x1c640 chooses the first nearest clipped box or sphere in the collision list."""
     from unicorn.x86_const import UC_X86_REG_FPCW

@@ -551,6 +551,39 @@ float shim_shot_terrain(int moving, int type, int from_back, int projectile)
     return shot_objects(&s, start, delta, &t, &hit_part, 1, NULL) && hit_part == 0 ? t : -1;
 }
 
+int32_t shim_scenery_lod(const int32_t height[2], const int32_t size[2], int32_t depth,
+                          int32_t scale, int moving, int rebuild, int32_t x)
+{
+    wtb_vertex vertices[2][4] = {0};
+    wtb_poly polygons[2] = {{.n = 4, .idx = {0, 1, 2, 3}}, {.n = 4, .idx = {0, 1, 2, 3}}};
+    wtb_object objects[2] = {
+        {.vert_count = 4, .poly_count = 1, .verts = vertices[0], .polys = &polygons[0], .dos_lod = 1000},
+        {.vert_count = 4, .poly_count = 1, .verts = vertices[1], .polys = &polygons[1], .dos_lod = 1}
+    };
+    for (int model = 0; model < 2; model++) {
+        for (int v = 0; v < 4; v++) {
+            vertices[model][v].x = v == 0 || v == 3 ? -size[model] : size[model];
+            vertices[model][v].y = height[model];
+            vertices[model][v].z = v < 2 ? -size[model] : size[model];
+        }
+    }
+    mech3d_part part = {.coll = 7, .moving = moving, .model = {.objects = objects, .object_count = 2}};
+    const mech3d world = {.parts = &part, .part_count = 1};
+    msim s = {0};
+    msim_set_world(&s, &world);
+    const int first = wtb_dos_lod_first(&part.model);
+    msim_dos_scenery_lod(&s, 0, wtb_dos_lod_at(&part.model, first, depth, scale));
+    if (rebuild) msim_set_world(&s, &world);
+    const terrain_t *terrain = s.terrain;
+    const float start[3] = {(float)x, 2500, 0}, end[3] = {(float)x, 250, 0};
+    float normal[3];
+    eseg_t segment;
+    eseg_set(&segment, start, end);
+    const int hit = terrain && terrain->nco && cobj_seg(&s, &terrain->co[0], NULL, NULL, 0, &segment, normal);
+    msim_free(&s);
+    return hit ? (int32_t)lrintf(segment.e[1]) : -1;
+}
+
 int shim_projectile_scenery(const int32_t start[3], const int32_t delta[3],
                            const int32_t objects[4][11], int count, int mode, int32_t contact[3])
 {
