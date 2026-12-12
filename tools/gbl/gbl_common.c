@@ -909,18 +909,18 @@ static int ed_has_actuator(const medit *e, int arm, int hand)
     return 0;
 }
 static int ed_single(uint16_t id);
-/* assign the selected pool item into location loc (FUN_0002ae40): the whole item into the location's first free slots,
- * not necessarily together; ammo bins one at a time. Returns 1 placed, -1 not enough free slots, -2 jump jets outside
- * the torso / legs (0x2fbad) */
-static int ed_assign(medit *e, int loc, int s)
+/* Assign the entire pool item to the location's first free slots (0x338b0).
+ * Returns 1 if placed, -1 for insufficient space, -2 for invalid jump jet
+ * placement, or -3 for invalid Arrow IV placement. */
+static int ed_assign(medit *e, int loc)
 {
     mek_loc *l = &e->d.loc[loc];
     uint16_t id;
     int n, k, need, nfree = 0;
-    (void)s;
     if (e->sel_pool < 0 || e->sel_pool >= e->npool) return 0;
     id = e->pool[e->sel_pool];
-    if (id >= 7000 && id < 8000 && (loc == 0 || loc == 4 || loc == 5)) return -2;
+    if (id >= 7000 && id < 8000 && (loc == MEK_HEAD || loc == MEK_RA || loc == MEK_LA)) return -2;
+    if (id / 100 == 34 && (loc == MEK_HEAD || loc == MEK_CT || loc == MEK_RL || loc == MEK_LL)) return -3;
     for (n = 0, k = 0; k < e->npool; k++) if (e->pool[k] == id) n++;
     need = id >= 10000 ? 1 : n;
     for (k = 0; k < l->slot_count; k++) if (!l->slots[k]) nfree++;

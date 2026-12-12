@@ -702,9 +702,10 @@ static void gl_cust_click(int x, int y, int double_click)
                 seen++;
             }
             if (y >= 86 && e->sel_pool >= 0 && e->sel_pool < e->npool) {
-                int r2 = ed_assign(e, e->crit_loc, 0);
+                int r2 = ed_assign(e, e->crit_loc);
                 if (r2 == -1) gbl_frame_dialog("Insufficient criticals|for item placement.#Ok", 0);
                 if (r2 == -2) gbl_frame_dialog("Jump Jets may only|be assigned to torso|or leg sections.#Ok", 0);
+                if (r2 == -3) gbl_frame_dialog("Arrow IV may only|be assigned to left/right torso|or arm sections.#Ok", 0);
                 e->sel_pool = -1;
             }
         }
