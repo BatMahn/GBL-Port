@@ -167,6 +167,23 @@ def dos_assign_critical(emu, location):
     emu.call(0x338b0, eax=emu.alloc(40))  # Assign the first unassigned critical.
 
 
+def dos_naga_arrow(emu, meks):
+    dos_masses(emu, meks, 'nga01std')
+    emu.w32(704380, 4)  # Right Arm.
+    row = emu.alloc(40)
+    emu.w32(row + 36, 2)
+    emu.call(0x33a10, eax=row)  # Unassign the fitted Arrow IV.
+    dos_assign_critical(emu, 1)  # Start at the Right Torso and continue into the Right Arm.
+    return dos_critical_layout(emu, 3400)
+
+
+def port_naga_arrow(binary, game):
+    events = ('2:m 297 441;3:c;5:c;8:m 459 441;9:c;12:m 65 412;13:c;16:m 65 266;17:c;'
+              '20:m 244 291;21:c;24:m 233 104;25:c;28:m 269 283;29:c;32:m 455 90;33:c')
+    mek = port_edit(binary, game, 'nga00std', events, save_frame=37)
+    return saved_critical_layout(mek, 3400)
+
+
 def dos_raven_sinks(emu, meks):
     dos_masses(emu, meks, 'rvn00std')
     emu.call(0x311b0)  # Engine Slower.
@@ -309,6 +326,7 @@ def main():
             ('Jenner IIC jump jet deletion', dos_jenner_jets, port_jenner_jets),
             ('Executioner MASC removal', dos_executioner_masc, port_executioner_masc),
             ('Horned Owl right hand actuator', dos_horned_owl_actuator, port_horned_owl_actuator),
+            ('Naga Arrow IV reassignment', dos_naga_arrow, port_naga_arrow),
         ):
             expected = dos_edit(emu, meks)
             try:

@@ -966,23 +966,53 @@ static int ed_has_actuator(const medit *e, int arm, int hand)
     return 0;
 }
 /* Assign the entire pool item to the location's first free slots (0x338b0).
+ * Arrow IV may continue into the adjacent section on the same side (0x2ea30).
  * Returns 1 if placed, -1 for insufficient space, -2 for invalid jump jet
  * placement, or -3 for invalid Arrow IV placement. */
 static int ed_assign(medit *e, int loc)
 {
-    mek_loc *l = &e->d.loc[loc];
-    uint16_t id;
-    int n, k, need, nfree = 0;
+    int targets[2] = {loc}, target_count = 1;
+    int slots_needed = 0, slots_free = 0;
     if (e->sel_pool < 0 || e->sel_pool >= e->npool) return 0;
-    id = e->pool[e->sel_pool];
+    const uint16_t id = e->pool[e->sel_pool];
     if (id >= 7000 && id < 8000 && (loc == MEK_HEAD || loc == MEK_RA || loc == MEK_LA)) return -2;
-    if (id / 100 == 34 && (loc == MEK_HEAD || loc == MEK_CT || loc == MEK_RL || loc == MEK_LL)) return -3;
-    for (n = 0, k = 0; k < e->npool; k++) if (e->pool[k] == id) n++;
-    need = id >= 10000 ? 1 : n;
-    for (k = 0; k < l->slot_count; k++) if (!l->slots[k]) nfree++;
-    if (nfree < need) return -1;
-    for (k = 0, n = 0; k < l->slot_count && n < need; k++) if (!l->slots[k]) { l->slots[k] = id; n++; }
-    for (k = 0; k < need; k++) { int j; for (j = 0; j < e->npool; j++) if (e->pool[j] == id) { memmove(e->pool + j, e->pool + j + 1, (size_t)(e->npool - j - 1) * 2); e->npool--; break; } }
+    if (id / 100 == 34) {
+        switch (loc) {
+        case MEK_RT: targets[1] = MEK_RA; break;
+        case MEK_LT: targets[1] = MEK_LA; break;
+        case MEK_RA: targets[1] = MEK_RT; break;
+        case MEK_LA: targets[1] = MEK_LT; break;
+        default: return -3;
+        }
+        target_count = 2;
+    }
+    for (int k = 0; k < e->npool; k++)
+        if (e->pool[k] == id) slots_needed++;
+    if (id >= 10000) slots_needed = 1;
+    for (int t = 0; t < target_count; t++) {
+        const mek_loc *section = &e->d.loc[targets[t]];
+        for (int slot = 0; slot < section->slot_count; slot++)
+            if (!section->slots[slot]) slots_free++;
+    }
+    if (slots_free < slots_needed) return -1;
+    int remaining = slots_needed;
+    for (int t = 0; t < target_count; t++) {
+        mek_loc *section = &e->d.loc[targets[t]];
+        for (int slot = 0; slot < section->slot_count && remaining; slot++) {
+            if (section->slots[slot]) continue;
+            section->slots[slot] = id;
+            remaining--;
+        }
+    }
+    for (int k = 0; k < e->npool && slots_needed; ) {
+        if (e->pool[k] != id) {
+            k++;
+            continue;
+        }
+        memmove(e->pool + k, e->pool + k + 1, (size_t)(e->npool - k - 1) * sizeof e->pool[0]);
+        e->npool--;
+        slots_needed--;
+    }
     if (e->sel_pool >= e->npool) e->sel_pool = e->npool - 1;
     return 1;
 }
