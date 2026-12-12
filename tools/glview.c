@@ -1776,6 +1776,49 @@ static void sat_lods(const float cam[3], float b8, int out[65])
         else out[i] = d >= t2 ? 3 : 2;
     }
 }
+static int debris_pose(const msim_debris *d, const mech3d_part pool[PROJ_SLOTS], mech3d_part *part)
+{
+    if (d->kind < 2) {
+        if (!g_proj_ok) return 0;
+        *part = pool[7 + d->kind];
+    } else {
+        const mech3d *model = d->kind == 2 ? msim_debris_model(&g_sim, d) : g_sim.world;
+        if (!model || d->part < 0 || d->part >= model->part_count) return 0;
+        *part = model->parts[d->part];
+        if (d->kind == 2) part->dos_pit = 0;
+        else { part->hidden = 0; part->moving = 0; }
+    }
+    if (part->model.object_count < 1) return 0;
+    for (int axis = 0; axis < 3; axis++) part->pos[axis] = (int32_t)d->p[axis];
+    part->has_rot = 1;
+    msim_debris_rotation(d, part->rot);
+    part->group = 0;
+    return 1;
+}
+
+static void sat_debris(satmap *map)
+{
+    static mech3d_part parts[MSIM_MAX_DEBRIS];
+    for (int i = 0; i < g_sim.debris_count; i++) {
+        const msim_debris *d = &g_sim.debris[i];
+        mech3d_part *part = &parts[i];
+        if (!debris_pose(d, g_proj, part)) continue;
+        int64_t link;
+        if (d->kind < 2) {
+            /* Stock CHUNKER1 / CHUNKER2 are XPLO objects, class 0x20 (0x50410). */
+            part->objtype = 0x20;
+            link = d->dos_link << 8;
+        } else if (d->kind == 2) {
+            /* The detach routine 0x2b972 reclassifies the piece as 0x50. */
+            part->objtype = 0x50;
+            part->facing = 0;
+            const int64_t unit = d->actor < 0 ? g_ulink_pl : d->actor < 64 ? g_ulink[d->actor] : 0;
+            link = (unit << 8) + d->part;
+        } else link = dos_link_world(d->part);
+        satmap_part(map, part, SATMAP_WORLD, 2, link);
+    }
+}
+
 static const texture *sat_texture(int slot)
 {
     const int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
@@ -1888,6 +1931,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
         }
     }
     sat_effects(g_sat);
+    sat_debris(g_sat);
     satmap_paint(g_sat, g_sat_pix, 0xef, sat_texture); /* DAT_000a77ec: the ground colour */
     if (!pl_out)   /* 0x120c0: the wedge at the torso's bearing (heading + twist), colour [11] = 1 */
         satmap_wedge(g_sat, g_sat_pix, (int32_t)lrintf((g_pl.heading + g_pl.twist) * 65536.0f), zoom, 1);
@@ -7911,12 +7955,9 @@ int main(int argc, char **argv)
                 for (k = 0; all.parts && g_proj_ok && k < g_sim.debris_count; k++) {   /* debris: tumbling chunks */
                     const msim_debris *d = &g_sim.debris[k];
                     mech3d_part pp;
-                    if (d->kind == 3) { if (!g_sim.world || d->part >= g_sim.world->part_count) continue; pp = g_sim.world->parts[d->part]; pp.hidden = 0; pp.moving = 0; }
-                    else if (d->kind < 2) pp = projm[7 + d->kind];
+                    if (!debris_pose(d, projm, &pp)) continue;
                     if (d->kind == 2) {   /* TEXTURES TITANIUM: the Titanium mech's own piece */
                         const mech3d *model = msim_debris_model(&g_sim, d);
-                        pp = model->parts[d->part];
-                        pp.dos_pit = 0;
                         if (d->actor >= 0 && g_actors[d->actor].mech.part_count > 0)
                             pp.no_insignia = g_actors[d->actor].mech.parts[0].no_insignia;
                         const mech3d_part *tp = ti_debris_part(d->actor < 0 ? 64 : d->actor, model, d->part);
@@ -7927,11 +7968,7 @@ int main(int argc, char **argv)
                         }
                     }
                     if (pp.model.object_count < 1) continue;
-                    pp.pos[0] = (int32_t)d->p[0]; pp.pos[1] = (int32_t)d->p[1]; pp.pos[2] = (int32_t)d->p[2];
-                    pp.has_rot = 1;
-                    msim_debris_rotation(d, pp.rot);
                     if (d->kind < 2 && tipool) { static int said; if (!said) { said = 1; printf("titanium: debris chunk drawn as pool model %s\n", pp.model_name); } }
-                    pp.group = 0;
                     pp.dos_link = d->kind == 3 ? dos_link_world(d->part) : ((int64_t)1 << 40) + ((int64_t)k << 8);
                     all.parts[all.part_count++] = pp;
                 }

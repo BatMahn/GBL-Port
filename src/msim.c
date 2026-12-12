@@ -1556,6 +1556,7 @@ static void spawn_debris(msim *s, int count, const float p[3])
             s->debris_count--;
             break;
         }
+        d->dos_link = ++s->clist_next;
         count--;
     }
 }

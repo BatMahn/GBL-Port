@@ -33,6 +33,7 @@ typedef struct {
     int32_t hp;              /* detached hull damage in 16.16, zero still intact */
     int32_t sphere[4];       /* local bounding sphere for ground contact and detached-part hits */
     int32_t rotation[9];     /* current DOS 2.29 orientation */
+    int64_t dos_link;        /* XPLO chunks are put at the head of the DOS object list */
 } msim_debris;
 
 void msim_debris_rotation(const msim_debris *debris, float rotation[9]);
