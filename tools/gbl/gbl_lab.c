@@ -632,7 +632,7 @@ static void gl_cust_click(int x, int y, int double_click)
             if (y >= 163 && y < 174 && r + (int)e->d.tonnage <= 400) { e->d.walk_mp++; ed_sync_sinks(e); }   /* FASTER */
             if (y >= 174 && y < 185 && e->d.walk_mp > 1) {                                                 /* SLOWER */
                 e->d.walk_mp--;
-                while (e->d.jump_mp > e->d.walk_mp) { int kk; e->d.jump_mp--; for (kk = 98; kk >= 1; kk--) if (ed_count(e, (uint16_t)(7000 + kk))) { ed_remove(e, (uint16_t)(7000 + kk), 1); break; } }
+                while (e->d.jump_mp > e->d.walk_mp) ed_del_jump_jet(e);
                 ed_sync_sinks(e);
             }
         } else if (pg == 3) {
@@ -641,8 +641,11 @@ static void gl_cust_click(int x, int y, int double_click)
             if (y >= 130 && y < 141) { e->d.heat_sinking += (uint32_t)per; ed_sync_sinks(e); }
             if (y >= 141 && y < 152 && (int)e->d.heat_sinking / per > 10) { e->d.heat_sinking -= (uint32_t)per; ed_sync_sinks(e); }
         } else if (pg == 4) {
-            if (y >= 119 && y < 130 && e->d.jump_mp < e->d.walk_mp) { e->d.jump_mp++; ed_pool_add(e, ed_free_id(e, 7000), 1); }
-            if (y >= 130 && y < 141 && e->d.jump_mp > 0) { int kk; e->d.jump_mp--; for (kk = 98; kk >= 1; kk--) if (ed_count(e, (uint16_t)(7000 + kk))) { ed_remove(e, (uint16_t)(7000 + kk), 1); break; } }
+            if (y >= 119 && y < 130 && e->d.jump_mp < e->d.walk_mp) {
+                e->d.jump_mp++;
+                ed_pool_add(e, (uint16_t)(7000 + e->d.jump_mp), 1);
+            }
+            if (y >= 130 && y < 141) ed_del_jump_jet(e);
         } else if (pg == 5 && y >= 86 && y < 97) {
             if (ed_endo(e)) { for (k = 1; k < 50; k++) ed_remove(e, (uint16_t)(8000 + k), 9); }
             else for (k = 0; k < 7; k++) ed_pool_add(e, (uint16_t)(8001 + k), 1);

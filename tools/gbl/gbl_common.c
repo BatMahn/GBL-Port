@@ -676,12 +676,6 @@ static int ed_has_base(const medit *e, int base)   /* any slot with an id in bas
     for (k = 1; k < 50; k++) if (ed_count(e, (uint16_t)(base + k))) return 1;
     return 0;
 }
-static uint16_t ed_free_id(const medit *e, int base)
-{
-    int k;
-    for (k = 1; k < 99; k++) if (!ed_count(e, (uint16_t)(base + k))) return (uint16_t)(base + k);
-    return (uint16_t)(base + 99);
-}
 static void ed_pool_add(medit *e, uint16_t id, int n) { while (n-- > 0 && e->npool < 128) e->pool[e->npool++] = id; }
 static int ed_remove(medit *e, uint16_t id, int n)   /* n slots of id: the pool first, then the 'Mech; returns how many */
 {
@@ -748,6 +742,15 @@ static void ed_sync_sinks(medit *e)
     for (int k = e->external_sinks; k > need; k--) ed_remove(e, (uint16_t)(6000 + k), 9);
     for (int k = e->external_sinks + 1; k <= need; k++) ed_pool_add(e, (uint16_t)(6000 + k), per);
     e->external_sinks = need;
+}
+
+static void ed_del_jump_jet(medit *e)
+{
+    /* DOS deletes the count's numbered jet, even with gaps in the design
+     * (0x31bd0 and the engine's speed callbacks). */
+    if (!e->d.jump_mp) return;
+    ed_remove(e, (uint16_t)(7000 + e->d.jump_mp), 99);
+    e->d.jump_mp--;
 }
 
 static void ed_toggle_sink_type(medit *e)
@@ -944,7 +947,6 @@ static int ed_has_actuator(const medit *e, int arm, int hand)
     for (k = 0; k < e->d.loc[arm].slot_count; k++) if (e->d.loc[arm].slots[k] == id) return 1;
     return 0;
 }
-static int ed_single(uint16_t id);
 /* Assign the entire pool item to the location's first free slots (0x338b0).
  * Returns 1 if placed, -1 for insufficient space, -2 for invalid jump jet
  * placement, or -3 for invalid Arrow IV placement. */
@@ -966,12 +968,10 @@ static int ed_assign(medit *e, int loc)
     if (e->sel_pool >= e->npool) e->sel_pool = e->npool - 1;
     return 1;
 }
-static int ed_single(uint16_t id) { return (id >= 7000 && id < 10000) || id >= 10000; }   /* jets, Endo, Ferro, ammo */
 static void ed_unassign(medit *e, int loc, int s)
 {
     uint16_t id = e->d.loc[loc].slots[s];
     if (!ed_removable(id) || (id >= 5400 && id < 5500)) return;   /* structure; actuators belong to the EQUIPMENT page */
-    if (ed_single(id)) { e->d.loc[loc].slots[s] = 0; ed_pool_add(e, id, 1); return; }
     ed_unplace_all(e, id);
 }
 static const int DIAG_ORDER[8] = {4,5,6,7,1,3,2,0};   /* the diagram's pieces: piece p is location p */

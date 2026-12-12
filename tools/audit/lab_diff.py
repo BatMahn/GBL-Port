@@ -151,14 +151,23 @@ def port_edit(binary, game, name, events, save_frame=22):
         return (install / 'mek' / f'{name[:5]}usr.mek').read_bytes()
 
 
+def dos_critical_layout(emu, base):
+    return [(loc, slot, token) for loc in range(8) for slot in range(12)
+            if base < (token := emu.r32(0xabf80 + 48 * loc + 4 * slot)) < base + 100]
+
+
+def saved_critical_layout(mek, base):
+    return [(loc, slot, token) for loc in range(8)
+            for slot, token in enumerate(struct.unpack_from('<12H', mek, 36 + 40 * loc))
+            if base < token < base + 100]
+
+
 def dos_raven_sinks(emu, meks):
     dos_masses(emu, meks, 'rvn00std')
     emu.call(0x311b0)  # Engine Slower.
     emu.w32(0xabf7c, 3)  # Left Torso.
     emu.call(0x338b0, eax=emu.alloc(40))  # Assign the first unassigned critical.
-    slots = [(loc, slot, token) for loc in range(8) for slot in range(12)
-             if 6000 < (token := emu.r32(0xabf80 + 48 * loc + 4 * slot)) < 6100]
-    return emu.r32(0xabed0), slots
+    return emu.r32(0xabed0), dos_critical_layout(emu, 6000)
 
 
 def port_raven_sinks(binary, game):
@@ -166,10 +175,20 @@ def port_raven_sinks(binary, game):
     events = (f'2:m 297 441;{chassis};24:m 65 412;25:c;28:m 460 177;29:c;'
               '32:m 65 266;33:c;36:m 351 280;37:c;40:m 456 90;41:c')
     mek = port_edit(binary, game, 'rvn00std', events, save_frame=44)
-    slots = [(loc, slot, token) for loc in range(8)
-             for slot, token in enumerate(struct.unpack_from('<12H', mek, 36 + 40 * loc))
-             if 6000 < token < 6100]
-    return struct.unpack_from('<I', mek, 4)[0], slots
+    return struct.unpack_from('<I', mek, 4)[0], saved_critical_layout(mek, 6000)
+
+
+def dos_jenner_jets(emu, meks):
+    dos_masses(emu, meks, 'jnr00std')
+    emu.call(0x31bd0)  # Delete Jump Jet.
+    return emu.r32(0xabed8), dos_critical_layout(emu, 7000)
+
+
+def port_jenner_jets(binary, game):
+    chassis = ';'.join(f'{3 + 2 * k}:c' for k in range(10))  # Timber Wolf -> Jenner IIC.
+    events = f'2:m 181 441;{chassis};24:m 65 412;25:c;28:m 70 155;29:c;32:m 456 135;33:c'
+    mek = port_edit(binary, game, 'jnr00std', events, save_frame=38)
+    return struct.unpack_from('<I', mek, 8)[0], saved_critical_layout(mek, 7000)
 
 
 def main():
@@ -229,16 +248,20 @@ def main():
                     if dos_value != port_value:
                         print(f'{label} differs in {part} (DOS/port): {dos_value}/{port_value}')
                 bad += 1
-        expected = dos_raven_sinks(emu, meks)
-        try:
-            actual = port_raven_sinks(os.path.abspath(a.bin), a.game)
-        except (OSError, subprocess.SubprocessError) as ex:
-            ap.error(f'could not save the edited Raven after assigning one sink: {ex}')
-        if expected == actual:
-            print('Raven slower engine: saved movement and heat sink criticals match DOS')
-        else:
-            print(f'Raven slower engine differs (DOS/port): {expected}/{actual}')
-            bad += 1
+        for label, dos_edit, replay in (
+            ('Raven slower engine', dos_raven_sinks, port_raven_sinks),
+            ('Jenner IIC jump jet deletion', dos_jenner_jets, port_jenner_jets),
+        ):
+            expected = dos_edit(emu, meks)
+            try:
+                actual = replay(os.path.abspath(a.bin), a.game)
+            except (OSError, subprocess.SubprocessError) as ex:
+                ap.error(f'could not save {label}: {ex}')
+            if expected == actual:
+                print(f'{label}: saved movement and critical slots match DOS')
+            else:
+                print(f'{label} differs (DOS/port): {expected}/{actual}')
+                bad += 1
     return 1 if bad else 0
 
 
