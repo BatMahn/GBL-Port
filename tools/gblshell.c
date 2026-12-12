@@ -1586,8 +1586,9 @@ int main(int argc, char **argv)
     pil_load();
     {   /* MW2SND.CFG (0x40 bytes): +4 EFFECTS and +0x3c TRANSITIONS */
         FILE *f = dp_fopen("MW2SND.CFG", "rb");
-        uint8_t b[0x40] = {[6] = 1};   /* 1.0 in 16.16 before the file is read over it */
-        if (f) { if (fread(b, 1, 0x40, f) >= 0x40) g_transitions = b[0x3c] | b[0x3d] << 8; fclose(f); }
+        uint8_t b[0x40] = {[6] = 1, [0x3c] = 1};   /* DOS defaults before the read overlay (0x26be0) */
+        if (f) { if (fread(b, 1, sizeof b, f)) {} fclose(f); }
+        g_transitions = rd32(b + 0x3c) != 0;
         gsnd_set_effects((int32_t)rd32(b + 4));
     }
     if (mw2_development_env("GBL_LAB_DUMP")) return gl_lab_dump(mw2_development_env("GBL_LAB_DUMP"));   /* TEST ONLY */
