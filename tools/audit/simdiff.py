@@ -1692,6 +1692,61 @@ def pose_weapon_mount(rep, rnd, n):
 
 
 @test
+def dos_anim_track(rep, rnd, n):
+    """The 0x1ad20 track task carries integer position and key remainders through pauses and loops."""
+    e = gblemu.Emu()
+    owner, node, track, spec, task = (e.alloc(size) for size in (0xa0, 0x80, 0x28, 0x14, 4))
+    e.stub(0x17520)
+    e.stub(0x176b0, ret=task)
+    e.stub(0x1e6d0)  # World propagation is covered by pose_weapon_mount.
+    e.w32(task, track)
+    rate = 37
+    count = max(n, 80)
+    Frame, Result = ctypes.c_int32 * 4, ctypes.c_int32 * 7
+    step = lib('msim').shim_dos_anim_track
+    step.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.POINTER(Frame),
+                     ctypes.c_int, ctypes.POINTER(Result))
+    for loop in (0, 0x2):
+        # Walk 0-4, run 5-9. Key 2 can change to the run (continue below its
+        # 0x200 marker); key 7 can go back to walk on stop.
+        flags = ((1, 0), (0x200 | loop, 1 << 24), (0x40, 1 << 8), (4, 0xffffff00), (0x400, 0),
+                 (1, 1), (0x200 | loop, 0), (0x100, 0), (4, 0xffffff01), (0x400, 0))
+        keys = (0, 91, -73, -18, 0, 0, -89, 137, -48, 0)
+        delta = e.alloc(len(keys) * 4)
+        key_data = e.alloc(len(keys) * 8)
+        raw_deltas = struct.pack('<10i', *keys)
+        raw_keys = b''.join(struct.pack('<2I', *key) for key in flags)
+        e.write(delta, raw_deltas)
+        e.write(key_data, raw_keys)
+        e.write(spec, struct.pack('<5I', 0, len(keys), 1, delta, key_data))
+        e.write(track, struct.pack('<10I', spec, node, owner, rate, 0, 0, 0, 1, 0xffffffff, 1))
+        e.w32(owner + 0x80, 0)
+        e.w32(owner + 0x84, -1)
+        e.w32(owner + 0x94, rate)
+        e.w32(node + 0x34, 0)
+        data = struct.pack('<4i', 1, len(keys), 0, 1) + raw_deltas + raw_keys
+        frames = (Frame * count)()
+        for i, frame in enumerate(frames):
+            band = i % 80
+            req = -1 if band < 2 or band >= 63 else 1 if 8 <= band < 43 else 0
+            frame[:] = (rnd.choice((0, 3, 4, 7, 27, 41, 130)), req, (0, 1, 3)[req + 1], i % 23 == 21)
+        got = (Result * count)()
+        if step(data, len(data), rate, frames, count, got) != 0:
+            rep.check(False, 'ANIM fixture did not parse')
+            continue
+        clock = 0
+        for i, (ticks, req, gait, held) in enumerate(frames):
+            clock += ticks
+            if held: e.w8(owner + 0x80, e.r8(owner + 0x80) & ~1)
+            e.w32(owner + 0x88, req)
+            e.w32(owner + 0x8c, gait)
+            e.call(0x1ad20, eax=1, ebx=clock)
+            want = (e.r8(owner + 0x80) & 1, e.rs32(track + 0x20), e.rs32(owner + 0x84),
+                    e.rs32(track + 0x10), e.rs32(owner + 0x94), e.rs32(track + 0x14), e.rs32(node + 0x34))
+            rep.check(tuple(got[i]) == want, f'loop marker {loop}, frame {i}: DOS {want}, port {tuple(got[i])}')
+
+
+@test
 def class2_contact(rep, rnd, n):
     """GBL 0x20320 uses the authored radius, destination, and octagonal fixed-point normal."""
     e = gblemu.Emu()

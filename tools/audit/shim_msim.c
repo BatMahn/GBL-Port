@@ -925,6 +925,27 @@ int shim_pose_weapon_mount(const int32_t angles[4], const int32_t origin[3],
     return mech3d_mount_world(&model, 0, root, model.heading, mount);
 }
 
+int shim_dos_anim_track(const uint8_t *data, size_t bytes, int rate, const int32_t (*frames)[4],
+                        int count, int32_t (*result)[7])
+{
+    anim_set set;
+    anim_player player;
+    if (anim_parse(data, bytes, &set) != 0) return -1;
+    anim_player_init(&player, rate);
+    for (int i = 0; i < count; i++) {
+        if (frames[i][3]) anim_player_hold(&player);
+        anim_player_step_dos(&set, &player, frames[i][1], frames[i][2], rate, frames[i][0]);
+        result[i][0] = player.on;
+        result[i][1] = player.key;
+        result[i][2] = player.cur;
+        result[i][3] = (int32_t)player.left;
+        result[i][4] = player.dur;
+        result[i][5] = player.dos_pending[0];
+        result[i][6] = player.dos_value[0];
+    }
+    return 0;
+}
+
 int shim_class2_contact(const int32_t *before, const int32_t *after, const int32_t *centre,
                         int mover_radius, int actor_radius, const int32_t *attempted,
                         const int32_t *other, int32_t *out)

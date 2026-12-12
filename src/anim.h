@@ -30,6 +30,7 @@
 typedef struct {
     int     target, type;
     float   pose[ANIM_MAX_KEYS + 1];   /* running total at the start of each key */
+    int32_t delta[ANIM_MAX_KEYS];      /* original DOS centimetres or Q16 degrees */
 } anim_track;
 
 typedef struct {
@@ -63,6 +64,7 @@ typedef struct {
     float left, len;   /* ticks left in the key playing (track +0x14), and its length */
     float t;           /* the pose: absolute key time for anim_value / mech3d_pose */
     float off[ANIM_MAX_TRACKS];   /* the carried pose offset per track (the engine adds key deltas onto the node) */
+    int32_t dos_pending[ANIM_MAX_TRACKS], dos_value[ANIM_MAX_TRACKS];
 } anim_player;
 #define ANIM_EV_STEP 1   /* entered a key flagged 0x800 (a foot coming down: +0x80 bit 3) */
 #define ANIM_EV_SLOW 2   /* entered a key flagged 0x10 (+0x80 bit 1) */
@@ -74,5 +76,6 @@ void  anim_player_init(anim_player *p, int rate);
  * sets it again and re-reads the key time (0x1000dec0, 0x1000e600) - the key and the pose hold, the frame's time is dropped */
 void  anim_player_hold(anim_player *p);
 int   anim_player_step(const anim_set *s, anim_player *p, int req, int gait, int rate, float ticks);
+int   anim_player_step_dos(const anim_set *s, anim_player *p, int req, int gait, int rate, int ticks);
 
 #endif

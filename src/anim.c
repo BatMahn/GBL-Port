@@ -27,7 +27,8 @@ int anim_parse(const uint8_t *d, size_t len, anim_set *s)
         tr->type = rd32s(d + o + 4);
         tr->pose[0] = 0;
         for (k = 0; k < s->key_count; k++) {
-            float v = (float)rd32s(d + o + 8 + (size_t)k * 4);
+            tr->delta[k] = rd32s(d + o + 8 + (size_t)k * 4);
+            float v = (float)tr->delta[k];
             if (tr->type > 2) v /= 65536.0f;
             acc += v;
             tr->pose[k + 1] = acc;
@@ -165,7 +166,7 @@ void anim_player_hold(anim_player *p)
 {
     p->on = 0;   /* +0x80 bit 0 (DOS 0x26990 / 0x27785 the same, & 0xfe) */
 }
-int anim_player_step(const anim_set *s, anim_player *p, int req, int gait, int rate, float ticks)
+static int anim_key_step(const anim_set *s, anim_player *p, int req, int gait, int rate, float ticks, int dos)
 {
     int f, next, trans = 0, target = -1, jumped = 0, ev = 0;
     uint32_t fl;
@@ -175,8 +176,13 @@ int anim_player_step(const anim_set *s, anim_player *p, int req, int gait, int r
         p->dur = anim_key_time(gait, rate);
         return 0;
     }
-    if (p->key == -1) { carry(s, p, (int)p->t, 0); p->key = 0; p->left = 0; p->len = 0; p->cur = 0; }   /* from the first key (sequence 0) */
-    else p->left -= ticks;
+    if (p->key == -1) {
+        if (!dos) carry(s, p, (int)p->t, 0);
+        p->key = 0;
+        p->left = 0;
+        p->len = 0;
+        p->cur = 0;
+    } else p->left -= ticks;
     if (p->left > 0) {
         p->t = (float)p->key + (p->len > 0 ? 1.0f - p->left / p->len : 1.0f);
         return 0;
@@ -207,12 +213,17 @@ int anim_player_step(const anim_set *s, anim_player *p, int req, int gait, int r
         int loop = 1, b;
         if (fl & 0x4)
             for (loop = 0, b = 0; b < 4 && (int8_t)s->key_bytes[f][b] != -1; b++) if ((int8_t)s->key_bytes[f][b] == req) { loop = 1; break; }
-        if (loop) { int j = f - 1; while (j > 0 && !(s->key_flags[j] & 0x2)) j--; next = j; }
+        if (loop) {
+            int j = f - 1;
+            /* DOS 0x1b266 restarts a track when it has no loop marker. */
+            while (j >= (dos ? 0 : 1) && !(s->key_flags[j] & 0x2)) j--;
+            next = j;
+        }
     }
     if ((!jumped && (fl & 0x400)) || next >= s->key_count) { p->left = 0; next = -1; }
     if (jumped) p->cur = target;
     if (next != -1) {
-        carry(s, p, f + 1, next);
+        if (!dos) carry(s, p, f + 1, next);
         p->key = next;
         p->len = p->left;
         p->t = (float)next;
@@ -225,4 +236,36 @@ int anim_player_step(const anim_set *s, anim_player *p, int req, int gait, int r
         if (req == -1) { p->cur = -1; p->on = 0; }
     }
     return ev;
+}
+
+int anim_player_step(const anim_set *s, anim_player *p, int req, int gait, int rate, float ticks)
+{
+    return anim_key_step(s, p, req, gait, rate, ticks, 0);
+}
+
+/* DOS GBL 0x1af86 divides each track's remaining delta by its remaining
+ * time. The remainder carries into later ticks and, on overflow, the next key. */
+int anim_player_step_dos(const anim_set *s, anim_player *p, int req, int gait, int rate, int ticks)
+{
+    const int left = (int)p->left;
+    const int entering = p->on && (p->key < 0 || ticks >= left);
+    if (p->on) {
+        for (int k = 0; k < s->track_count; k++) {
+            const int32_t pending = p->dos_pending[k];
+            int32_t step = pending;
+            if (left > 0) {
+                const int32_t product = (int32_t)((uint32_t)pending * (uint32_t)ticks);
+                step = product / left;
+                if ((pending < 0 && step < pending) || (pending >= 0 && step > pending)) step = pending;
+            }
+            p->dos_value[k] = (int32_t)((uint32_t)p->dos_value[k] + (uint32_t)step);
+            p->dos_pending[k] = (int32_t)((uint32_t)pending - (uint32_t)step);
+        }
+    }
+    const int events = anim_key_step(s, p, req, gait, rate, (float)ticks, 1);
+    if (entering && p->key >= 0) {
+        for (int k = 0; k < s->track_count; k++)
+            p->dos_pending[k] = (int32_t)((uint32_t)p->dos_pending[k] + (uint32_t)s->tracks[k].delta[p->key]);
+    }
+    return events;
 }

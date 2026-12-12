@@ -722,6 +722,7 @@ static mech3d *actor_lod(int k, const mech3d *full, const char *skel, float dist
     m = &g_alod[k].m[r];
     memcpy(m->origin, full->origin, sizeof m->origin);
     m->heading = full->heading; m->twist = full->twist; m->tilt = full->tilt; m->pose_off = full->pose_off;
+    m->pose_dos = full->pose_dos;
     m->gun_pitch = full->gun_pitch;
     mech3d_pose(m, (const anim_set *)full->pose_anim, full->pose_t);
     if (full->part_count > 0)
@@ -822,6 +823,8 @@ static mech3d *ti_actor(int k, const mech3d *full, const char *skel, int repr)
     m = &g_tiact[k].m[repr];
     memcpy(m->origin, full->origin, sizeof m->origin);
     m->heading = full->heading; m->twist = full->twist; m->tilt = full->tilt;
+    m->pose_off = full->pose_off;
+    m->pose_dos = full->pose_dos;
     m->gun_pitch = full->gun_pitch;
     mech3d_pose(m, (const anim_set *)full->pose_anim, full->pose_t);
     if (full->part_count > 0)
@@ -5745,7 +5748,14 @@ static void test_dump(const char *tag)
     }
     {   /* the player's carried pose offset (anim_player_step): the largest track's, and its track */
         int q, qm = -1; float om = 0;
-        for (q = 0; q < ANIM_MAX_TRACKS; q++) if (fabsf(g_pl_ap.off[q]) > om) { om = fabsf(g_pl_ap.off[q]); qm = q; }
+        for (q = 0; q < g_pl_anim.track_count; q++) {
+            float offset = g_pl_ap.off[q];
+            if (g_pl.pose_dos) {
+                const float scale = g_pl_anim.tracks[q].type > 2 ? 65536.0f : 1.0f;
+                offset = (float)g_pl.pose_dos[q] / scale - anim_value(&g_pl_anim, q, g_pl_t);
+            }
+            if (fabsf(offset) > om) { om = fabsf(offset); qm = q; }
+        }
         printf(" poff=%.2f poff_tr=%d pseq=%d", (double)om, qm, g_pl_ap.cur);
     }
     if (getenv("MW2_WATCH_ACTOR") && g_sim_ok && g_sim.anim_pl) {   /* TEST ONLY: an actor's walk animation (idle_mech_rests) */
@@ -7199,7 +7209,9 @@ int main(int argc, char **argv)
                     /* GBL clears the animation latch after jet thrust or a fall past the centre height. */
                     g_pl_anim_held = g_sim_ok && (unit->jet_on || unit->y - unit->ground > g_sim.player_centre_h);
                     if (g_pl_anim_held) anim_player_hold(&g_pl_ap);
-                    const int ev = anim_player_step(&g_pl_anim, &g_pl_ap, g_pl_gait_request, g_pl_gait, r0, (float)g_mission_frame_ticks);
+                    const int ev = mech3d_dos_hips ?
+                        anim_player_step_dos(&g_pl_anim, &g_pl_ap, g_pl_gait_request, g_pl_gait, r0, g_mission_frame_ticks) :
+                        anim_player_step(&g_pl_anim, &g_pl_ap, g_pl_gait_request, g_pl_gait, r0, (float)g_mission_frame_ticks);
                     g_pl_t = g_pl_ap.t;
                     whole_player_move = pl_locomote(dt, top, heading_before);
                     int32_t turn_fixed = (int32_t)(turn_input * 65536.0f);
@@ -7269,7 +7281,9 @@ int main(int argc, char **argv)
                         if (snd2 > 0 && !g_sim.player_unit.destroyed) { float p3[3]; snd_player_pos(p3); snd_at(snd2, p3, 1, snd_cockpit()); }   /* 0x1f93d */
                     }
                 }
-                g_pl.pose_off = getenv("MW2_NO_POSE_OFF") ? NULL : g_pl_ap.off;   /* the carried offset (anim_player_step; TEST: MW2_NO_POSE_OFF) */
+                const int live_anim = !getenv("MW2_NO_POSE_OFF");
+                g_pl.pose_off = live_anim && !mech3d_dos_hips ? g_pl_ap.off : NULL;
+                g_pl.pose_dos = live_anim && mech3d_dos_hips ? g_pl_ap.dos_value : NULL;
                 /* the torso node pitches by half the tilt servo (GBL MW2.EXE 0x26d05: unit +0x68 = c[7] >> 1 when the
                  * controller has +0x110 & 0x2000; the head, the cockpit and the eye ride on it), the camera too (0x3a060:
                  * pitch = unit +0x5c + +0x68) - so the cockpit frame stays where it is on the screen while the view tilts */
@@ -7279,7 +7293,8 @@ int main(int argc, char **argv)
                 memcpy(g_pl_pose_origin, g_pl.origin, sizeof g_pl_pose_origin);
                 if (g_plpit_ok) {
                     memcpy(g_plpit.origin, g_pl.origin, sizeof g_pl.origin);
-                    g_plpit.heading = g_pl.heading; g_plpit.twist = g_pl.twist; g_plpit.tilt = g_pl.tilt; g_plpit.pose_off = g_pl_ap.off;
+                    g_plpit.heading = g_pl.heading; g_plpit.twist = g_pl.twist; g_plpit.tilt = g_pl.tilt; g_plpit.pose_off = g_pl.pose_off;
+                    g_plpit.pose_dos = g_pl.pose_dos;
                     g_plpit.gun_pitch = g_pl.gun_pitch;
                     mech3d_pose(&g_plpit, getenv("MW2_PIT_NOANIM") ? NULL : &g_pl_anim, g_pl_t);
                 }
@@ -7291,6 +7306,7 @@ int main(int argc, char **argv)
                     g_sim.pl_shown.pose_anim = g_pl.pose_anim;
                     g_sim.pl_shown.pose_t = g_pl.pose_t;
                     g_sim.pl_shown.pose_off = g_pl.pose_off;
+                    g_sim.pl_shown.pose_dos = g_pl.pose_dos;
                     g_sim.pl_shown_ok = 1;
                 }
             } else if (g_pl_ok && g_pilot && g_sim_ok) {

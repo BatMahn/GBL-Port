@@ -111,6 +111,7 @@ typedef struct {
     const void  *pose_anim;      /* the last mech3d_pose arguments (an anim_set *), for a level of detail posed alike */
     float        pose_t;
     const float *pose_off;       /* per ANIM track, added to the table's value (anim_player off: the carried offset), or NULL */
+    const int32_t *pose_dos;      /* current DOS ANIM track values in centimetres or Q16 degrees */
     int          eye_node;       /* EYEO chunk: the skeleton node of the pilot's eye (-1 if none) */
     float        eye_pos[3];     /* its world position after mech3d_pose */
     float        eye_rot[9];     /* its world rotation (row-major; forward = column 2: rot[2], rot[5], rot[8]) */

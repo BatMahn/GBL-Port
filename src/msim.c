@@ -1948,6 +1948,7 @@ static void pose_hull(mech3d *dst, const mech3d *src)
     dst->tilt = src->tilt;
     dst->gun_pitch = src->gun_pitch;
     dst->pose_off = src->pose_off;
+    dst->pose_dos = src->pose_dos;
     mech3d_pose(dst, src->pose_anim, src->pose_t);
 }
 
@@ -2435,7 +2436,8 @@ static int actor_gait(msim *s, int i, int32_t frame_ticks)
     const int sequence = anim_walk_request(throttle, m->reverse, anim->cur, &gait);
     const int rate = ac->mech.anim_rate > 0 ? ac->mech.anim_rate : 70;
     if (held) anim_player_hold(anim);
-    const int events = anim_player_step(&ac->anim, anim, sequence, gait, rate, (float)frame_ticks);
+    const int events = mech3d_dos_hips ? anim_player_step_dos(&ac->anim, anim, sequence, gait, rate, frame_ticks) :
+                       anim_player_step(&ac->anim, anim, sequence, gait, rate, (float)frame_ticks);
     ac->t = anim->t;
     const char *trace = getenv("MW2_ANIM_TRACE");
     if (trace && i == atoi(trace))
@@ -2904,7 +2906,9 @@ void msim_step(msim *s, int32_t dt_ms)
     for (i = 0; i < s->actor_count; i++) {
         world_actor *ac = &s->actors[i];
         if (s->armed[i] && s->units[i].destroyed) continue;
-        ac->mech.pose_off = ac->have_anim && s->anim_pl && !getenv("MW2_NO_POSE_OFF") ? s->anim_pl[i].off : NULL;
+        const int live_anim = ac->have_anim && s->anim_pl && !getenv("MW2_NO_POSE_OFF");
+        ac->mech.pose_off = live_anim && !mech3d_dos_hips ? s->anim_pl[i].off : NULL;
+        ac->mech.pose_dos = live_anim && mech3d_dos_hips ? s->anim_pl[i].dos_value : NULL;
         mech3d_pose(&ac->mech, ac->have_anim ? &ac->anim : NULL, ac->t);
         if (s->col_repr && s->col_repr[i] > 0) pose_unit_lod(s, i, s->col_repr[i]);
     }
@@ -4869,6 +4873,7 @@ static void combat_step(msim *s, int32_t prior_time)
         s->pl_mech.twist = s->player_twist;
         s->pl_mech.tilt = s->player_aim_pitch * 0.5f;   /* GBL 0x27a50 applies half the aim pitch to the torso. */
         s->pl_mech.pose_off = s->pl_shown_ok ? s->pl_shown.pose_off : NULL;
+        s->pl_mech.pose_dos = s->pl_shown_ok ? s->pl_shown.pose_dos : NULL;
         mech3d_pose(&s->pl_mech, anim, time);
         mech3d *hull = player_hull(s);
         if (hull != &s->pl_mech) pose_hull(hull, &s->pl_mech);

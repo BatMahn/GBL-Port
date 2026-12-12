@@ -992,16 +992,16 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
             if (anim)
                 for (k = 0; k < m->bind_count; k++) {
                     int tr = m->bind_track[k];
-                    float v;
                     if (m->bind_node[k] != m->skel_index[i] || tr < 0 || tr >= anim->track_count) continue;
-                    v = anim_value(anim, tr, t) + (m->pose_off && tr < ANIM_MAX_TRACKS ? m->pose_off[tr] : 0.0f);
                     const int type = anim->tracks[tr].type;
                     /* The controller replaces the torso's rotation each frame, while its translation keys persist. */
                     if (type > 2 && torso) continue;
+                    const float v = m->pose_dos ? (float)m->pose_dos[tr] / (type > 2 ? 65536.0f : 1.0f) :
+                                    anim_value(anim, tr, t) + (m->pose_off ? m->pose_off[tr] : 0.0f);
                     if (type >= 0 && type <= 2) lpos[type] += v;
                     else if (type >= 3 && type <= 5) {
                         if (dos_hips) {
-                            const int32_t angle = (int32_t)lrintf(v * 65536.0f);
+                            const int32_t angle = m->pose_dos ? m->pose_dos[tr] : (int32_t)lrintf(v * 65536.0f);
                             int32_t delta[9];
                             dos_rotation(type == 3 ? angle : 0, type == 4 ? angle : 0, type == 5 ? angle : 0, delta);
                             dos_matmul(dos_local, dos_local, delta);
