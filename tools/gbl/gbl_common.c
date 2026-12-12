@@ -829,15 +829,34 @@ static void ed_del_ammo(medit *e, uint32_t wid)
             return;
         }
 }
+static int ed_is_later_weapon(uint32_t candidate, uint32_t removed)
+{
+    return candidate > removed && candidate / 100 == removed / 100;
+}
+
 static void ed_del_weapon(medit *e, int item)
 {
     mek_def *d = &e->d;
-    uint32_t id = d->items[item].id;
+    const uint32_t id = d->items[item].id;
     for (int k = d->item_count + d->link_count - 1; k >= d->item_count; k--)
         if (d->items[k].linked_id == (int32_t)id) ed_drop_ammo_link(e, k);
     ed_remove(e, (uint16_t)id, 99);
     memmove(d->items + item, d->items + item + 1, (size_t)(d->item_count + d->link_count - item - 1) * sizeof d->items[0]);
     d->item_count--;
+
+    /* DOS compacts the numbered instances of the removed weapon type in
+     * the weapon list (0x32f50), criticals and unassigned pool (0x2edb0).
+     * Ammo tokens stay unique while their owning weapon IDs follow the change. */
+    if (id == 0 || id >= 5000) return;
+    for (int k = 0; k < d->item_count; k++)
+        if (ed_is_later_weapon(d->items[k].id, id)) d->items[k].id--;
+    for (int k = d->item_count; k < d->item_count + d->link_count; k++)
+        if (ed_is_later_weapon((uint32_t)d->items[k].linked_id, id)) d->items[k].linked_id--;
+    for (int l = 0; l < MEK_LOC_COUNT; l++)
+        for (int slot = 0; slot < d->loc[l].slot_count; slot++)
+            if (ed_is_later_weapon(d->loc[l].slots[slot], id)) d->loc[l].slots[slot]--;
+    for (int k = 0; k < e->npool; k++)
+        if (ed_is_later_weapon(e->pool[k], id)) e->pool[k]--;
 }
 static int ed_removable(uint16_t id)   /* items the player may move: not the structure */
 {

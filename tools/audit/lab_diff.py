@@ -3,7 +3,7 @@ Ghidra made of it - not in the repo: GBL_SHELL_ELF, default /home/claude/gbl/re/
 gl_masses (gbl with GBL_LAB_DUMP), for every stock design (*STD MEK record) in a GBL MW2.PRJ.
 
   python3 tools/audit/lab_diff.py --game <GBL install folder> --bin ./gbl [names...]
-  Add --editor to compare deleting an ammo bin and saving the design.
+  Add --editor to compare deleting items and saving the design.
 
 The original's globals after the load (1/100 t): 0xabe58 tonnage, 0xabe5c used, 0xabe68 rating, 0xabe6c engine, 0xabe78
 gyro, 0xabe7c cockpit, 0xabe80 heat sink type (2 double), 0xabe84 heat sinks beyond 10, 0xabe90 jump jets, 0xabe9c internal,
@@ -93,7 +93,8 @@ def port_masses(binary, game, names):
         cfg = os.path.join(directory, 'gblport.cfg')
         with open(cfg, 'w', encoding='utf-8') as f:
             f.write(f'game={root}\ninstall={game}\n')
-        env = dict(os.environ, MW2_CONFIG=cfg, SDL_VIDEODRIVER='offscreen', SDL_AUDIODRIVER='dummy',
+        env = dict(os.environ, MW2_CONFIG=cfg, SDL_VIDEODRIVER='offscreen',
+                   SDL_AUDIO_DRIVER='dummy', SDL_AUDIODRIVER='dummy', MW2_SFX_WAV=os.devnull,
                    GBL_LAB_DUMP=','.join(names))
         run = subprocess.run([binary], cwd=game, env=env, capture_output=True, text=True, timeout=300)
     if run.returncode != 0:
@@ -106,31 +107,33 @@ def port_masses(binary, game, names):
     return res
 
 
-def ammo_layout(mek):
+def item_layout(mek):
     items, links = struct.unpack_from('<IH', mek, 16)
+    weapons = [struct.unpack_from('<I', mek, 344 + 8 * k)[0] for k in range(items)]
     records = [struct.unpack_from('<Ii', mek, 344 + 8 * k) for k in range(items, items + links)]
     slots = []
     for loc in range(8):
         for slot, token in enumerate(struct.unpack_from('<12H', mek, 36 + 40 * loc)):
-            if token >= 10000:
+            if 0 < token < 5000 or token >= 10000:
                 slots.append((loc, slot, token))
-    return records, slots
+    return weapons, records, slots
 
 
-def dos_ammo_delete(emu, meks):
-    dos_masses(emu, meks, 'smn00std')
-    emu.w32(0xabf78, 101)    # Summoner's LRM-15 has two bins.
-    emu.call(0x33540)       # Delete Ammo.
+def dos_item_delete(emu, meks, name, weapon, action):
+    dos_masses(emu, meks, name)
+    emu.w32(0xabf78, weapon)
+    emu.call(action)
     emu.write(0xa9a64, bytes(112 + 200))
     emu.run(0x38979, 0x38b4a, ecx=0xffffffff)  # Serialize the items, links, and criticals.
-    records = [(emu.r32(0xa9ad4 + 8 * k), emu.rs32(0xa9ad8 + 8 * k))
-               for k in range(emu.r32(0xa9920))]
-    slots = [(loc, slot, token) for loc in range(8) for slot in range(12)
-             if (token := emu.r16(0xa9930 + 40 * loc + 2 * slot)) >= 10000]
-    return records, slots
+    items, links = emu.r32(0xa991c), emu.r32(0xa9920)
+    # DOS serializes these into separate fixed-capacity buffers, then writes
+    # only the used entries of each.
+    return item_layout(bytes(emu.uc.mem_read(0xa990c, 344)) +
+                       bytes(emu.uc.mem_read(0xa9a64, 8 * items)) +
+                       bytes(emu.uc.mem_read(0xa9ad4, 8 * links)))
 
 
-def port_ammo_delete(binary, game):
+def port_item_delete(binary, game, name, events):
     source = Path(game).resolve()
     with tempfile.TemporaryDirectory(prefix='gbl-lab-editor-') as directory:
         root = Path(directory)
@@ -139,13 +142,12 @@ def port_ammo_delete(binary, game):
         (root / 'cd').symlink_to(source.parent / 'cd', target_is_directory=True)
         cfg = root / 'gblport.cfg'
         cfg.write_text(f'game={root}\n', encoding='utf-8')
-        # Timber Wolf -> Summoner -> Customize -> Weapons -> select LRM-15 -> Delete Ammo -> Save.
-        events = ('2:m 181 440;3:c;6:m 65 412;7:c;10:m 70 190;11:c;'
-                  '14:m 230 101;15:c;18:m 331 267;19:c;22:m 68 429;23:c;40:q')
-        env = dict(os.environ, MW2_CONFIG=str(cfg), SDL_VIDEODRIVER='offscreen', SDL_AUDIODRIVER='dummy',
-                   GBL_SCREEN='9', GBL_CTX='2', GBL_EVENTS=events, GBL_MAX_FRAMES='45')
+        env = dict(os.environ, MW2_CONFIG=str(cfg), SDL_VIDEODRIVER='offscreen',
+                   SDL_AUDIO_DRIVER='dummy', SDL_AUDIODRIVER='dummy', MW2_SFX_WAV=os.devnull,
+                   GBL_SCREEN='9', GBL_CTX='2',
+                   GBL_EVENTS=events + ';22:m 68 429;23:c;40:q', GBL_MAX_FRAMES='45')
         subprocess.run([binary, directory], env=env, check=True, timeout=20, capture_output=True)
-        return ammo_layout((install / 'mek' / 'smn00usr.mek').read_bytes())
+        return item_layout((install / 'mek' / f'{name[:5]}usr.mek').read_bytes())
 
 
 def main():
@@ -153,7 +155,7 @@ def main():
     ap.add_argument('--game', required=True, help='the GBL install folder (MW2.PRJ)')
     ap.add_argument('--bin', default='./gbl')
     ap.add_argument('--elf', default=os.environ.get('GBL_SHELL_ELF', '/home/claude/gbl/re/shellgbl.elf'))
-    ap.add_argument('--editor', action='store_true', help='also compare an ammo deletion and saved MEK')
+    ap.add_argument('--editor', action='store_true', help='also compare weapon and ammo deletions in saved MEKs')
     ap.add_argument('names', nargs='*')
     a = ap.parse_args()
     meks = prj_records(os.path.join(a.game, 'MW2.PRJ'), 'MEK')
@@ -180,16 +182,28 @@ def main():
             print('%s DIFFERS (original/port): %s' % (n, ', '.join(diff)))
     print('%d designs, %d differ' % (len(names), bad))
     if a.editor:
-        expected = dos_ammo_delete(emu, meks)
-        try:
-            actual = port_ammo_delete(os.path.abspath(a.bin), a.game)
-        except (OSError, subprocess.SubprocessError) as ex:
-            ap.error(f'could not exercise the port Mech Lab: {ex}')
-        if expected == actual:
-            print('Summoner ammo deletion: saved links and critical slots match DOS')
-        else:
-            print(f'Summoner ammo deletion differs (DOS/port): {expected}/{actual}')
-            bad += 1
+        cases = [
+            # Customize Summoner and delete its second LRM-15 ammo bin.
+            ('Summoner ammo deletion', 'smn00std', 101, 0x33540,
+             '2:m 181 440;3:c;6:m 65 412;7:c;10:m 70 190;11:c;'
+             '14:m 230 101;15:c;18:m 331 267;19:c'),
+            # Customize Timber Wolf and delete the first of two machine guns.
+            ('Timber Wolf weapon deletion', 'tbr00std', 1001, 0x32f50,
+             '6:m 65 412;7:c;10:m 70 190;11:c;14:m 230 155;15:c;18:m 233 267;19:c'),
+        ]
+        for label, name, weapon, action, events in cases:
+            expected = dos_item_delete(emu, meks, name, weapon, action)
+            try:
+                actual = port_item_delete(os.path.abspath(a.bin), a.game, name, events)
+            except (OSError, subprocess.SubprocessError) as ex:
+                ap.error(f'could not exercise the port Mech Lab: {ex}')
+            if expected == actual:
+                print(f'{label}: saved weapons, ammo links and critical slots match DOS')
+            else:
+                for part, dos_value, port_value in zip(('weapons', 'ammo links', 'critical slots'), expected, actual):
+                    if dos_value != port_value:
+                        print(f'{label} differs in {part} (DOS/port): {dos_value}/{port_value}')
+                bad += 1
     return 1 if bad else 0
 
 
