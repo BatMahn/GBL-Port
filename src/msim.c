@@ -4400,7 +4400,7 @@ int msim_inspect(msim *s, int actor, int thing)
     int was_inspected;
     const int is_unit = actor >= 0 && actor < s->actor_count;
     if (is_unit) {
-        if (!s->inspected) return 0;
+        if (!s->inspected || s->units[actor].destroyed) return 0;
         was_inspected = s->inspected[actor];
         point[0] = (float)s->actors[actor].mech.origin[0];
         point[2] = (float)s->actors[actor].mech.origin[2];

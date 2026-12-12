@@ -10,6 +10,13 @@ float shim_angle_servo(float value, float target, int32_t interval, int32_t tick
 void shim_move_extension(const int32_t delta[3], int32_t height, int32_t radius, int32_t end[3])
 { dos_move_extension(delta, height, radius, end); }
 void shim_target_geometry(int32_t x, int32_t y, int32_t z, int32_t out[4]) { msim_target_geometry(x, y, z, out); }
+int shim_inspect_unit(int32_t x, int32_t z, int destroyed, unsigned char *inspected)
+{
+    world_actor actor = {.mech.origin = {x, 0, z}};
+    combat_unit unit = {.destroyed = destroyed};
+    msim sim = {.actor_count = 1, .actors = &actor, .units = &unit, .inspected = inspected};
+    return msim_inspect(&sim, 0, -1);
+}
 void shim_collision_lods(int count, int32_t scale, const int32_t camera[3], const int32_t positions[][3],
                          const unsigned char *destroyed, const int32_t player[3], unsigned char *result)
 {

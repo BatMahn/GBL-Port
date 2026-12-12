@@ -2155,6 +2155,42 @@ def target_geometry(rep, rnd, n):
 
 
 @test
+def inspect_unit(rep, rnd, n):
+    """DOS validates a selected unit before checking the inspection flag or range."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    player, unit, controller, controls = (e.alloc(size) for size in (0x200, 0x200, 0x160, 0x80))
+    e.stub(0x1e150, ret=1)
+    e.w32(PLAYER, 0)
+    e.w32(0xa6658, 2)
+    e.w32(0x10a390, player)
+    e.w32(0x10a394, unit)
+    e.w32(player + 0x4c, controls)
+    e.w32(unit + 4, 1)
+    e.w32(unit + 0x20, controller)
+    e.w32(unit + 0x40, 1)
+    e.w32(controller + 0xec, 450)
+    inspect = lib('msim').shim_inspect_unit
+    inspect.argtypes = (ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte))
+    offsets = [(50, 0), (20449, 0), (20450, 0), (0, 20451), (12323, -15200)]
+    for x, z in offsets:
+        for destroyed in (0, 1):
+            for was_inspected in (0, 1):
+                flags = 0x400 | destroyed * 2 | was_inspected * 0x20
+                e.w16(unit + 0x14, flags)
+                e.w32(unit + 0x50, x)
+                e.w32(unit + 0x58, z)
+                e.w32(player + 0xdc, 0x201)
+                e.w8(controls + 0x3a, 1)
+                e.w32(0xa671c, 0)
+                e.call(0x2a9f0, eax=player)
+                expected = (e.r32(0xa671c), bool(e.r16(unit + 0x14) & 0x20))
+                inspected = ctypes.c_ubyte(was_inspected)
+                actual = (inspect(x, z, destroyed, ctypes.byref(inspected)), bool(inspected.value))
+                rep.check(actual == expected, f'offset {(x, z)}, flags {flags:#x}: DOS {expected}, port {actual}')
+
+
+@test
 def move_extension(rep, rnd, n):
     """DOS 0x20042 extends moving collision probes along fixed-point directions."""
     e = gblemu.Emu()
