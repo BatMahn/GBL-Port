@@ -52,13 +52,10 @@ typedef struct {
     int     card_n[FX_TYPES][FX_CARD_SLOTS], card_nv[FX_TYPES][FX_CARD_SLOTS][2];
     float   card_v[FX_TYPES][FX_CARD_SLOTS][2][4][3], card_uv[FX_TYPES][FX_CARD_SLOTS][2][4][2], card_nrm[FX_TYPES][FX_CARD_SLOTS][2][3];
     fx_anim tex[512];                 /* texture slots (u16, engine 0x1002d060: < 0x200) */
-    /* GBL MW2.EXE: each pool object shows the texture slot of its OWN card colour (bits 4-11 of a 0x3xxx word: XPL7_0..7
-     * 0x3760..0x37d0 -> 118..125), while the effect's start restarts the animation of the XPLO's slot (0x52040 ->
-     * FUN_00038880(+0x1c of the effect slot, 0) / FUN_00038830): per pool slot (MW2_SHT1 order) the shown slot, and 1 when
-     * it runs from the effect's start (the restarted slot's own frames: every base type), else 0 - it runs on from its last
-     * restart (fx_world.epoch): the burning effect 10 (XPLO 92-99 EXPF, cards 118-125 EXCF) and Arrow IV's 35 (XPLO
-     * 186-189 EXP8, cards XPL0_0..3 92-95 EXPF); card_xplo: the XPLO's slot (restarted at the start). -1 none */
-    int     card_slot[FX_TYPES][32], card_restart[FX_TYPES][32], card_xplo[FX_TYPES][32];
+    /* Each card reads its model's texture slot. XPLO restarts its declared
+     * slot, which can differ even when both slots hold the same CEL sequence.
+     * For example burning cards use 118–125 while XPLO restarts 92–99. */
+    int     card_slot[FX_TYPES][32], card_xplo[FX_TYPES][32];
     /* GBL: each pool object's geometry radius (fx_model_radius), per type and pool slot - the reach of a damaging effect
      * started on that slot (0x52670: *(object +0x6c) +0x40) */
     float   radius[FX_TYPES][32];

@@ -3974,6 +3974,12 @@ static msim_shot *spawn_shot_h(msim *s, int weapon, int owner, const float from[
     const int missile = gbl_missile_kind(weapon);
     const int offset = missile ? (int)dos_roll(s, 200) - 100 : 0;
     const sim_weapon_gx *gx = sim_wx(weapon);
+    if (s->fxw && gx && (gx->flags & 0x20)) {
+        /* 0x539a9: a successful Flamer launch restarts the eight burning
+         * texture slots even when the projectile expires before rendering. */
+        const int32_t now = sim_ticks(s);
+        for (int i = 0; i < 8; i++) fx_anim_restart(s->fxw, gx->tex + i, now);
+    }
     const int radius = gx && (gx->flags & 0x40) ? 0 : (int)s->pool_r[kind][sh->pool];
     projectile_launch(sh, from, to, speed, radius, offset);
     sh->life = (float)combat_weapon_life(weapon) - age;

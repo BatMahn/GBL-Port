@@ -8146,26 +8146,18 @@ int main(int argc, char **argv)
             int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
             int k, n = 0;
             fx_update(&g_fxw, now);
-            {   /* GBL 0x53823: a Flamer shot (flags 0x20) restarts the animations of texture slots +0x0c .. +0x0c + 7 (118-125,
-                 * A9EXCF - the burning effect's cards XPL7_0..7) - every new shot of such a weapon, whoever fired it */
-                static unsigned seen_id;
-                if (g_sim_ok) {
-                    unsigned top = seen_id;
-                    for (k = 0; k < g_sim.shot_count; k++) {
-                        const msim_shot *sh = &g_sim.shots[k];
-                        const sim_weapon_gx *x = sim_wx(sh->weapon);
-                        if (sh->id <= seen_id) continue;
-                        if (sh->id > top) top = sh->id;
-                        if (x && (x->flags & 0x20)) { int q; for (q = 0; q < 8; q++) fx_anim_restart(&g_fxw, x->tex + q, now); }
-                    }
-                    seen_id = top;
-                }
-                /* Place an attached fire on the same piece as its damage area. */
-                for (k = 0; g_sim_ok && k < FX_LIVE; k++) {
-                    fx_live *e = &g_fxw.e[k];
-                    if (!e->alive || e->follow < -1) continue;
-                    msim_follow_effect(&g_sim, e->follow, e->follow_node, e->pos);
-                }
+            /* Use the simulation's texture restarts, including shots whose
+             * projectile pool slot was freed before this frame was drawn. */
+            if (g_sim_ok && g_sim.fxw) {
+                for (k = 0; k < (int)(sizeof g_fxw.epoch / sizeof g_fxw.epoch[0]); k++)
+                    if (g_sim.fxw->epoch[k] > g_fxw.epoch[k])
+                        g_fxw.epoch[k] = g_sim.fxw->epoch[k];
+            }
+            /* Place an attached fire on the same piece as its damage area. */
+            for (k = 0; g_sim_ok && k < FX_LIVE; k++) {
+                fx_live *e = &g_fxw.e[k];
+                if (!e->alive || e->follow < -1) continue;
+                msim_follow_effect(&g_sim, e->follow, e->follow_node, e->pos);
             }
             for (k = 0; k < FX_LIVE && n < GLR_MAX_SPRITES; k++) {
                 const fx_live *e = &g_fxw.e[k];

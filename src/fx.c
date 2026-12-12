@@ -180,7 +180,10 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
     float sc3[3] = {1, 1, 1};
     memset(d, 0, sizeof *d);
     for (k = 0; k < FX_TYPES; k++) d->anim[k] = -1;
-    for (k = 0; k < FX_TYPES * 32; k++) { d->card_slot[k / 32][k % 32] = -1; d->card_xplo[k / 32][k % 32] = -1; d->card_restart[k / 32][k % 32] = 1; }
+    for (k = 0; k < FX_TYPES * 32; k++) {
+        d->card_slot[k / 32][k % 32] = -1;
+        d->card_xplo[k / 32][k % 32] = -1;
+    }
 
     /* frames: mw2_xpl1 */
     if (prj_read_named(a, "BWD", "MW2_XPL1", &r) == 0) {
@@ -246,13 +249,12 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
                     if (model >= 0 && prj_read(a, prj_find_type(a, "POLY"), model, &mr) == 0) {
                         wtb_model m;
                         if (wtb_parse(mr.data, mr.size, &m) == 0) {
-                            if (m.object_count > 0 && m.objects[0].poly_count > 0 && (m.objects[0].polys[0].color & 0xf000) == 0x3000) {
-                                int cs = (m.objects[0].polys[0].color >> 4) & 0xff, ks = d->card_xplo[type][si];
-                                d->card_slot[type][si] = cs;
-                                /* the shown slot runs from the effect's start when it is the restarted one or has the same
-                                 * frames (every base type: LAS / XPL0 / XPL4 / PPC / BUL ...) - else from its own restarts */
-                                d->card_restart[type][si] = ks == cs || (ks >= 0 && d->tex[ks].frames == d->tex[cs].frames &&
-                                    memcmp(d->tex[ks].cel, d->tex[cs].cel, sizeof d->tex[cs].cel) == 0 && d->tex[ks].rate == d->tex[cs].rate);
+                            if (m.object_count > 0 && m.objects[0].poly_count > 0) {
+                                const int colour = m.objects[0].polys[0].color;
+                                if ((colour & 0xf000) == 0x3000)
+                                    d->card_slot[type][si] = (colour >> 4) & 0xff;
+                                else if (colour & 0x8000)
+                                    d->card_slot[type][si] = 0x100 | (colour & 0xff);
                             }
                             wtb_free(&m);
                         }
@@ -390,14 +392,7 @@ void fx_update(fx_world *w, int32_t now)
 
 int fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now)
 {
-    const fx_anim *an;
-    int f;
     if (!e->alive) return -1;
-    if (e->slot >= 0 && e->slot < 32 && d->card_slot[e->type][e->slot] >= 0 && !d->card_restart[e->type][e->slot])
-        return fx_slot_frame(d, w, d->card_slot[e->type][e->slot], now);   /* GBL: its card's own slot, running on */
-    if (d->anim[e->type] < 0) return -1;
-    an = &d->tex[d->anim[e->type]];
-    if (an->frames <= 0) return -1;
-    f = (int)((now - e->start) / (an->rate > 0 ? an->rate : 45)) % an->frames;   /* 0x1002ce50: loops */
-    return an->cel[f];
+    const int slot = e->slot >= 0 && e->slot < 32 ? d->card_slot[e->type][e->slot] : d->anim[e->type];
+    return fx_slot_frame(d, w, slot >= 0 ? slot : d->anim[e->type], now);
 }
