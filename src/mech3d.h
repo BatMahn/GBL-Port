@@ -115,6 +115,7 @@ typedef struct {
     int          eye_node;       /* EYEO chunk: the skeleton node of the pilot's eye (-1 if none) */
     float        eye_pos[3];     /* its world position after mech3d_pose */
     float        eye_rot[9];     /* its world rotation (row-major; forward = column 2: rot[2], rot[5], rot[8]) */
+    int32_t      eye_dos_xz[2];   /* fixed-point eye forward, kept for the aim ray's yaw */
     int          eye_ok;
     /* POFO {i16 node, i16 slot} (engine 0x1003eb09: object +0x68[slot]): mount points. Slots by the skeletons'
      * geometry (Timber Wolf, Mad Dog): 0 head, 1 right torso, 2 centre torso, 3 left torso, 4 right arm, 5 left arm,

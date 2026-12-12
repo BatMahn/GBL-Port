@@ -980,7 +980,8 @@ void mech3d_dos_anim_apply(const mech3d *m, const anim_set *anim, anim_player *p
 }
 
 static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
-                        float wrot[MECH3D_MAX_NODES][9], float wpos[MECH3D_MAX_NODES][3], int done[MECH3D_MAX_NODES])
+                        float wrot[MECH3D_MAX_NODES][9], float wpos[MECH3D_MAX_NODES][3],
+                        int done[MECH3D_MAX_NODES], int32_t eye_xz[2])
 {
     float hr[9];
     int32_t dos_root[9], dos_world[MECH3D_MAX_NODES][9];
@@ -1064,6 +1065,10 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                 const int32_t *parent = pi < 0 ? dos_root : dos_world[pi];
                 dos_matmul(dos_world[i], parent, dos_local);
                 for (k = 0; k < 9; k++) wrot[i][k] = (float)dos_world[i][k] / 536870912.0f;
+                if (eye_xz && m->skel_index[i] == m->eye_node) {
+                    eye_xz[0] = dos_world[i][2];
+                    eye_xz[1] = dos_world[i][8];
+                }
                 for (k = 0; k < 3; k++) {
                     double offset = (double)parent[k * 3] * lpos[0] +
                                     (double)parent[k * 3 + 1] * lpos[1] +
@@ -1087,8 +1092,6 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
     }
 }
 
-static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
-                        float wrot[MECH3D_MAX_NODES][9], float wpos[MECH3D_MAX_NODES][3], int done[MECH3D_MAX_NODES]);
 static void mounts_local(mech3d *m)
 {
     mech3d tmp = *m;
@@ -1096,7 +1099,7 @@ static void mounts_local(mech3d *m)
     int done[MECH3D_MAX_NODES], k, q;
     tmp.origin[0] = tmp.origin[1] = tmp.origin[2] = 0;
     tmp.heading = 0; tmp.twist = 0; tmp.tilt = 0; tmp.gun_pitch = 0;
-    solve_nodes(&tmp, NULL, 0, wrot, wpos, done);
+    solve_nodes(&tmp, NULL, 0, wrot, wpos, done, NULL);
     m->mount_local_ok = 0;
     for (k = 0; k < m->skel_count; k++)
         for (q = 0; q < 8; q++)
@@ -1130,7 +1133,7 @@ int mech3d_group_point(const mech3d *m, int group, const float origin[3], float 
     }
     tmp.origin[0] = tmp.origin[1] = tmp.origin[2] = 0;
     tmp.heading = 0;
-    solve_nodes(&tmp, (const anim_set *)m->pose_anim, m->pose_t, wrot, wpos, done);
+    solve_nodes(&tmp, (const anim_set *)m->pose_anim, m->pose_t, wrot, wpos, done, NULL);
     for (k = 0; k < m->skel_count; k++) {
         const float *l = lw, *R = wrot[k];
         if (m->skel_index[k] != node || !done[k]) continue;
@@ -1177,7 +1180,8 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
 {
     float wrot[MECH3D_MAX_NODES][9], wpos[MECH3D_MAX_NODES][3];
     int done[MECH3D_MAX_NODES], i, k;
-    solve_nodes(m, anim, t, wrot, wpos, done);
+    m->eye_dos_xz[0] = m->eye_dos_xz[1] = 0;
+    solve_nodes(m, anim, t, wrot, wpos, done, m->eye_dos_xz);
     m->pose_anim = anim; m->pose_t = t;
     m->eye_ok = 0;
     m->gun_pivot_ok = 0;
@@ -1225,8 +1229,8 @@ float mech3d_stride(const mech3d *m, const anim_set *anim, int first, int count)
     tmp.heading = 0;
     for (k = first; k < first + count; k++) {
         int low = -1;
-        solve_nodes(&tmp, anim, (float)k, wrot, a, da);
-        solve_nodes(&tmp, anim, (float)k + 1.0f, wrot, b, db);
+        solve_nodes(&tmp, anim, (float)k, wrot, a, da, NULL);
+        solve_nodes(&tmp, anim, (float)k + 1.0f, wrot, b, db, NULL);
         for (i = 0; i < tmp.skel_count; i++) {
             int bound = 0, j;
             for (j = 0; j < tmp.bind_count; j++) if (tmp.bind_node[j] == tmp.skel_index[i]) bound = 1;

@@ -505,6 +505,7 @@ int  msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance);
 float msim_servo(float cur, float tgt, float T, float ticks);
 float msim_angle_servo(float value, float target, int32_t interval, int32_t ticks);
 float msim_arm_pitch(const mech3d *mech, float pitch, int32_t range);
+float msim_eye_yaw(const mech3d *mech);
 float msim_dos_len(float x, float y, float z);   /* the DOS length (4 max + mid + min) / 4 */
 float msim_twist_round(float cur, float demand, float T, float ticks);   /* a turret's whole-turn twist step (GBL 0x2f1a9) */
 /* the leg turn demand walking, deg/s (GBL 0x28054, msim.c) */

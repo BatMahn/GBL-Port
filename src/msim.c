@@ -3868,8 +3868,10 @@ static void aim_point(const float eye[3], const float direction[3], int32_t rang
         point[axis] = (float)(lrintf(eye[axis]) + projectile_mul_round((int32_t)(direction[axis] * 65536.0f), range));
 }
 
-static float aim_eye_yaw(const mech3d *mech)
+float msim_eye_yaw(const mech3d *mech)
 {
+    if (mech->eye_dos_xz[0] || mech->eye_dos_xz[1])
+        return (float)dos_atan2(mech->eye_dos_xz[0], mech->eye_dos_xz[1]) / 65536.0f;
     return (float)dos_atan2((int32_t)llround((double)mech->eye_rot[2] * (1 << 29)),
                             (int32_t)llround((double)mech->eye_rot[8] * (1 << 29))) / 65536.0f;
 }
@@ -3880,7 +3882,7 @@ float msim_arm_pitch(const mech3d *mech, float pitch, int32_t range)
 {
     if (!mech->eye_ok || !mech->gun_pivot_ok) return 0;
     float direction[3], point[3];
-    aim_direction(aim_eye_yaw(mech), pitch, direction);
+    aim_direction(msim_eye_yaw(mech), pitch, direction);
     aim_point(mech->eye_pos, direction, range > 0 ? range : 50000, point);
     const int32_t x = (int32_t)lrintf(point[0] - mech->gun_pivot[0]);
     const int32_t y = (int32_t)lrintf(point[1] - mech->gun_pivot[1]);
@@ -4831,7 +4833,7 @@ static void combat_actor_step(msim *s, int i, int32_t dt_ms, int32_t frame_ticks
                     eye[0] = o[0] + am->eye_pos[0] - am->mount_from[0];
                     eye[1] = o[1] + am->eye_pos[1] - am->mount_from[1];
                     eye[2] = o[2] + am->eye_pos[2] - am->mount_from[2];
-                    ey2 = aim_eye_yaw(am);
+                    ey2 = msim_eye_yaw(am);
                 } else {
                     memcpy(eye, from, sizeof eye);
                     ey2 = am->heading + m->twist;

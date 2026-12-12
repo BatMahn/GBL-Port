@@ -1093,6 +1093,26 @@ int32_t shim_arm_pitch(int32_t yaw, int32_t pitch, const int32_t eye[3], const i
     return (int32_t)lrintf(msim_arm_pitch(&mech, (float)pitch / 65536.0f, range) * 65536.0f);
 }
 
+void shim_player_eye_aim(const int32_t angles[5], int32_t aim[4])
+{
+    mech3d model = {.centre_h = 900, .skel_count = 4, .bind_count = 1,
+                    .skel_index = {0, 1, 2, 3}, .skel_parent = {-1, 0, 1, 2}, .bind_node = {1},
+                    .twist_node = 2, .pitch_node = -1, .eye_node = 3,
+                    .heading = angles[0] / 65536.0f, .tilt = angles[2] / 65536.0f,
+                    .twist = angles[3] / 65536.0f};
+    const anim_set set = {.track_count = 1, .key_count = 1,
+                          .tracks = {{.type = 3, .pose = {0, angles[1] / 65536.0f}}}};
+    const int saved_hips = mech3d_dos_hips;
+    mech3d_dos_hips = 1;
+    mech3d_pose(&model, &set, 1.0f);
+    mech3d_dos_hips = saved_hips;
+    float direction[3];
+    const float yaw = msim_eye_yaw(&model);
+    aim_direction(yaw, angles[4] / 65536.0f, direction);
+    aim[0] = (int32_t)lrintf(yaw * 65536.0f);
+    for (int i = 0; i < 3; i++) aim[1 + i] = (int32_t)(direction[i] * 65536.0f);
+}
+
 int shim_outer_hull(int distance, int torpedo, float *entry)
 {
     mech3d_part hull = {.group = 3, .objl = 1, .sphere_ok = 1, .hull_radius = 500, .dos_sphere = {0, 0, 0, 500}};

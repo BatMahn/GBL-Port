@@ -7701,8 +7701,15 @@ int main(int argc, char **argv)
                 g_sim.player_cockpit = g_camode == 0 && !getenv("MW2_HULL_FULL");   /* 0x100267d0: LOD 4 in camera mode 0 (TEST ONLY: MW2_HULL_FULL the full model) */
                 {   /* the aim ray's origin: the eye the cockpit camera rides (repr 4's EYEO, else the full model's) */
                     float ep[3];
-                    g_sim.player_eye_ok = (g_plpit_ok && !getenv("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, ep) == 0) || mech3d_head_point(&g_pl, ep) == 0;
+                    const mech3d *eye = &g_pl;
+                    if (g_plpit_ok && !getenv("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, ep) == 0) {
+                        eye = &g_plpit;
+                        g_sim.player_eye_ok = 1;
+                    } else g_sim.player_eye_ok = mech3d_head_point(&g_pl, ep) == 0;
                     if (g_sim.player_eye_ok) {
+                        /* GBL 0x54650 takes yaw from EYEO, including the gait and torso pitch. */
+                        if (mech3d_dos_hips && eye->eye_ok && !getenv("MW2_TEST_AIM") && !getenv("MW2_AIM_BODY"))
+                            g_sim.player_aim_yaw = msim_eye_yaw(eye);
                         /* The jets and falling can translate the mech after posing.
                          * Move the convergence ray with the eye used by 0x545e0. */
                         for (int axis = 0; axis < 3; axis++)

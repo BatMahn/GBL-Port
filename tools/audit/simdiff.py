@@ -1817,6 +1817,35 @@ def pool_geometry_radius(rep, rnd, n):
 
 
 @test
+def posed_eye_aim(rep, rnd, n):
+    """GBL 0x54650 derives launch yaw from an articulated eye's matrix."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    unit, control, eye, local, result = (e.alloc(size) for size in (0x50, 0x30, 0x80, 48, 16))
+    e.w32(unit + 0x20, control)
+    e.w32(unit + 0x44, eye)
+    world = eye + 0x3c
+    I4, I5 = ctypes.c_int32 * 4, ctypes.c_int32 * 5
+    aim = lib('msim').shim_player_eye_aim
+    aim.argtypes = (I5, I4)
+    for _ in range(max(n, 20) * 3):
+        angles = tuple(rnd.randint(-a * 65536, a * 65536) for a in (180, 12, 30, 90, 60))
+        heading, gait, tilt, twist, pitch = angles
+        e.call(0x3bfb2, stack=(world, 0, heading, 0, 0, 0, 0, 0))
+        e.call(0x3bfb2, stack=(local, gait, 0, 0, 0, 0, 0, 0))
+        e.call(0x3be55, eax=world, edx=local, ecx=world)
+        e.call(0x3bfb2, stack=(local, -tilt, twist, 0, 0, 0, 0, 1))
+        e.call(0x3be55, eax=world, edx=local, ecx=world)
+        e.call(0x1e190, eax=eye, edx=result + 4, ebx=result, ecx=result + 8)
+        e.w32(control + 0x1c, -pitch)
+        e.call(0x54650, eax=unit, edx=result + 4, ebx=result + 8, ecx=result + 12)
+        want = tuple(e.rs32(result + i * 4) for i in range(4))
+        got = I4()
+        aim(I5(*angles), got)
+        rep.check(tuple(got) == want, f'angles {angles}: DOS {want}, port {tuple(got)}')
+
+
+@test
 def class2_contact(rep, rnd, n):
     """GBL 0x20320 uses the authored radius, destination, and octagonal fixed-point normal."""
     e = gblemu.Emu()
