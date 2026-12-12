@@ -572,11 +572,7 @@ redo:
             if ((uint32_t)p->cur_fail > 0u /* retry cap +0x19 (0) */ && !trial && m < 17 && m != 3 && !(car[0x1d] & 2) && (car[0x1d] & 4))
                 gbl_video("deathmov");
             p->deaths++;
-            {
-                char nm[24];
-                snprintf(nm, sizeof nm, "%s", p->name);
-                snprintf(p->display, sizeof p->display, "%.17s %02d", nm, (int)p->deaths % 100);   /* 0x768f2 "%s %02d" */
-            }
+            pil_rebuild(p);   /* 0x768f2 "%s %02d": two digits is the minimum. */
         }
         pil_save();   /* FUN_0001e1c0 */
         {

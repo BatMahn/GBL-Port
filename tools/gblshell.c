@@ -897,8 +897,12 @@ static void pil_rebuild(gbl_pilot *p)
 {
     if (!p->in_use) return;
     p->runtime = 0;
-    if (p->deaths) snprintf(p->display, sizeof p->display, "%.17s %02d", p->name, (int)p->deaths);
-    else snprintf(p->display, sizeof p->display, "%s", p->name);
+    char suffix[16] = "";
+    if (p->deaths) snprintf(suffix, sizeof suffix, " %02d", (int)p->deaths);
+    const size_t suffix_len = strlen(suffix);
+    const size_t name_len = strnlen(p->name, sizeof p->display - 1 - suffix_len);
+    memcpy(p->display, p->name, name_len);
+    memcpy(p->display + name_len, suffix, suffix_len + 1);
 }
 static void pil_cheats(void)   /* FUN_0001dfe0: any roster pilot named DOOMSDAY / LOVECRAFT / RVWINDOW switches its flag on */
 {
