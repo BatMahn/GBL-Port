@@ -340,6 +340,23 @@ int shim_fire_line_debris(int32_t z, int32_t out[2])
     out[1] = climb;
     return !fire_line_blocked(&sim, 0, 1, -1, target);
 }
+
+int shim_fire_line_player(int destroyed, int intact, int scattered, int32_t cockpit_x, int32_t wreck_x)
+{
+    mech3d_part cockpit = {.objl = 1, .pos = {(float)cockpit_x, 0, 10000}, .dos_sphere = {0, 0, 0, 200}};
+    mech3d_part wreck = cockpit;
+    wreck.pos[0] = (float)wreck_x;
+    world_actor actors[2] = {{.ai_level = 4}, {0}};
+    combat_unit units[2] = {{0}};
+    unsigned char gone[3] = {0, 0, (unsigned char)scattered};
+    float heights[2] = {0};
+    msim sim = {.actor_count = 2, .actors = actors, .units = units, .centre_h = heights, .scattered = gone,
+                .player_unit = {.destroyed = destroyed, .intact_out = intact},
+                .player_cockpit = 1, .pl_mech_ok = 1, .pl_pit_ok = 1, .pl_wreck_ok = 1,
+                .pl_pit = {.parts = &cockpit, .part_count = 1}, .pl_wreck = {.parts = &wreck, .part_count = 1}};
+    const float target[3] = {0, 0, 20000};
+    return !fire_line_blocked(&sim, 0, 1, -1, target);
+}
 int shim_startup_ready_at(int32_t now, unsigned delay) { return (int)startup_ready_at(now, delay); }
 void shim_boot_rolls(const unsigned *limits, unsigned *rolls, int count)
 {

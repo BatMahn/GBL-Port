@@ -7371,7 +7371,7 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
             unsigned fly;
             if (k < 0) {
                 if (!s->pl_mech_ok || msim_wreck_scattered(s, k)) continue;
-                mq = player_repr_model(s, player_view_repr(s));
+                mq = player_hull(s);
             }
             else { if (s->scattered && s->scattered[k]) continue; mq = msim_unit_hull(s, k); }   /* blown apart: out of the list (0x20d60) */
             fly = s->fly_seen ? s->fly_seen[k + 1] : 0;   /* blown-off locations' pieces have left the list (0x10015be0 / 0x2c280) */

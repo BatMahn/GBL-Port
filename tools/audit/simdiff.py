@@ -3334,6 +3334,27 @@ def ai_fire_line(rep, rnd, n):
         rep.check(result == expected and tuple(trace) == ((3, 1) if blocked else (0, 0)),
                   ('detached part', z, expected, result, tuple(trace)))
 
+    # 0x259ef selects representation 1 for the destroyed unit. Its wreck pieces
+    # remain in the collision list, with the same owner, until they detach.
+    head, player_piece = e.alloc(0x44), e.alloc(0x44)
+    e.w32(0xa5f6c, head)
+    e.w16(player_piece + 2, 0x100)
+    e.w32(player_piece + 0x24, 6)
+    e.w32(player_piece + 0x3c, 10000)
+    e.w32(player_piece + 0x40, 200)
+    e.w32(unit + 4, 1)
+    e.w32(unit + 0xdc, 0x202)
+    e.stubs.pop(0x1c640)
+    fire_past_player = lib('msim').shim_fire_line_player
+    fire_past_player.argtypes = (ctypes.c_int,) * 5
+    for cockpit_x, wreck_x in ((0, 1000), (1000, 0), (0, 0), (1000, 1000)):
+        for destroyed, intact, scattered in ((0, 0, 0), (1, 1, 0), (1, 0, 0), (1, 0, 1)):
+            e.w32(head + 0x10, 0 if scattered else player_piece)
+            e.w32(player_piece + 0x34, wreck_x if destroyed and not intact else cockpit_x)
+            expected = e.call(0x2c2a0, eax=unit, edx=1)
+            result = fire_past_player(destroyed, intact, scattered, cockpit_x, wreck_x)
+            rep.check(result == expected, ('player hull', cockpit_x, wreck_x, destroyed, intact, scattered, expected, result))
+
 
 @test
 def ai_finish_volley(rep, rnd, n):
