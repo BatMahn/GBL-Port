@@ -547,7 +547,6 @@ static int gbl_debriefing(void)
         memcpy(msn + 0x14, &one, 4);   /* objective 0 succeeded */
     }
 redo:
-    gsnd_play(0x7a, 0x32, 1);
     if (g_ctx != 2) saved = *p;
     gc_score(msn, car, dif, status, p, stats, sizeof stats);
     q[0] = 0;
@@ -597,6 +596,7 @@ redo:
     if (status != 2) en[3] = 0;
     gs_close_all();
     gc_db_clips(status, m, trial);
+    gsnd_play(0x7a, 0x32, 1);   /* DOS starts the loop after the result cutscenes (0x25db1). */
     while (next == -1) {
         gbl_input *in;
         int h, click;
@@ -606,6 +606,7 @@ redo:
             *p = saved;
             gs_close_all();
             gsnd_stop_all();
+            gvoice_stop(GBL_MX[m].debrief_snd);
             g_in.key = 0;
             goto redo;
         }
@@ -618,6 +619,7 @@ redo:
         if (click) {
             switch (h) {
             case 0:   /* LOGOFF */
+                gvoice_stop(GBL_MX[m].debrief_snd);   /* DOS stops the voice before the exit clips (0x26026). */
                 gsnd_stop(0x7a);
                 gs_show_frame(1, 1);
                 draw_bg(); gs_update(); gbl_frame();
