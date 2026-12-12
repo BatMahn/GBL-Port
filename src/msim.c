@@ -3814,7 +3814,8 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
         best = (int32_t)lrintf(portion * DOS_AIM_LENGTH);
     }
     const int hit = hitq != -2 || hitb >= 0;
-    if (hit && self == -1 && (hitq < 0 || !s->units[hitq].destroyed)) {
+    if (hit && self == -1) {
+        /* The DOS ray saves the hit object even if the target key will reject it as a wreck. */
         s->reticle_actor = hitq >= 0 ? hitq : -1;
         s->reticle_bld = hitb;
     }

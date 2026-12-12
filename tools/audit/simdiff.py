@@ -1316,17 +1316,26 @@ def arm_convergence(rep, rnd, n):
 
 @test
 def aim_hull(rep, rnd, n):
-    """The full DOS ray reports its integer contact range against a unit piece."""
+    """The DOS ray reports contact against a unit piece, and the player latches the hit before target validation."""
     e = gblemu.Emu()
-    root, piece, ray, found = (e.alloc(0x80) for _ in range(4))
+    root, piece, ray, query, found, shooter, previous, unit = (e.alloc(0x100) for _ in range(8))
     e.w32(0xa5f6c, root)
     e.w32(root + 0x10, piece)
     e.w16(piece + 2, 0x100)
     e.w16(piece + 0x14, 1)
     e.w8(piece + 0x24, 6)
+    e.w32(PLAYER, 0)
+    e.w32(0xa6658, 2)
+    e.w32(0x10a394, unit)
+    e.stub(0x4a9d0)
+
+    def trace_aim(em):
+        em.write(em.reg('edx'), em.read(ray, 0x38))
+
+    e.stub(0x545e0, trace_aim)
     I3, I4 = ctypes.c_int32 * 3, ctypes.c_int32 * 4
     hull = lib('msim').shim_aim_sphere
-    hull.argtypes = (I3, I3, I4)
+    hull.argtypes = (I3, I3, I4, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int32))
     cases = [((0, 0, 65536), (0, 0, z, 400)) for z in (-400, 0, 399, 400, 401, 9000, 150300, 150400)]
     for _ in range(n):
         angle = rnd.uniform(-math.pi, math.pi)
@@ -1341,10 +1350,23 @@ def aim_hull(rep, rnd, n):
         for axis, component in enumerate(sphere):
             e.w32(piece + 0x34 + 4 * axis, component)
         e.call(0x1daf0, eax=ray, edx=eye[0], ebx=eye[1], ecx=eye[2], stack=(*direction, 150000))
-        hit = e.call(0x1c640, eax=ray, edx=found, ebx=0)
-        expected = e.call(0x1db90, eax=ray) if hit else -1
-        actual = hull(I3(*eye), I3(*direction), I4(*sphere))
-        rep.check(actual == expected, (eye, direction, sphere, expected, actual))
+        e.write(query, e.read(ray, 0x38))
+        contact = e.call(0x1c640, eax=query, edx=found, ebx=0)
+        distance = e.call(0x1db90, eax=query) if contact else -1
+        for player, wreck in ((1, 0), (1, 1), (0, 1)):
+            e.w32(shooter + 4, 0 if player else 2)
+            e.w16(unit + 0x14, 6 if wreck else 0)
+            e.w32(0x16d798, previous)
+            e.w32(shooter + 0xb0, 0)
+            hit = e.call(0x544b0, eax=shooter) == piece
+            expected_latch = 0 if e.r32(0x16d798) == piece else 1
+            latched = ctypes.c_int32()
+            actual = hull(I3(*eye), I3(*direction), I4(*sphere), player, wreck, ctypes.byref(latched))
+            rep.check((actual, latched.value) == (distance, expected_latch),
+                      (eye, direction, sphere, player, wreck, distance, expected_latch, actual, latched.value))
+        if hit:
+            # The DOS selector rejects a wreck after the collision routine has latched it.
+            rep.check(gblemu.s32(e.call(0x2a590, eax=0, edx=1)) == -3, 'wreck is not targetable')
 
 
 @test

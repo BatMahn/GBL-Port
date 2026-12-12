@@ -265,20 +265,23 @@ void shim_aim_point(int32_t yaw, int32_t pitch, const int32_t eye[3], int32_t ra
     }
 }
 
-int32_t shim_aim_sphere(const int32_t origin[3], const int32_t vector[3], const int32_t sphere[4])
+int32_t shim_aim_sphere(const int32_t origin[3], const int32_t vector[3], const int32_t sphere[4],
+                       int player, int destroyed, int32_t *reticle)
 {
     mech3d_part piece = {.objl = 1, .group = 3,
                          .pos = {(float)sphere[0], (float)sphere[1], (float)sphere[2]},
                          .dos_sphere = {0, 0, 0, sphere[3]}};
     world_actor actor = {.mech = {.parts = &piece, .part_count = 1}};
-    combat_unit unit = {0};
+    combat_unit unit = {.destroyed = destroyed};
     int armed = 1;
-    msim sim = {.actors = &actor, .actor_count = 1, .units = &unit, .armed = &armed};
+    msim sim = {.actors = &actor, .actor_count = 1, .units = &unit, .armed = &armed, .reticle_actor = 1};
     const float start[3] = {(float)origin[0], (float)origin[1], (float)origin[2]};
     const float direction[3] = {(float)vector[0] / 65536.0f, (float)vector[1] / 65536.0f,
                                 (float)vector[2] / 65536.0f};
     float length;
-    return aim_ray(&sim, -1, start, direction, &length) ? (int32_t)length : -1;
+    const int hit = aim_ray(&sim, player ? -1 : 1, start, direction, &length);
+    *reticle = sim.reticle_actor;
+    return hit ? (int32_t)length : -1;
 }
 
 void shim_flight_drive(int32_t heading, int32_t speed, int32_t input, int ticks, int grounded,
