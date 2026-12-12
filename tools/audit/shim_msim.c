@@ -900,6 +900,31 @@ int shim_pose_eye(int unit_class, int centre_height, const int32_t *origin, floa
     return mech3d_head_point(&model, eye);
 }
 
+int shim_pose_weapon_mount(const int32_t angles[4], const int32_t origin[3],
+                           const int32_t offsets[12], float mount[3], float rotation[9])
+{
+    mech3d model = {.centre_h = 900, .skel_count = 5, .bind_count = 1,
+                    .twist_node = 2, .pitch_node = 3, .eye_node = -1,
+                    .heading = angles[0] / 65536.0f, .tilt = angles[1] / 65536.0f,
+                    .twist = angles[2] / 65536.0f, .gun_pitch = angles[3] / 65536.0f};
+    memcpy(model.origin, origin, sizeof model.origin);
+    memcpy(model.skel_offset[0], offsets, sizeof model.skel_offset[0]);
+    for (int i = 0; i < model.skel_count; i++) {
+        model.skel_index[i] = i;
+        model.skel_parent[i] = i - 1;
+        if (i > 1) memcpy(model.skel_offset[i], offsets + (i - 1) * 3, sizeof model.skel_offset[i]);
+    }
+    for (int i = 0; i < 8; i++) model.pofo_node[i] = -1;
+    model.pofo_node[0] = 4;
+    const int saved_hips = mech3d_dos_hips;
+    mech3d_dos_hips = 1;
+    mech3d_pose(&model, NULL, 0);
+    mech3d_dos_hips = saved_hips;
+    const float root[3] = {(float)origin[0], (float)origin[1], (float)origin[2]};
+    mech3d_mount_rot(&model, 0, model.heading, rotation);
+    return mech3d_mount_world(&model, 0, root, model.heading, mount);
+}
+
 int shim_class2_contact(const int32_t *before, const int32_t *after, const int32_t *centre,
                         int mover_radius, int actor_radius, const int32_t *attempted,
                         const int32_t *other, int32_t *out)

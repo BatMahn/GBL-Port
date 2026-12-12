@@ -1658,6 +1658,40 @@ def pose_eye(rep, rnd, n):
 
 
 @test
+def pose_weapon_mount(rep, rnd, n):
+    """GBL 0x3bfb2 and 0x3be55 compose a POFO below a pitched arm and twisted torso."""
+    e = gblemu.Emu()
+    I3, I4, I12 = (ctypes.c_int32 * size for size in (3, 4, 12))
+    F3, F9 = ctypes.c_float * 3, ctypes.c_float * 9
+    mount = lib('msim').shim_pose_weapon_mount
+    mount.argtypes = (I4, I3, I12, F3, F9)
+    world, local = e.alloc(48), e.alloc(48)
+    for i in range(max(n, 20) * 4):
+        heading, torso_pitch, twist, gun_pitch = (rnd.randint(-a << 16, a << 16) if i else 0
+                                                 for a in (180, 90, 90, 90))
+        # The live port stores 16.16 angles in a float. Give both sides the same representable input.
+        angles = tuple(round(ctypes.c_float(a / 65536).value * 65536)
+                       for a in (heading, torso_pitch, twist, gun_pitch))
+        heading, torso_pitch, twist, gun_pitch = angles
+        origin = tuple(rnd.randint(-70000, 70000) for _ in range(3))
+        offsets = tuple(rnd.randint(-2500, 2500) for _ in range(12))
+        e.call(0x3bfb2, stack=(world, 0, heading, 0, *origin, 0))
+        nodes = ((0, 0, offsets[:3], 0), (-torso_pitch, twist, offsets[3:6], 1),
+                 (-gun_pitch, 0, offsets[6:9], 0), (0, 0, offsets[9:], 0))
+        for j, (pitch, yaw, translation, mode) in enumerate(nodes):
+            e.call(0x3bfb2, stack=(local, pitch, yaw, 0, *translation, mode))
+            e.call(0x3be55, eax=world, edx=local, ecx=world)
+            if j == 0:  # the first child has no offset and the root receives the mech centre height.
+                e.w32(world + 0x28, e.rs32(world + 0x28) + 900)
+        want = tuple(e.rs32(world + 0x24 + axis * 4) for axis in range(3))
+        want_rot = tuple(ctypes.c_float(e.rs32(world + j * 4) / (1 << 29)).value for j in range(9))
+        pos, rotation = F3(), F9()
+        status = mount(I4(*angles), I3(*origin), I12(*offsets), pos, rotation)
+        rep.check(status == 0 and tuple(pos) == want and tuple(rotation) == want_rot,
+                  f'angles {angles}, DOS {want}, port {tuple(pos)}')
+
+
+@test
 def class2_contact(rep, rnd, n):
     """GBL 0x20320 uses the authored radius, destination, and octagonal fixed-point normal."""
     e = gblemu.Emu()

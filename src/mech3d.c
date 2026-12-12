@@ -908,47 +908,86 @@ static void mat3_axis(float *m, int axis, float deg)
     else { m[0] = c; m[1] = -s; m[3] = s; m[4] = c; }
 }
 
+static void dos_matmul(int32_t out[9], const int32_t a[9], const int32_t b[9])
+{
+    int32_t product[9];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            product[i * 3 + j] = (int32_t)dos_r29((int64_t)a[i * 3] * b[j] +
+                (int64_t)a[i * 3 + 1] * b[3 + j] + (int64_t)a[i * 3 + 2] * b[6 + j]);
+    memcpy(out, product, sizeof product);
+}
+
+/* The torso controller (GBL 0x27a96) passes mode 1 to 0x3bfb2.
+ * When both angles are nonzero it derives column 1 from columns 2 and 0. */
+static void dos_torso_rotation(int32_t pitch, int32_t yaw, int32_t rot[9])
+{
+    dos_rotation(pitch, yaw, 0, rot);
+    if (pitch == 0 || yaw == 0) return;
+    const int64_t cp = dos_cos(pitch), sp = dos_sin(pitch);
+    const int64_t cy = dos_cos(yaw), sy = dos_sin(yaw);
+    rot[0] = (int32_t)cy;
+    rot[2] = (int32_t)sy;
+    rot[3] = (int32_t)dos_r29(sp * sy);
+    rot[5] = (int32_t)-dos_r29(sp * cy);
+    rot[6] = (int32_t)-dos_r29(cp * sy);
+    rot[8] = (int32_t)dos_r29(cp * cy);
+    rot[1] = (int32_t)dos_r29((int64_t)rot[5] * rot[6] - (int64_t)rot[3] * rot[8]);
+    rot[4] = (int32_t)dos_r29((int64_t)rot[8] * rot[0] - (int64_t)rot[2] * rot[6]);
+    rot[7] = (int32_t)dos_r29((int64_t)rot[2] * rot[3] - (int64_t)rot[0] * rot[5]);
+}
+
 static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                         float wrot[MECH3D_MAX_NODES][9], float wpos[MECH3D_MAX_NODES][3], int done[MECH3D_MAX_NODES])
 {
     float hr[9];
+    int32_t dos_root[9], dos_world[MECH3D_MAX_NODES][9];
     int i, k, pass;
     static const float I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     const int dos_hips = mech3d_dos_hips && m->bind_count > 0 && m->centre_h > 0;   /* an animated unit (a mech) */
 
-    mat3_axis(hr, 1, m->heading);
+    if (dos_hips) dos_rotation(0, (int32_t)lrintf(m->heading * 65536.0f), 0, dos_root);
+    else mat3_axis(hr, 1, m->heading);
     memset(done, 0, MECH3D_MAX_NODES * sizeof *done);
     /* resolve parents first: repeat until every node is placed (tree depth is small) */
     for (pass = 0; pass < MECH3D_MAX_NODES; pass++) {
         int progress = 0;
         for (i = 0; i < m->skel_count; i++) {
             float lrot[9], lpos[3], tmp[9];
+            int32_t dos_local[9];
             int pi = -1;
             if (done[i]) continue;
             if (m->skel_parent[i] >= 0 && m->skel_parent[i] != m->skel_index[i]) {
                 for (k = 0; k < m->skel_count; k++) if (m->skel_index[k] == m->skel_parent[i]) pi = k;
                 if (pi >= 0 && !done[pi]) continue;
             }
-            memcpy(lrot, I, sizeof I);
+            const int torso = m->twist_node >= 0 && m->skel_index[i] == m->twist_node;
+            const int weapon = m->pitch_node >= 0 && m->skel_index[i] == m->pitch_node;
             for (k = 0; k < 3; k++) lpos[k] = (float)m->skel_offset[i][k];
             if (dos_hips && pi >= 0 && (m->skel_parent[pi] < 0 || m->skel_parent[pi] == m->skel_index[pi]))
-                lpos[0] = lpos[1] = lpos[2] = 0;   /* the DOS hips: no OBJ offset (mech3d_dos_hips) */
-            if (m->twist_node >= 0 && m->skel_index[i] == m->twist_node && m->tilt != 0) {
-                /* the torso node turned by (tilt / 2, twist, 0) (GBL 0x26d05 -> 0x1e350 -> 0x3bfb2): applied as the tilt
-                 * about the legs' x axis, then the twist - the order as DOSBox JESSSCN1 shows it (twisted, then tilted down:
-                 * the frame 83.6 % pixel-equal, against 60.9 % the other way round); 0x3bfb2's matrix as the node uses it
-                 * (rows or columns) not traced further - ASSUMED by that capture */
-                mat3_axis(tmp, 0, -m->tilt);
-                mat3_mul(lrot, lrot, tmp);
-            }
-            if (m->twist_node >= 0 && m->skel_index[i] == m->twist_node && m->twist != 0) {
-                mat3_axis(tmp, 1, m->twist);
-                mat3_mul(lrot, lrot, tmp);
-            }
-            if (m->pitch_node >= 0 && m->skel_index[i] == m->pitch_node && m->gun_pitch != 0) {
-                /* GBL 0x27a2f for arms, 0x2f08b for a turret's guns. */
-                mat3_axis(tmp, 0, -m->gun_pitch);
-                mat3_mul(lrot, lrot, tmp);
+                lpos[0] = lpos[1] = lpos[2] = 0;
+            if (dos_hips) {
+                dos_torso_rotation(torso ? (int32_t)lrintf(-m->tilt * 65536.0f) : 0,
+                                   torso ? (int32_t)lrintf(m->twist * 65536.0f) : 0, dos_local);
+                if (weapon && m->gun_pitch != 0) {
+                    int32_t gun[9];
+                    dos_rotation((int32_t)lrintf(-m->gun_pitch * 65536.0f), 0, 0, gun);
+                    dos_matmul(dos_local, dos_local, gun);
+                }
+            } else {
+                memcpy(lrot, I, sizeof I);
+                if (torso && m->tilt != 0) {
+                    mat3_axis(tmp, 0, -m->tilt);
+                    mat3_mul(lrot, lrot, tmp);
+                }
+                if (torso && m->twist != 0) {
+                    mat3_axis(tmp, 1, m->twist);
+                    mat3_mul(lrot, lrot, tmp);
+                }
+                if (weapon && m->gun_pitch != 0) {
+                    mat3_axis(tmp, 0, -m->gun_pitch);
+                    mat3_mul(lrot, lrot, tmp);
+                }
             }
             if (anim)
                 for (k = 0; k < m->bind_count; k++) {
@@ -956,32 +995,41 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                     float v;
                     if (m->bind_node[k] != m->skel_index[i] || tr < 0 || tr >= anim->track_count) continue;
                     v = anim_value(anim, tr, t) + (m->pose_off && tr < ANIM_MAX_TRACKS ? m->pose_off[tr] : 0.0f);
-                    /* the torso (the record's first THNG node = the twist node, every mech) gets its whole local rotation
-                     * from the controller each frame (0x1001a180 -> 0x1000f990 -> 0x1002f070 / 0x1000f8f0: pitch, twist,
-                     * roll 0), so the walk's rotation keys on it (0x1000dec0 -> 0x1000f9d0, small relative turns) never
-                     * add up: no torso sway (Gargoyle +-4 deg yaw, Battlemaster / Hellbringer / Summoner +-2.6, Firemoth
-                     * pitch). Its translation keys stay */
-                    if (anim->tracks[tr].type > 2 && m->skel_index[i] == m->twist_node) continue;
-                    if (anim->tracks[tr].type <= 2) lpos[anim->tracks[tr].type] += v;
-                    else { mat3_axis(tmp, anim->tracks[tr].type - 3, v); mat3_mul(lrot, lrot, tmp); }
+                    const int type = anim->tracks[tr].type;
+                    /* The controller replaces the torso's rotation each frame, while its translation keys persist. */
+                    if (type > 2 && torso) continue;
+                    if (type >= 0 && type <= 2) lpos[type] += v;
+                    else if (type >= 3 && type <= 5) {
+                        if (dos_hips) {
+                            const int32_t angle = (int32_t)lrintf(v * 65536.0f);
+                            int32_t delta[9];
+                            dos_rotation(type == 3 ? angle : 0, type == 4 ? angle : 0, type == 5 ? angle : 0, delta);
+                            dos_matmul(dos_local, dos_local, delta);
+                        } else {
+                            mat3_axis(tmp, type - 3, v);
+                            mat3_mul(lrot, lrot, tmp);
+                        }
+                    }
                 }
-            if (pi < 0) {
-                /* root: mech heading and world origin */
-                mat3_mul(wrot[i], hr, lrot);
-                for (k = 0; k < 3; k++)
-                    wpos[i][k] = hr[k * 3] * lpos[0] + hr[k * 3 + 1] * lpos[1] + hr[k * 3 + 2] * lpos[2] + (float)m->origin[k];
-                if (dos_hips) {   /* the DOS root object: feet + the centre, whole units */
-                    /* GBL 0x278ac: class 2's origin already holds the absolute centre elevation. */
-                    if (m->unit_class != 2) wpos[i][1] += (float)m->centre_h;
-                    for (k = 0; k < 3; k++) wpos[i][k] = floorf(wpos[i][k] + 0.5f);
+            if (dos_hips) {
+                const int32_t *parent = pi < 0 ? dos_root : dos_world[pi];
+                dos_matmul(dos_world[i], parent, dos_local);
+                for (k = 0; k < 9; k++) wrot[i][k] = (float)dos_world[i][k] / 536870912.0f;
+                for (k = 0; k < 3; k++) {
+                    double offset = (double)parent[k * 3] * lpos[0] +
+                                    (double)parent[k * 3 + 1] * lpos[1] +
+                                    (double)parent[k * 3 + 2] * lpos[2];
+                    wpos[i][k] = (pi < 0 ? (float)m->origin[k] : wpos[pi][k]) +
+                                 (float)floor(offset / 536870912.0 + 0.5);
                 }
+                /* Class 2 already stores its centre elevation (GBL 0x278ac). */
+                if (pi < 0 && m->unit_class != 2) wpos[i][1] += (float)m->centre_h;
             } else {
-                mat3_mul(wrot[i], wrot[pi], lrot);
+                const float *parent = pi < 0 ? hr : wrot[pi];
+                mat3_mul(wrot[i], parent, lrot);
                 for (k = 0; k < 3; k++)
-                    wpos[i][k] = wpos[pi][k] + wrot[pi][k * 3] * lpos[0] + wrot[pi][k * 3 + 1] * lpos[1] + wrot[pi][k * 3 + 2] * lpos[2];
-                /* DOS: every object's world position is whole units - the parent's plus its turned local offset, rounded
-                 * (0x3b20c = GBL 0x3bc9c: >> 29 rounded) - so the eye and the parts sit where the original's integers put them */
-                if (dos_hips) for (k = 0; k < 3; k++) wpos[i][k] = wpos[pi][k] + floorf(wrot[pi][k * 3] * lpos[0] + wrot[pi][k * 3 + 1] * lpos[1] + wrot[pi][k * 3 + 2] * lpos[2] + 0.5f);
+                    wpos[i][k] = parent[k * 3] * lpos[0] + parent[k * 3 + 1] * lpos[1] + parent[k * 3 + 2] * lpos[2] +
+                                 (pi < 0 ? (float)m->origin[k] : wpos[pi][k]);
             }
             done[i] = 1;
             progress = 1;
@@ -1404,20 +1452,10 @@ static void wp_yaw(wp_xf *x, float deg)
     dos_rotation(0, (int32_t)lrintf(deg * 65536.0f), 0, x->R);
 }
 
-static void wp_matmul(int32_t out[9], const int32_t a[9], const int32_t b[9])
-{
-    int32_t product[9];
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++)
-            product[i * 3 + j] = (int32_t)dos_r29((int64_t)a[i * 3] * b[j] +
-                (int64_t)a[i * 3 + 1] * b[3 + j] + (int64_t)a[i * 3 + 2] * b[6 + j]);
-    memcpy(out, product, sizeof product);
-}
-
 static void wp_mul(const wp_xf *a, const wp_xf *b, wp_xf *o)
 {
     wp_xf r;
-    wp_matmul(r.R, a->R, b->R);
+    dos_matmul(r.R, a->R, b->R);
     for (int i = 0; i < 3; i++) {
         const double translation = (double)a->R[i * 3] * b->t[0] + (double)a->R[i * 3 + 1] * b->t[1] +
                                    (double)a->R[i * 3 + 2] * b->t[2];
@@ -1595,7 +1633,7 @@ static void wp_turn(wp_xf *x, uint8_t *turns, int32_t pitch, int32_t yaw, int32_
 {
     int32_t rotation[9];
     dos_rotation(pitch, yaw, roll, rotation);
-    wp_matmul(x->R, x->R, rotation);
+    dos_matmul(x->R, x->R, rotation);
     /* The original staggers these passes among objects across the mission. */
     if (++*turns == 128) {
         for (int i = 0; i < 3; i++) wp_normalize(x->R, i * 3, 1);
