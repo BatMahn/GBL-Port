@@ -552,7 +552,7 @@ float shim_shot_terrain(int moving, int type, int from_back, int projectile)
 }
 
 int32_t shim_scenery_lod(const int32_t height[2], const int32_t size[2], int32_t depth,
-                          int32_t scale, int moving, int rebuild, int32_t x, int direct_view)
+                          int32_t scale, int moving, int rebuild, int32_t x, int view, int fine_last)
 {
     wtb_vertex vertices[2][4] = {0};
     wtb_poly polygons[2] = {{.n = 4, .idx = {0, 1, 2, 3}}, {.n = 4, .idx = {0, 1, 2, 3}}};
@@ -567,17 +567,24 @@ int32_t shim_scenery_lod(const int32_t height[2], const int32_t size[2], int32_t
             vertices[model][v].z = v < 2 ? -size[model] : size[model];
         }
     }
+    if (!fine_last) {
+        const wtb_object first = objects[0];
+        objects[0] = objects[1];
+        objects[1] = first;
+    }
     mech3d_part part = {.coll = 7, .moving = moving, .model = {.objects = objects, .object_count = 2}};
     const mech3d world = {.parts = &part, .part_count = 1};
     msim s = {0};
     msim_set_world(&s, &world);
     const int first = wtb_dos_lod_first(&part.model);
-    if (direct_view) {
+    if (view == 1) {
         const float eye[3] = {0, (float)height[1], (float)-depth};
         const int64_t rows[3][3] = {{1 << 29, 0, 0}, {0, 1 << 29, 0}, {0, 0, 1 << 29}};
         const int32_t focal[2] = {65536, 65536};
         msim_dos_scenery_view(&s, eye, rows, focal, 1, 10000, scale);
-    } else msim_dos_scenery_lod(&s, 0, wtb_dos_lod_at(&part.model, first, depth, scale));
+    } else if (view == 0) {
+        msim_dos_scenery_lod(&s, 0, wtb_dos_lod_at(&part.model, first, depth, scale));
+    }
     if (rebuild) msim_set_world(&s, &world);
     const terrain_t *terrain = s.terrain;
     const float start[3] = {(float)x, 2500, 0}, end[3] = {(float)x, 250, 0};

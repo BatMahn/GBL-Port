@@ -616,9 +616,26 @@ def scenery_lod_contact(rep, rnd, n):
         for v in range(4):
             e.w8(polygon + 0x40 + v, v)
     e.stub(0x3ec8e)
+    e.stub(0x5a7d8, lambda em: em.alloc(em.reg('eax')))
+    e.stub(0x5a7c0)
+    e.call(0x50e10, eax=1, edx=1, ebx=1)
+    e.call(0x50e50, eax=0)
+    cursor = e.alloc(4)
+    load_order = {}
+    for fine_last in (0, 1):
+        data = bytearray()
+        for selector in ((1000, 1) if fine_last else (1, 1000)):
+            name = ('face_%d' % selector).encode('ascii').ljust(16, b'\x00')
+            data.extend(struct.pack('<4sI16sHHHH', b'WTBO', 100, name, 2, 0, 0x1000, 0))
+            data.extend(struct.pack('<8i', 0, 0, 0, 0, 100, 0, 0, 0))
+        source = e.alloc(len(data))
+        e.write(source, bytes(data))
+        e.w32(cursor, 0)
+        geom = e.call(0x51410, eax=source, edx=cursor, ebx=len(data), ecx=0)
+        load_order[fine_last] = first if e.r32(e.r32(geom + 0x20)) == 1 else last
     I2 = ctypes.c_int32 * 2
     run = lib('msim').shim_scenery_lod
-    run.argtypes = (I2, I2, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_int32, ctypes.c_int)
+    run.argtypes = (I2, I2, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_int32, ctypes.c_int, ctypes.c_int)
     for _ in range(n * 4):
         heights = [rnd.randint(700, 1500), rnd.randint(1750, 2200)]
         sizes = [rnd.randint(25, 225), rnd.randint(250, 350)]
@@ -634,17 +651,20 @@ def scenery_lod_contact(rep, rnd, n):
             e.call(0x38b30, eax=mesh + e.r32(mesh + 8), edx=mesh + 0x18)
         e.w32(camera + 0xb8, scale)
         e.call(0x3d830, eax=obj, edx=depth)
-        for axis, (start, end) in enumerate(((x, x), (2500, 250), (0, 0))):
-            for offset, value in ((0, start), (12, end), (24, end - start)):
-                e.w32(seg + axis * 4 + offset, value)
-        e.w32(seg + 0x34, 0)
-        e.call(0x1dbb0, eax=seg)
-        expected = e.rs32(seg + 0x10) if e.call(0x1f310, eax=obj, edx=seg) else -1
-        for moving, rebuild, direct_view in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
-            actual = run(I2(*heights), I2(*sizes), depth, scale, moving, rebuild, x, direct_view)
-            rep.check(actual == expected,
-                      f'camera {depth}, threshold {threshold}, ray x {x}, moving {moving}, rebuild {rebuild}, '
-                      f'direct view {direct_view}: DOS {expected}, port {actual}')
+        selected = e.r32(obj + 0x20)
+        for view, fine_last in ((0, 1), (1, 1), (-1, 1), (-1, 0)):
+            e.w32(obj + 0x20, selected if view >= 0 else load_order[fine_last])
+            for axis, (start, end) in enumerate(((x, x), (2500, 250), (0, 0))):
+                for offset, value in ((0, start), (12, end), (24, end - start)):
+                    e.w32(seg + axis * 4 + offset, value)
+            e.w32(seg + 0x34, 0)
+            e.call(0x1dbb0, eax=seg)
+            expected = e.rs32(seg + 0x10) if e.call(0x1f310, eax=obj, edx=seg) else -1
+            for moving, rebuild in ((0, 0), (1, 0), (0, 1)):
+                actual = run(I2(*heights), I2(*sizes), depth, scale, moving, rebuild, x, view, fine_last)
+                rep.check(actual == expected,
+                          f'camera {depth}, threshold {threshold}, ray x {x}, moving {moving}, rebuild {rebuild}, '
+                          f'view {view}, fine last {fine_last}: DOS {expected}, port {actual}')
 
 @test
 def projectile_scenery(rep, rnd, n):

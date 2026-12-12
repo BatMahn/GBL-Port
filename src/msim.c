@@ -5723,11 +5723,14 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
             first = wtb_dos_lod_first(&p->model);
             if (p->model.objects[first].dos_lod < 0) first = 0;
             else {
-                if (!t->scenery) t->scenery = calloc((size_t)w->part_count, sizeof *t->scenery);
-                if (t->scenery) {
+                int count = 1;
+                while (count < p->model.object_count && p->model.objects[count].dos_lod >= 0) count++;
+                if (count > 1 && !t->scenery) t->scenery = calloc((size_t)w->part_count, sizeof *t->scenery);
+                if (count > 1 && t->scenery) {
                     scenery_hull *hull = &t->scenery[i];
-                    hull->mesh = first;
-                    hull->count = p->model.object_count;
+                    /* 0x51410 leaves the last loaded mesh active until the first draw. */
+                    hull->mesh = count - 1;
+                    hull->count = count;
                     if (!p->moving) hull->faces = calloc((size_t)hull->count, sizeof *hull->faces);
                 }
             }
