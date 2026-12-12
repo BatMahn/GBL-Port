@@ -52,30 +52,13 @@ static FILE *gbl_dp_fopen(const char *name, const char *mode);
 #endif
 static FILE *gbl_dp_fopen(const char *name, const char *mode)
 {
-    char path[1400], alt[64];
-    const char *base;
-    size_t k;
-    FILE *f;
+    char path[1400];
     if (mode[0] != 'w' && mode[0] != 'a' && !strchr(mode, '+')) return dp_fopen(name, mode);
     if (!g_dir[0]) return dp_fopen(name, mode);
-    for (base = name; strpbrk(base, "\\/"); base = strpbrk(base, "\\/") + 1) {}
-    if (base != name) {   /* a subfolder (GIDDI\CONFIG00.CPC): the install's copy if it has that folder, else as before */
-        snprintf(path, sizeof path, "%s/%.*s", g_dir, (int)(base - name - 1), name);
-        for (k = strlen(g_dir); path[k]; k++) if (path[k] == '\\') path[k] = '/';
-        if (!(f = fopen(path, "r"))) return dp_fopen(name, mode);   /* (a directory opens for reading on POSIX) */
-        fclose(f);
-    }
-    snprintf(path, sizeof path, "%s/%s", g_dir, name);
-    for (k = strlen(g_dir); path[k]; k++) if (path[k] == '\\') path[k] = '/';
-    if ((f = fopen(path, "rb"))) { fclose(f); return fopen(path, mode); }   /* exists in the install: as spelled */
-    snprintf(alt, sizeof alt, "%s", name);
-    for (k = 0; alt[k]; k++) alt[k] = (char)tolower((unsigned char)alt[k]);
-    snprintf(path, sizeof path, "%s/%s", g_dir, alt);
-    for (k = strlen(g_dir); path[k]; k++) if (path[k] == '\\') path[k] = '/';
-    if ((f = fopen(path, "rb"))) { fclose(f); return fopen(path, mode); }   /* exists in lower case */
-    snprintf(path, sizeof path, "%s/%s", g_dir, name);
-    for (k = strlen(g_dir); path[k]; k++) if (path[k] == '\\') path[k] = '/';
-    return fopen(path, mode);   /* new: the DOS spelling */
+    if (dp_resolve_in(g_dir, name, path, sizeof path) == 0) return fopen(path, mode);
+    if (snprintf(path, sizeof path, "%s/%s", g_dir, name) >= (int)sizeof path) return NULL;
+    for (char *p = path + strlen(g_dir); *p; p++) if (*p == '\\') *p = '/';
+    return fopen(path, mode);
 }
 #define dp_fopen gbl_dp_fopen
 
