@@ -907,6 +907,7 @@ static int gbl_hall(void)
     }
     gs_close_all();
     gsnd_stop(snd);
+    gsnd_stop(0x79);   /* the original frees the Mission Computer hover sound too (0x1e98d) */
     return next;
 }
 
