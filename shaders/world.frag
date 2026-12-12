@@ -133,6 +133,22 @@ ivec2 dos_nclip_a(ivec3 A, ivec3 B, ivec2 Aa, ivec2 Ba, int nr) {
   if (B.z <= A.z) return A.z == B.z ? Aa : ivec2(dos_muldiv(Aa.x - Ba.x, nr - B.z, A.z - B.z) + Ba.x, dos_muldiv(Aa.y - Ba.y, nr - B.z, A.z - B.z) + Ba.y);
   return ivec2(dos_muldiv(Ba.x - Aa.x, nr - A.z, B.z - A.z) + Aa.x, dos_muldiv(Ba.y - Aa.y, nr - A.z, B.z - A.z) + Aa.y);
 }
+// The type-7 CEL fill (GBL 0x5ccc9) rounds the two edges before walking the span.
+// Its inclusive span steps by the distance between the edge pixels.
+ivec2 dos_cel_edge(ivec2 a, ivec2 b, int delta, int rows) {
+  return a + 0x8000 + delta * ((b - a) / rows);
+}
+ivec2 dos_cel_uv(int x1, int x2, ivec2 uv1, ivec2 uv2) {
+  if (x2 <= x1) {
+    int x = x1; x1 = x2; x2 = x;
+    ivec2 uv = uv1; uv1 = uv2; uv2 = uv;
+  }
+  int left = x1 >> 16, width = (x2 >> 16) - left;
+  int k = clamp(int(floor(glFragCoord.x)) - int(u_vpo.x) - left, 0, width);
+  ivec2 uv = (uv1 + k * ((uv2 - uv1) / max(width, 1))) >> 16;
+  if (any(lessThan(uv, ivec2(0))) || any(greaterThanEqual(uv, ivec2(u_texsize)))) return ivec2(-2);
+  return uv;
+}
 #if !DOS_REC
 // one chain (dir -1: backward, the first, 0x5a5eb; + 1 forward, 0x5a689) at DOS row y: (x, c) in 16.16
 // an edge's x step, trunc((dx << 16) / rows), modulo 2^32 as the original's 32-bit registers hold it - computed in parts so
@@ -282,7 +298,8 @@ ivec4 dos_gedge(ivec2 V[20], int m, int top, int dir, int y, int ybot) {
 //  run of w & 15, linear between: (u_end - u_start) >> 4 a pixel in a run of 16, trunc((u_end - u_start) / n) in the last.
 // The texel is (u >> 16) & (width - 1), (v >> 16) & (height - 1). Here in floats where the original's 64-bit products
 // lose nothing (u q / q), integers for the steps. ivec2(-1): not applicable (near-clipped, not trusted)
-ivec2 dos_ttex(bool persp) {
+ivec2 dos_ttex(int ptype) {
+  bool persp = ptype == 5;
   int s = v_texsel - 1, n = 0, top = 0, ybot, nc = 0, nr = dos_nearof(s);
   ivec2 V[20]; vec3 A[20];   // (u or u q, v or v q, q)
   ivec3 Cc[18]; ivec2 Uc[18]; bool near = false;   // Uc: u, v << 16 (0x3e80c: the vertex's texel << 16)
@@ -336,6 +353,11 @@ ivec2 dos_ttex(bool persp) {
   ivec4 e1 = dos_gedge(V, n, top, -1, y, ybot), e2 = dos_gedge(V, n, top, 1, y, ybot);
   int x1 = int(uint(V[e1.x].x) * 65536u + 0x8000u + uint(e1.z) * dos_xstep(V[e1.y].x - V[e1.x].x, e1.w));
   int x2 = int(uint(V[e2.x].x) * 65536u + 0x8000u + uint(e2.z) * dos_xstep(V[e2.y].x - V[e2.x].x, e2.w));
+  if (ptype == 7) {
+    ivec2 u1 = dos_cel_edge(ivec2(A[e1.x].xy), ivec2(A[e1.y].xy), e1.z, e1.w);
+    ivec2 u2 = dos_cel_edge(ivec2(A[e2.x].xy), ivec2(A[e2.y].xy), e2.z, e2.w);
+    return dos_cel_uv(x1, x2, u1, u2);
+  }
   vec3 a1 = A[e1.x] + float(e1.z) * (A[e1.y] - A[e1.x]) / float(e1.w), a2 = A[e2.x] + float(e2.z) * (A[e2.y] - A[e2.x]) / float(e2.w);
   if (x2 <= x1) { int ti = x1; x1 = x2; x2 = ti; vec3 ta = a1; a1 = a2; a2 = ta; }   // (0x67681: the larger x the right)
   int xL = x1 >> 16, w = (x2 >> 16) - xL + 1, k = clamp(int(floor(glFragCoord.x)) - int(u_vpo.x) - xL, 0, w - 1);
@@ -501,7 +523,8 @@ void dos_cover() {
 // a record's texture attributes as dos_ttex's A: (u q, v q, q) or (u, v, 0)
 vec3 dos_ra(int i, bool persp) { ivec4 R = u_drec[i]; if (persp) { float qq = 1.0 / float(max(R.w, 1)); return vec3(vec2(R.yz) * qq, qq); } return vec3(vec2(R.yz), 0.0); }
 // dos_ttex from the records (the coverage's discards were dos_gouraud's)
-ivec2 dos_ttex(bool persp) {
+ivec2 dos_ttex(int ptype) {
+  bool persp = ptype == 5;
   if (v_drec < 0) return ivec2(-1);
   ivec4 H0 = u_drec[v_drec], H1 = u_drec[v_drec + 1];
   int ybot = H1.y, ytop = H1.x;
@@ -510,6 +533,11 @@ ivec2 dos_ttex(bool persp) {
   ivec4 A0 = u_drec[ea], A1 = u_drec[ea + 1], B0 = u_drec[eb], B1 = u_drec[eb + 1];
   int x1 = int(uint(A1.x) * 65536u + 0x8000u + uint(y - A0.y) * uint(A0.w));
   int x2 = int(uint(B1.x) * 65536u + 0x8000u + uint(y - B0.y) * uint(B0.w));
+  if (ptype == 7) {
+    ivec2 u1 = dos_cel_edge(u_drec[H0.w + A1.y].yz, u_drec[H0.w + A1.z].yz, y - A0.y, A0.z);
+    ivec2 u2 = dos_cel_edge(u_drec[H0.w + B1.y].yz, u_drec[H0.w + B1.z].yz, y - B0.y, B0.z);
+    return dos_cel_uv(x1, x2, u1, u2);
+  }
   vec3 p1 = dos_ra(H0.w + A1.y, persp), q1 = dos_ra(H0.w + A1.z, persp), p2 = dos_ra(H0.w + B1.y, persp), q2 = dos_ra(H0.w + B1.z, persp);
   vec3 a1 = p1 + float(y - A0.y) * (q1 - p1) / float(A0.z), a2 = p2 + float(y - B0.y) * (q2 - p2) / float(B0.z);
   if (x2 <= x1) { int ti = x1; x1 = x2; x2 = ti; vec3 ta = a1; a1 = a2; a2 = ta; }   // (0x67681: the larger x the right)
@@ -743,9 +771,10 @@ void main() {
 // textured (5-7: 0x5b549 affine, 0x3fb20 perspective) polygons have no dither in DOS
     if (kind == 3) { o_color = vec4(dos_gouraud_colour(lev), 1.0); return; }
     vec4 tx = texture(u_tex, v_uv / u_texsize);
-    int ptype = int(base);   // (5 / 6: the textured types with the exact spans and texel mapping, glr set_layer)
-    if ((ptype == 5 || ptype == 6) && v_texsel > 0 && u_dos_exact != 0 && v_dtrust != 0) {
-      ivec2 tc = dos_ttex(ptype == 5);
+    int ptype = int(base);
+    if ((ptype >= 5 && ptype <= 7) && v_texsel > 0 && u_dos_exact != 0 && v_dtrust != 0) {
+      ivec2 tc = dos_ttex(ptype);
+      if (tc.x == -2) discard;
       if (tc.x >= 0) tx = texelFetch(u_tex, tc, 0);
     }
     if (tx.a < 0.5) discard;

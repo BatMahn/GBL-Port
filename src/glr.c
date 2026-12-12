@@ -1015,7 +1015,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 }
                 if (r->dos && !model->extended) {   /* the DOS colour word (MW2.EXE 0x38ae3): (kind, base index, intensity) */
                     int ty = (q->color >> 12) & 7;
-                    if ((ty >= 5 || ty == 3) && batch < GLR_SLOTS) { poly_col[0] = 2; poly_col[1] = (float)(ty == 5 || ty == 6 ? ty : 0); poly_col[2] = 255; }   /* (g: the type, world.frag dos_ttex) */
+                    if ((ty >= 5 || ty == 3) && batch < GLR_SLOTS) { poly_col[0] = 2; poly_col[1] = (float)(ty >= 5 && ty <= 7 ? ty : 0); poly_col[2] = 255; }   /* (g: the type, world.frag dos_ttex) */
                     else if (ty == 0 || ty == 2 || ty == 3) { poly_col[0] = 0; poly_col[1] = (float)((q->color >> 4) & 0xff); poly_col[2] = 0; }
                     else { poly_col[0] = ty == 4 ? 3.0f : 1.0f; poly_col[1] = (float)(((q->color >> 8) & 0xf) * 16); poly_col[2] = ty >= 5 ? 255.0f : (float)(q->color & 0xff); }
                 }

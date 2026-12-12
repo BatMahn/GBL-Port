@@ -61,6 +61,7 @@ enum {
     GV_WHITE,      /* colour white, alpha kept (the HUD flash's second pass) */
     GV_SHARP,      /* each texel a param x param block (HUD u_sharp: "sharp bilinear" as bilinear on the upscale) */
     GV_DOS,        /* DOS: the texel's palette index through shade level param (0-15) of the DOS table, as colours */
+    GV_DOSCEL,     /* GV_DOS with power-of-two padding to keep the CEL texels in place */
     GV_SHARP_SQRTA,
     GV_DOSPAIR,    /* the DOS table's palette (row 16) as pairs: row n = colours n, n + 1 (checkerboards by s = x + y) */
     GV_DOSTC,      /* ENHANCED (world.frag dos_tc_shade): the texel's colour at shade level param / 8 - its two LUMA rows'
@@ -155,6 +156,7 @@ void gl12_flush(void);
 void gl12_fog_table(const float rgb[3], int kind);   /* the fog texture's colour and table (GF_TABLE / GF_RAMP) */
 int  gl12_fog_size(void);                            /* its entries (the table's index range) */
 const uint8_t *gl12_tex_texels(rb_tex t, int *w, int *h);   /* a texture's level 0 (CPU copy) */
+int gl12_cel_size(int size);   /* padded CEL dimension, or zero if it exceeds the texture limit */
 /* triangles in window coordinates of the current target with texel coordinates of a texture's tiled variant: cut at
  * the tiles' (and wrap) edges, each piece drawn from its tile (exact, also bilinear) */
 void gl12_tiled_tris(const gl12_key *k, rb_tex t, const gl12_vtx *v, int n);

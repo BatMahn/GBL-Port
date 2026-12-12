@@ -1171,16 +1171,16 @@ static void dos_row(const dpoly *P, int y, drow *R)
     R->r = y - P->V[P->top][1];
 }
 
-/* the textured types 5 / 6's texel walk (dos_ttex): the polygon's DOS points (their camera integers) and (u q, v q, q) or
+/* the textured types 5–7's texel walk (dos_ttex): the polygon's DOS points (their camera integers) and (u q, v q, q) or
  * (u, v), for every row */
-typedef struct { int s, ok, persp, n, top, ybot; int V[20][2]; double A[20][3]; } tpoly;
-static void tpoly_make(int s, int persp, tpoly *T)
+typedef struct { int s, ok, ptype, n, top, ybot; int V[20][2]; double A[20][3]; } tpoly;
+static void tpoly_make(int s, int ptype, tpoly *T)
 {
     int t, n = 0, i, nc = 0, nr = dos_nearof(s), isnear = 0, k;
     int Cc[18][3];
     int32_t Uc[18][2], R[20][7];   /* the corners' texel u, v << 16 (the records' +0x14 / +0x18, 0x3e80c); the records */
     memset(T, 0, sizeof *T);
-    T->s = s; T->persp = persp;
+    T->s = s; T->ptype = ptype;
     for (t = 0; t < 16; t++) {
         int b = s + 3 * t, c;
         for (c = t == 0 ? 0 : 1; c < 3; c++) {
@@ -1214,7 +1214,7 @@ static void tpoly_make(int s, int persp, tpoly *T)
     if (n >= 3) n = dos_clip2d(R, n);   /* the 2D clip: the cut's z and u, v as the original's records */
     for (i = 0; i < n; i++) {
         T->V[i][0] = R[i][3]; T->V[i][1] = R[i][4];
-        if (persp) { const float qq = 1.0f / (float)(R[i][2] > 1 ? R[i][2] : 1); T->A[i][0] = (float)R[i][5] * qq; T->A[i][1] = (float)R[i][6] * qq; T->A[i][2] = qq; }
+        if (ptype == 5) { const float qq = 1.0f / (float)(R[i][2] > 1 ? R[i][2] : 1); T->A[i][0] = (float)R[i][5] * qq; T->A[i][1] = (float)R[i][6] * qq; T->A[i][2] = qq; }
         else { T->A[i][0] = R[i][5]; T->A[i][1] = R[i][6]; T->A[i][2] = 0; }
     }
     if (n < 3) return;
@@ -1233,7 +1233,14 @@ static void tedge(const tpoly *T, int dir, int y, int o[4])   /* dos_gedge: a, b
     o[0] = a; o[1] = b; o[2] = y - r0; o[3] = cnt;
 }
 /* the row's walk: xL, w and the ends' (u, v[, q]) as the shader keeps them (floats) */
-typedef struct { int xL, w; float a1[3], a2[3]; } trow;
+typedef struct { int xL, w; float a1[3], a2[3]; int32_t uv[2][2]; } trow;
+static void ttex_cel_edge(const tpoly *T, const int e[4], int32_t uv[2])
+{
+    for (int c = 0; c < 2; c++) {
+        const int32_t a = (int32_t)T->A[e[0]][c], b = (int32_t)T->A[e[1]][c];
+        uv[c] = (int32_t)(a + 0x8000LL + e[2] * (((int64_t)b - a) / e[3]));
+    }
+}
 static void ttex_row(const tpoly *T, int y, trow *R)
 {
     int e1[4], e2[4], x1, x2, c;
@@ -1241,6 +1248,13 @@ static void ttex_row(const tpoly *T, int y, trow *R)
     tedge(T, -1, y, e1); tedge(T, 1, y, e2);
     x1 = (int)((unsigned)T->V[e1[0]][0] * 65536u + 0x8000u + (unsigned)e1[2] * dos_xstep(T->V[e1[1]][0] - T->V[e1[0]][0], e1[3]));
     x2 = (int)((unsigned)T->V[e2[0]][0] * 65536u + 0x8000u + (unsigned)e2[2] * dos_xstep(T->V[e2[1]][0] - T->V[e2[0]][0], e2[3]));
+    if (T->ptype == 7) {
+        R->xL = (x1 < x2 ? x1 : x2) >> 16;
+        R->w = ((x1 > x2 ? x1 : x2) >> 16) - R->xL + 1;
+        ttex_cel_edge(T, x1 < x2 ? e1 : e2, R->uv[0]);
+        ttex_cel_edge(T, x1 < x2 ? e2 : e1, R->uv[1]);
+        return;
+    }
     for (c = 0; c < 3; c++) {
         a1[c] = (float)T->A[e1[0]][c] + (float)e1[2] * ((float)T->A[e1[1]][c] - (float)T->A[e1[0]][c]) / (float)e1[3];
         a2[c] = (float)T->A[e2[0]][c] + (float)e2[2] * ((float)T->A[e2[1]][c] - (float)T->A[e2[0]][c]) / (float)e2[3];
@@ -1254,7 +1268,14 @@ static void ttex_row(const tpoly *T, int y, trow *R)
 static int ttex_run(const tpoly *T, const trow *R, int k, int kmax, int base[2], int step[2])
 {
     const int w = R->w;
-    if (!T->persp) {
+    if (T->ptype == 7) {
+        for (int c = 0; c < 2; c++) {
+            step[c] = w > 1 ? (int)(((int64_t)R->uv[1][c] - R->uv[0][c]) / (w - 1)) : 0;
+            base[c] = (int)(R->uv[0][c] + (int64_t)k * step[c]);
+        }
+        return kmax;
+    }
+    if (T->ptype == 6) {
         int c;
         for (c = 0; c < 2; c++) { step[c] = (int)truncf((R->a2[c] - R->a1[c]) / (float)w); base[c] = (int)R->a1[c] + 0x8000 + k * step[c]; }
         return kmax;
@@ -1275,6 +1296,12 @@ static int ttex_run(const tpoly *T, const trow *R, int k, int kmax, int base[2],
         for (c = 0; c < 2; c++) base[c] = u0[c] + j * step[c];
         return end < kmax ? end : kmax;
     }
+}
+
+static int ttex_cel_inside(const int base[2], const int step[2], int k, int64_t w, int64_t h)
+{
+    const int64_t u = base[0] + (int64_t)k * step[0], v = base[1] + (int64_t)k * step[1];
+    return u >= 0 && u < w && v >= 0 && v < h;
 }
 
 /* ---- a triangle's GL coverage, row by row, and its interpolants (screen-affine planes of a / w and 1 / w) */
@@ -1421,7 +1448,8 @@ typedef struct {
     float A, fd;           /* ENHANCED: lf = A - max(z, 0) / fd (fd 0: none), clamped 0..15 */
     int fog;               /* ENHANCED: the Titanium fog */
     float col[4];          /* DM_DBG */
-    gl12_key key;          /* DM_TEX: GV_DOS of the level, nearest, the alpha test */
+    gl12_key key;          /* DM_TEX: DOS texture of the level, nearest, the alpha test */
+    int cel_w, cel_h;      /* the CEL texture's padded size in GL */
     const tpoly *tp;       /* DM_TEX with the types 5 / 6 texel walk */
 } dmode;
 
@@ -1495,7 +1523,7 @@ static void seg_out(const tcov *T, const dmode *M, const dpoly *P, const drow *R
     }
     case DM_TEX: {
         const float tsx = G.D.u_texsize[0] > 0 ? G.D.u_texsize[0] : 1.0f, tsy = G.D.u_texsize[1] > 0 ? G.D.u_texsize[1] : 1.0f;
-        if (M->tp) {   /* the types 5 / 6: the original's texel walk, linear in runs */
+        if (M->tp) {   /* the types 5–7: the original's texel walk, linear in runs */
             const tpoly *TP = M->tp;
             trow TR;
             const int y0 = (int)G.F.u_vp[1] - 1 - (py - (int)G.F.u_vpo[1]);
@@ -1515,16 +1543,24 @@ static void seg_out(const tcov *T, const dmode *M, const dpoly *P, const drow *R
                     end = ttex_run(TP, &TR, kk, kmax, base, step);
                     pe = px + (end - kk);
                 }
-                for (c = 0; c < 2; c++) {   /* (whole periods taken off: the masks wrap) */
+                int start = px, finish = pe;
+                if (TP->ptype == 7) {
+                    /* CEL coordinates outside the image are transparent. A linear run intersects the bitmap once. */
+                    while (start <= finish && !ttex_cel_inside(base, step, start - px, PX, PY)) start++;
+                    while (finish > start && !ttex_cel_inside(base, step, finish - px, PX, PY)) finish--;
+                    if (start > finish) { px = pe + 1; continue; }
+                }
+                for (c = 0; c < 2; c++) {
                     long long b = base[c], P2 = c ? PY : PX;
-                    b -= (b >= 0 ? b / P2 : (b - P2 + 1) / P2) * P2;
-                    t0[0][c] = (float)(((double)b - 0.5 * step[c] + 0.5) / 65536.0 / (c ? tsy : tsx));
-                    t0[1][c] = (float)(((double)b + ((double)(pe - px) + 0.5) * step[c] + 0.5) / 65536.0 / (c ? tsy : tsx));
+                    if (TP->ptype != 7) b -= (b >= 0 ? b / P2 : (b - P2 + 1) / P2) * P2;
+                    const double size = TP->ptype == 7 ? (double)(c ? M->cel_h : M->cel_w) : (c ? tsy : tsx);
+                    t0[0][c] = (float)(((double)b + ((double)(start - px) - 0.5) * step[c] + 0.5) / 65536.0 / size);
+                    t0[1][c] = (float)(((double)b + ((double)(finish - px) + 0.5) * step[c] + 0.5) / 65536.0 / size);
                 }
                 t0[0][2] = t0[1][2] = 0; t0[0][3] = t0[1][3] = 1.0f;
-                zr[0] = order ? g_dord : (float)pl_at(&T->zn, (double)px, yc);
-                zr[1] = order ? g_dord : (float)pl_at(&T->zn, (double)(pe + 1), yc);
-                row_quad(&M->key, px, pe, py, zr, NULL, NULL, t0, NULL, -1);
+                zr[0] = order ? g_dord : (float)pl_at(&T->zn, (double)start, yc);
+                zr[1] = order ? g_dord : (float)pl_at(&T->zn, (double)(finish + 1), yc);
+                row_quad(&M->key, start, finish, py, zr, NULL, NULL, t0, NULL, -1);
                 px = pe + 1;
             }
             return;
@@ -1696,7 +1732,7 @@ static void dos_tri_spans(const wv *v[3], const dmode *M, const dpoly *P)
 
 /* ---- one triangle of the world program */
 static dpoly g_dp;      /* the last DOS polygon's span data (s, lev) */
-static tpoly g_tp;      /* the last textured type 5 / 6 polygon's walk */
+static tpoly g_tp;      /* the last textured polygon's walk */
 
 static const dpoly *dpoly_get(int s, float lev)
 {
@@ -2020,9 +2056,16 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         if (exactcov) {
             const int ptype = (int)base;
             M.mode = DM_TEX; M.key = k; M.key.filt = GL_NEAREST;
-            if ((ptype == 5 || ptype == 6) && fl->dtrust != 0) {
-                if (g_tp.s != fl->texsel - 1 || g_tp.persp != (ptype == 5)) tpoly_make(fl->texsel - 1, ptype == 5, &g_tp);
-                if (g_tp.ok) M.tp = &g_tp;
+            if (ptype == 7) {
+                M.cel_w = gl12_cel_size((int)D->u_texsize[0]);
+                M.cel_h = gl12_cel_size((int)D->u_texsize[1]);
+            }
+            if (ptype >= 5 && ptype <= 7 && fl->dtrust != 0) {
+                if (g_tp.s != fl->texsel - 1 || g_tp.ptype != ptype) tpoly_make(fl->texsel - 1, ptype, &g_tp);
+                if (g_tp.ok && (ptype != 7 || (M.cel_w && M.cel_h))) {
+                    M.tp = &g_tp;
+                    if (ptype == 7) M.key.var = GV_DOSCEL;
+                }
             }
             dos_tri_spans(v, &M, P);
             return;

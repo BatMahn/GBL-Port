@@ -63,6 +63,12 @@ static void *grow(void *p, int *cap, int need, size_t elem)
 gl12_tex *gl12_T(rb_tex t) { return t > 0 && (int)t < g12_ntex && g12_tex[t].live ? &g12_tex[t] : NULL; }
 static gl12_buf *B(rb_buf b) { return b > 0 && (int)b < g_nbuf && g_buf[b].live ? &g_buf[b] : NULL; }
 static int pot(int v) { int p = 1; while (p < v) p <<= 1; return p; }
+int gl12_cel_size(int size)
+{
+    if (size <= 0 || size > g12_maxtex) return 0;
+    const int padded = pot(size);
+    return padded <= g12_maxtex ? padded : 0;
+}
 
 /* ---- the GL state cache (the calls made only on a change) */
 static struct {
@@ -379,6 +385,7 @@ const uint8_t *gl12_tex_texels(rb_tex h, int *w, int *hh)
 
 /* the DOS table's identity (the texture on the world's unit 1 and its version): a DOS variant made from another is stale */
 static uint32_t dos_key(void) { gl12_tex *d = gl12_T(G.tex[1]); return d ? (uint32_t)G.tex[1] * 1000003u + d->ver : 0; }
+static int variant_uses_dos_palette(int kind) { return kind == GV_DOS || kind == GV_DOSCEL || kind == GV_DOSTC; }
 
 /* the texels of a variant (malloc'd; *w, *h its size) */
 static uint8_t *variant_texels(const gl12_tex *t, int kind, int param, int *w, int *h)
@@ -418,7 +425,7 @@ static uint8_t *variant_texels(const gl12_tex *t, int kind, int param, int *w, i
     o = malloc(n * 4);
     if (!o) return NULL;
     memcpy(o, t->rgba, n * 4);
-    if (kind == GV_DOS) {   /* the texel's index (red) through shade level param, as the palette colour (row 16) */
+    if (kind == GV_DOS || kind == GV_DOSCEL) {   /* the texel's index (red) through shade level param, as the palette colour (row 16) */
         int tw = 0, th = 0, lev = param;
         const uint8_t *tab = gl12_tex_texels(G.tex[1], &tw, &th);
         for (i = 0; i < n; i++) {
@@ -535,7 +542,7 @@ static gl12_var *var_make(gl12_tex *t, int kind, int param, int tiled)
     uint8_t *px;
     int w, h;
     if (!v) return NULL;
-    v->kind = kind; v->param = param; v->ver = t->ver; v->dosver = kind == GV_DOS || kind == GV_DOSTC ? dos_key() : 0; v->tiled = tiled;
+    v->kind = kind; v->param = param; v->ver = t->ver; v->dosver = variant_uses_dos_palette(kind) ? dos_key() : 0; v->tiled = tiled;
     px = variant_texels(t, kind, param, &w, &h);
     if (!px) { free(v); return NULL; }
     if (!tiled) {
@@ -543,7 +550,13 @@ static gl12_var *var_make(gl12_tex *t, int kind, int param, int tiled)
         uint8_t *cur = px;
         if (W > g12_maxtex) W = g12_maxtex;
         if (H > g12_maxtex) H = g12_maxtex;
-        if (W != w || H != h) {
+        if (kind == GV_DOSCEL && (W != w || H != h)) {
+            uint8_t *padded = W >= w && H >= h ? calloc((size_t)W * (size_t)H, 4) : NULL;
+            if (!padded) { free(px); free(v); return NULL; }
+            for (int y = 0; y < h; y++)
+                memcpy(padded + (size_t)y * (size_t)W * 4, px + (size_t)y * (size_t)w * 4, (size_t)w * 4);
+            free(px); px = cur = padded; w = W; h = H;
+        } else if (W != w || H != h) {
             uint8_t *r = resample(px, w, h, W, H);
             if (g12_trace) fprintf(stderr, "gl12: texture %d x %d resampled to %d x %d\n", w, h, W, H);
             if (r) { free(px); px = cur = r; w = W; h = H; }
@@ -558,7 +571,7 @@ static gl12_var *var_make(gl12_tex *t, int kind, int param, int tiled)
             int nw, nh;
             glTexImage2D(GL_TEXTURE_2D, lv, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, cur);
             lv++;
-            if (!t->mips || (w == 1 && h == 1)) break;
+            if (kind == GV_DOSCEL || !t->mips || (w == 1 && h == 1)) break;
             nx = half(cur, w, h, &nw, &nh);
             if (cur != px) free(cur);
             if (!nx) { cur = px; break; }
@@ -619,7 +632,7 @@ static gl12_var *var_get(rb_tex h, int kind, int param, int tiled)
     if (!t || !t->rgba) return NULL;
     for (pp = &t->vars; (v = *pp) != NULL; pp = &v->next) {
         if (v->kind != kind || v->tiled != tiled || v->param != (param | rp)) continue;
-        if (v->ver == t->ver && ((kind != GV_DOS && kind != GV_DOSTC) || v->dosver == dos_key())) return v;
+        if (v->ver == t->ver && (!variant_uses_dos_palette(kind) || v->dosver == dos_key())) return v;
         *pp = v->next; v->next = NULL; var_free(v);   /* stale */
         break;
     }
