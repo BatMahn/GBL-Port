@@ -545,8 +545,6 @@ static const uint8_t *chunk_find(const prj_record *r, const char *tag, uint32_t 
     }
     return NULL;
 }
-static void shell_message(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg);
-static int shell_dialog(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg, int def);
 static uint32_t rd32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 /* the engine table (0x7f6cc, 79 x {rating, mass x 100, manufacturer}: ratings 10..400 in steps of 5); the ENGINE page's
@@ -833,7 +831,6 @@ static void ed_unassign(medit *e, int loc, int s)
 }
 static const int DIAG_ORDER[8] = {4,5,6,7,1,3,2,0};   /* the diagram's pieces: piece p is location p */
 
-static void shell_message(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg);
 
 /* little-endian fields (MW2DIF.CFG / MW2SND.CFG values) */
 static int32_t rd32(const uint8_t *b) { return (int32_t)(b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24); }
@@ -909,60 +906,3 @@ static void db_shp_frame(int entry, int frame, int x, int y)
     }
     free(e);
 }
-static int shell_dialog(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg, int def)
-{
-    char buf[256], *lines[8], *btn[4];
-    int n = 0, nb = 0, i, chosen = -1, pressed = -1;
-    char *p2;
-    uint8_t *saved = malloc(sizeof g_fb);
-    const uint8_t (*pal)[3] = (const uint8_t (*)[3])g_bg.pal;
-    int n0 = g_ntext;
-    snprintf(buf, sizeof buf, "%s", msg);
-    p2 = strchr(buf, '#');
-    if (p2) {
-        char *b = p2 + 1;
-        *p2 = 0;
-        while (b && nb < 4) { btn[nb++] = b; b = strchr(b, '|'); if (b) *b++ = 0; }
-    }
-    p2 = buf;
-    while (p2 && n < 8) { lines[n++] = p2; p2 = strchr(p2, '|'); if (p2) *p2++ = 0; }
-    if (def < 0 || def >= nb) def = nb > 0 ? nb - 1 : 0;
-    if (saved) memcpy(saved, g_fb, sizeof g_fb);
-    while (chosen < 0) {
-        SDL_Event e;
-        if (saved) memcpy(g_fb, saved, sizeof g_fb);
-        g_ntext = n0;
-        db_shp_frame(5, 2, 172, 165);
-        text_layer_cull(172, 165, 172 + 296, 165 + 150);
-        for (i = 0; i < n; i++) draw_text(&g_fthin, 320 - text_width(&g_fthin, lines[i]) / 2, 197 + 16 * i, lines[i], pal, -1);
-        for (i = 0; i < nb; i++) {
-            int cx = 320 - 30 * (nb - 1) + 61 * i;
-            db_shp_frame(5, i == pressed ? 1 : 0, cx - 26, 263);
-            draw_text(&g_fthin, cx - text_width(&g_fthin, btn[i]) / 2, 276 - font_height(&g_fthin) / 2, btn[i], pal, -1);
-        }
-        if (headless) { chosen = def; break; }
-        while (SDL_PollEvent(&e)) {
-            SDL_ConvertEventToRenderCoordinates(rd, &e);   /* the pointer in the 640x480 space (SDL2 did this itself) */
-            if (e.type == SDL_EVENT_QUIT) chosen = def;
-            if (e.type == SDL_EVENT_KEY_DOWN) {
-                SDL_Keycode k = e.key.key;
-                if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_ESCAPE) chosen = def;
-                else for (i = 0; i < nb; i++) if (toupper((unsigned char)btn[i][0]) == toupper((int)k & 0x7f)) chosen = i;
-                if (nb == 0) chosen = 0;
-            }
-            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                int hit = -1, bx = (int)e.button.x, by = (int)e.button.y;
-                for (i = 0; i < nb; i++) { int cx = 320 - 30 * (nb - 1) + 61 * i; if (bx >= cx - 26 && bx <= cx + 26 && by >= 263 && by <= 289) hit = i; }
-                if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) pressed = hit;
-                else { if (hit >= 0 && hit == pressed) chosen = hit; pressed = -1; }
-            }
-        }
-        SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
-        SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
-        SDL_Delay(10);
-    }
-    if (saved && !headless) { memcpy(g_fb, saved, sizeof g_fb); g_ntext = n0; }
-    free(saved);
-    return chosen;
-}
-static void shell_message(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg) { shell_dialog(rd, tx, headless, msg, 0); }

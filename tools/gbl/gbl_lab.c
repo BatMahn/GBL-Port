@@ -3,7 +3,7 @@
  * /home/claude/gbl/ref/D_ia*.png, D2_*.png.
  *
  * Kept from the base shell (tools/gbl/gbl_common.c): the Mech Lab editor model (medit, ed_* helpers, mek_masses, the engine
- * table, armour rules), shell_dialog (FUN_00027a40), the fonts. GBL's own here: the screens' clip / hotspot layouts, the
+ * table, armour rules), the fonts. GBL's own here: the screens' clip / hotspot layouts, the
  * 32-row mech table use, the 35-row weapon table (the four new weapons 31-34 come from a local table - the sim's
  * base table stops at 30), the 14-weapon limit, the variant slots (200 x 13 bytes at 0xacfdc).
  *
@@ -677,8 +677,8 @@ static void gl_cust_click(int x, int y)
             }
             if (y >= 86 && e->sel_pool >= 0 && e->sel_pool < e->npool) {
                 int r2 = ed_assign(e, e->crit_loc, 0);
-                if (r2 == -1) shell_message(g_grd, g_gtx, g_headless, "Insufficient criticals|for item placement.#Ok");
-                if (r2 == -2) shell_message(g_grd, g_gtx, g_headless, "Jump Jets may only|be assigned to torso|or leg sections.#Ok");
+                if (r2 == -1) gbl_frame_dialog("Insufficient criticals|for item placement.#Ok", 0);
+                if (r2 == -2) gbl_frame_dialog("Jump Jets may only|be assigned to torso|or leg sections.#Ok", 0);
                 e->sel_pool = -1;
             }
         }
@@ -711,7 +711,7 @@ static void gl_cust_click(int x, int y)
             int sl = (y - 79) / 11;
             if (y >= 79 && sl < L->slot_count) {
                 uint16_t at = L->slots[sl];
-                if (at >= 5300 && at < 6000) shell_message(g_grd, g_gtx, g_headless, "Selected critical|can not be removed.#Ok");
+                if (at >= 5300 && at < 6000) gbl_frame_dialog("Selected critical|can not be removed.#Ok", 0);
                 else if (at) ed_unassign(e, e->crit_loc, sl);
             }
             { int l = gl_diag_hit(x, y); if (l >= 0) { gsnd_play(0x52, 0x28, 0); e->crit_loc = l; } }
@@ -842,18 +842,18 @@ static int gl_cust_save(void)
     FILE *f;
     int s;
     gl_ed_masses(e, &mm);
-    if (e->npool > 0) { shell_message(g_grd, g_gtx, g_headless, "Invalid 'Mech specification:|Unassigned criticals detected.#Ok"); return 0; }
-    if (mm.used > (double)e->d.tonnage + 1e-6) { shell_message(g_grd, g_gtx, g_headless, "Invalid 'Mech specification:|Chassis can not support|current mass.#Ok"); return 0; }
+    if (e->npool > 0) { gbl_frame_dialog("Invalid 'Mech specification:|Unassigned criticals detected.#Ok", 0); return 0; }
+    if (mm.used > (double)e->d.tonnage + 1e-6) { gbl_frame_dialog("Invalid 'Mech specification:|Chassis can not support|current mass.#Ok", 0); return 0; }
     for (s = 100; s < 200 && gl_var[s][0]; s++) {}
-    if (s >= 200) { shell_message(g_grd, g_gtx, g_headless, "Error: Too many mechs|of this variant to save.#Ok"); return 0; }
+    if (s >= 200) { gbl_frame_dialog("Error: Too many mechs|of this variant to save.#Ok", 0); return 0; }
     snprintf(nm, sizeof nm, "%s%02dusr", GBL_MECHS[gl_m].code, s - 100);   /* "%s%02dusr.mek": the first design is 00 */
     memset(e->d.config_raw, 0, sizeof e->d.config_raw);
     snprintf(e->d.config_name, sizeof e->d.config_name, "User Variant #%d", s - 99);
     n = mek_write(&e->d, buf, sizeof buf);
     if (gl_mekdir(dir, sizeof dir) != 0) { snprintf(dir, sizeof dir, "%s/mek", g_dir); mkdir(dir, 0755); }   /* fopen fails -> mkdir("mek") */
     snprintf(path, sizeof path, "%s/%s.mek", dir, nm);
-    if (!n || !(f = fopen(path, "wb"))) { shell_message(g_grd, g_gtx, g_headless, "Error saving 'Mech.#Ok"); return 1; }
-    if (fwrite(buf, 1, n, f) != n) { fclose(f); shell_message(g_grd, g_gtx, g_headless, "Error saving 'Mech.#Ok"); return 1; }
+    if (!n || !(f = fopen(path, "wb"))) { gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }
+    if (fwrite(buf, 1, n, f) != n) { fclose(f); gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }
     fclose(f);
     snprintf(gl_var[s], 13, "%.12s", nm);
     gl_vs = s;
@@ -979,7 +979,7 @@ static int gbl_mech_lab(void)
             case 5: {   /* CUSTOMIZE: the next free user slot names the design */
                 int s;
                 for (s = 100; s < 200 && gl_var[s][0]; s++) {}
-                if (s >= 200) { shell_message(g_grd, g_gtx, g_headless, "Error: Too many mechs|of this variant to save.#Ok"); break; }
+                if (s >= 200) { gbl_frame_dialog("Error: Too many mechs|of this variant to save.#Ok", 0); break; }
                 if (!gl_have) break;
                 gl_cust_slot = s;
                 ed_init(&gl_E, &gl_d);
@@ -992,7 +992,7 @@ static int gbl_mech_lab(void)
                 break;
             }
             case 6:   /* ACCEPT MECH: FUN_0003e0b0(-1, variant) refuses a chassis over the star's tonnage */
-                if (!gstar_slot(-1, gl_var[gl_vs], NULL, NULL)) shell_message(g_grd, g_gtx, g_headless, "'Mech exceeds|Keshik Defined Maximum Tonnage (KDMT)|for mission.#Ok");
+                if (!gstar_slot(-1, gl_var[gl_vs], NULL, NULL)) gbl_frame_dialog("'Mech exceeds|Keshik Defined Maximum Tonnage (KDMT)|for mission.#Ok", 0);
                 else ret = caller;
                 break;
             case 7: case 8:

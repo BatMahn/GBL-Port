@@ -80,7 +80,7 @@ static int gbl_frame_any(const gbl_input *in) { return in->quit || in->lclick ||
  * centred at 320 - 30 (n - 1) + 61 k, y 276 (0x114), boxes +-26 x +-13 drawn with the panel's frame 0 (up) / 1 (pressed)
  * at 64x24; text y = 276 - height / 2. A press on a button pushes it, the release over it picks it; Enter and Esc pick the
  * default; a letter key picks the button starting with it (upper-cased). The menu's FLEE TO DOS (0x275f3) is the same
- * code inline. The same layout as the base shell_dialog (gbl_common.c), here on gbl_frame's input. */
+ * code inline. */
 static int gbl_frame_dialog(const char *msg, int def)
 {
     char buf[256], *lines[8], *btn[4], *p;

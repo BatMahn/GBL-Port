@@ -95,7 +95,7 @@ static void gp_obj_text(int fe, int x, int y, const char *s)
     draw_text(gfont(fe), x, y, s, gbl_pal(), -1);
 }
 
-/* ---- the dialog (FUN_00027a40; base layout as shell_dialog: panel DATABASE entry 5 frame 2 at (172,165), lines
+/* ---- the dialog (FUN_00027a40: panel DATABASE entry 5 frame 2 at (172,165), lines
  * centred from y 197, 16 apart, buttons 61 apart at y 263) - driven by gbl_frame so scripted tests can answer it.
  * Return / Esc = the default, a button's first letter = that button. Returns the button index. */
 static int gp_dialog(const char *msg, int def)
