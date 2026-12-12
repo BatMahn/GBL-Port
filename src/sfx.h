@@ -45,7 +45,7 @@ static inline float sfx_pan(int p)
 /* The EFFECTS and VOICE sliders (MW2SND.CFG +4 / +8, 16.16): every sound scaled by effects, voice lines (sfx_play_voice)
  * by voice instead. */
 void sfx_set_gains(sfx *s, float effects, float voice);
-void sfx_play_voice(sfx *s, int index, float volume);
+int sfx_play_voice(sfx *s, int index, float volume);   /* 1 if playback starts */
 int  sfx_voice_audible(sfx *s, int index);   /* the VOICE slider up and the clip present */
 /* Play at a world position relative to the listener (cm; listener facing yaw degrees). */
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw);
@@ -116,8 +116,8 @@ int  sfx_voice_busy(sfx *s);
 void sfx_stop_voice(sfx *s, int index);
 /* decode an SFLX sound (a SNDS record or a disc .SFL file) to unsigned 8-bit at 11025 Hz; free(*out). Bytes, or -1 */
 int  sfx_decode_sflx(const unsigned char *rec, size_t len, unsigned char **out);
-/* play decoded 8-bit PCM on the voice channel (counts for sfx_voice_busy); the buffer must stay valid */
-void sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, float volume);
+/* Play decoded PCM on the voice channel. Returns 1 if playback starts. Keep the buffer valid until playback ends. */
+int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, float volume);
 /* stop every voice playing this buffer (sfx_play_pcm) */
 void sfx_stop_pcm(sfx *s, const unsigned char *pcm);
 /* set the volume (EFFECTS-scaled) and pan of every voice playing this buffer (a positional loop) */

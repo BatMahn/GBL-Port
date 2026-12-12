@@ -382,7 +382,7 @@ void sfx_destroy(sfx *s)
     free(s);
 }
 
-static void sfx_play_g(sfx *s, int index, float volume, float pan, int rate);
+static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate);
 static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
 static float s_ang = SFX_NO_ANG;   /* the next sfx_play_g is positional from this direction (sfx_play_at3) */
 void sfx_set_gains(sfx *s, float effects, float voice)
@@ -403,7 +403,14 @@ int sfx_voice_audible(sfx *s, int index)
     return c->data && c->len > 0;
 }
 void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 11025); }
-void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = 1; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 11025); s->next_is_voice = 0; } }
+int sfx_play_voice(sfx *s, int index, float volume)
+{
+    if (!s) return 0;
+    s->next_is_voice = 1;
+    const int played = sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 11025);
+    s->next_is_voice = 0;
+    return played;
+}
 double sfx_log_time = -1;   /* TEST ONLY (MW2_SFX_LOG): the caller's clock (s) printed with each play */
 /* TEST ONLY (MW2_SFX_SIMCLOCK=1): the voice channel counts as busy for each line's length on that clock (sfx_log_time),
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
@@ -417,14 +424,14 @@ static void sfx_log(const char *what, int index, float volume, int voice, float 
     if (s_delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, s_delay, pn);
     else fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f%s%s\n", sfx_log_time, what, index, (double)volume, voice ? " voice" : "", pn);
 }
-static void sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
+static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
 {
     clip *c;
     int k, best = 0;
     if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan);   /* TEST ONLY */
-    if (!s || index <= 0 || index >= SFX_CACHE || volume <= 0.01f) return;
+    if (!s || index <= 0 || index >= SFX_CACHE || volume <= 0.01f) return 0;
     c = &s->cache[index];
-    if (!c->data) { c->len = sfx_decode(s->a, index, &c->data); if (c->len <= 0) return; }
+    if (!c->data) { c->len = sfx_decode(s->a, index, &c->data); if (c->len <= 0) return 0; }
     s->plays++;
     SDL_LockAudioStream(s->dev);
     {   /* the engine (0x10032ad0 -> 0x10032000): a sound at its playing cap (the table's) does not start; else a free
@@ -433,14 +440,14 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
         int prio, cap, same = 0, busy = 0, steal = -1;
         snd_rule(index, &prio, &cap);
         for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].index == index) same++;
-        if (cap >= 0 && same >= cap) { SDL_UnlockAudioStream(s->dev); return; }
+        if (cap >= 0 && same >= cap) { SDL_UnlockAudioStream(s->dev); return 0; }
         /* the object loops have channels of their own (GBL 0x418e0 takes 8..15, 0x41980..0x419a4; 0x40a70 hands out 0..7, the count
          * +0x44 = 8 set at 0x44953 -> 0x41070): they do not fill the eight */
         for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && !s->v[k].is_voice && !s->v[k].objloop) { busy++; if (s->v[k].prio < prio && !s->v[k].loop) steal = k; }
         best = -1;
         if (s->next_is_voice || busy < 8) { for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; } }
         else best = steal;
-        if (best < 0) { SDL_UnlockAudioStream(s->dev); return; }
+        if (best < 0) { SDL_UnlockAudioStream(s->dev); return 0; }
         s->v[best].index = index; s->v[best].prio = prio;
     }
     s->v[best].c = c;
@@ -452,6 +459,7 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
     set_lr(&s->v[best], volume, pan);
     s->v[best].ang = s_ang; s->v[best].level = volume; s->v[best].pan_at = 0; s->v[best].objloop = 0;
     SDL_UnlockAudioStream(s->dev);
+    return 1;
 }
 
 static int sfx_varied_rate(sfx *s)
@@ -509,10 +517,10 @@ void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float
 
 int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop)
 {
-    if (s) volume *= gain_of(s->gain_fx);   /* the EFFECTS slider */
+    if (s) volume *= gain_of(s->next_is_voice ? s->gain_voice : s->gain_fx);
     int k, best = -1;
     if (s && pcm) sfx_log("pcm", len, volume, s->next_is_voice, 0.0f);   /* TEST ONLY */
-    if (!s || !pcm || len <= 0 || rate <= 0) return -1;
+    if (!s || !pcm || len <= 0 || rate <= 0 || (s->next_is_voice && volume <= 0.01f)) return -1;
     SDL_LockAudioStream(s->dev);
     for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; }
     if (best < 0) best = 0;
@@ -540,14 +548,14 @@ int sfx_play_pcm_objloop(sfx *s, const unsigned char *pcm, int len, int rate, fl
     return r;
 }
 
-void sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, float volume)
+int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, float volume)
 {
-    if (!s) return;
-    volume = volume * gain_of(s->gain_voice) / gain_of(s->gain_fx);   /* the VOICE slider, not EFFECTS */
+    if (!s) return 0;
     s->next_is_voice = 1;
-    sim_voice(len);   /* TEST ONLY */
-    sfx_play_pcm(s, pcm, len, 11025, volume, 0);
+    const int played = sfx_play_pcm(s, pcm, len, 11025, volume, 0) == 0;
     s->next_is_voice = 0;
+    if (played) sim_voice(len);   /* TEST ONLY */
+    return played;
 }
 
 int sfx_voice_busy(sfx *s)
