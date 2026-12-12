@@ -129,7 +129,7 @@ def main():
     # can set it early, and each vision mode can be switched off independently.
     out = run(inst, {
         'MW2_AUTOPILOT': '11.5,0,0,0,%s,1' % os.path.join(work, 'vision.ppm'),
-        'MW2_KEYS': '1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,9:w,9.5:l,10:w',
+        'MW2_KEYS': '0.8:n,1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,9:w,9.5:l,10:w',
         'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1',
     }, scene='SACHSCN1', startup=True)
     states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
@@ -143,6 +143,8 @@ def main():
     check('DOS vision modes follow keyboard startup and Systems menu rules',
           vision == ['0', '1', '1', '3', '2', '0', '1', '3'] and powers == ['1'] * 5 + ['2'] * 3,
           'vision %s, power %s' % (vision, powers))
+    check('Waypoint input during startup is discarded',
+          bool(states) and all(state.get('nav') == '-1' for state in states))
 
     wire = os.path.join(work, 'wire.ppm')
     camera = os.path.join(work, 'camera.ppm')

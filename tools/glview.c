@@ -6875,6 +6875,8 @@ int main(int argc, char **argv)
                 }
                 else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT") || A("RESET_NAVPOINT")) &&
                          g_sim.nav_count > 0) {
+                    /* Like the targeting inputs, the DOS controller only processes waypoint keys while online. */
+                    if (g_sim.player_unit.destroyed || !pl_move_tests()) continue;
                     player_select_nav(A("RESET_NAVPOINT") ? 0 : A("PREV_NAVPOINT") ? -1 : 1);
                 }
                 else if (g_world && A("RADAR_RESET_ZOOM")) {   /* 0x12410, action 0x31 restores the active descriptor's range. */
