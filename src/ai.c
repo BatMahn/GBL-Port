@@ -589,19 +589,24 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, int32_t n
         break;
     case 9: {   /* 0x1001fcc0 */
         *R = 10000.0f;
-        /* GBL 0x2d8c0: phase 0 jets while usable (heat < 40) and 0x2dd50 holds - the target 8 m above AND the line to it from
-         * the unit's own height blocked (the port: the height alone); phase 1 KEEPS the jets on for 0xb6 ticks (now <=
-         * +0x17a), steering at the target (0x22ce0) - the port had them off; phase 2 ends on the ground (0x2ddc0) */
+        /* GBL 0x2d8c0 lifts while the target remains above the obstruction.
+         * The transition releases the jets. Phase 1 steers for 0xb6 ticks. */
         if (m->man_phase == 0) {
             if (v->can_jump && v->heat < 40.0f && v->los_blocked_low) { m->jet = 1; break; }   /* 0x10020a30(40) */
             m->man_phase = 1; m->man_ticks = 0;
             if (v->can_jump && v->heat < 20.0f && ai_rand(m, 4) == 0) m->forced_man = 5;  /* 0x10020a30(20) */
-            m->jet = 1;   /* (now <= +0x17a = now + 0xb6) */
         } else if (m->man_phase == 1) {
             if (m->man_ticks > 182.0f) m->man_phase = 2;   /* + 0xb6 */
             else m->jet = 1;
-        } else if (v->height <= 0) {
-            done = 1;
+        } else {
+            /* GBL 0x2ddc0 brakes below 200 m. It holds the last jet input
+             * between the two descent speed thresholds. */
+            m->jet = was_jet;
+            if (v->has_jet_thrust && v->jet_fuel >= 0 && v->centre_y < 20000) {
+                if (v->vertical_velocity <= -899860) m->jet = 1;
+                else if (v->vertical_velocity > -793993) m->jet = 0;
+            }
+            done = v->height <= 0;
         }
         break;
     }
@@ -802,7 +807,7 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
     /* movement per state (engine 0x100130f0) */
     {
         float want = v->heading, dist = 0, R = 10000.0f, thr = 0, err, turn0;
-        int moving = 1, full_attack = 0, engaged;
+        int moving = 1, full_attack = 0, engaged, steer_during_jump = 0;
         switch (m->state) {
         case AI_TARGET:
             if (!v->has_enemy) { moving = 0; break; }
@@ -811,6 +816,7 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
         case AI_ATTACK:
             if (!v->has_enemy) { moving = 0; break; }
             want = v->enemy_bearing; dist = v->enemy_dist;
+            steer_during_jump = m->man == 9 && m->man_phase == 1;
             if (!attack_manoeuvre(m, v, ticks, now_tick, &R, &dist, &finish_manoeuvre)) return -1;
             active_manoeuvre = m->man;
             if (dist < 0) {   /* manoeuvres 1 / 7: steer to the slot point */
@@ -882,7 +888,7 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
          * (0x1001fe10) and 9 outside phase 1 (0x1001fcc0) do not, nor a tick without a manoeuvre (one just ended,
          * 0x1001f500): the leg input +0xc stays as it was (4 / 9 / 11 zero it at the start, 0x1001f290; 5 keeps the last
          * manoeuvre's) */
-        if (m->state == AI_ATTACK && (m->man < 0 || m->man == 4 || m->man == 5 || (m->man == 9 && m->man_phase != 1))) m->turn = turn0;
+        if (m->state == AI_ATTACK && (m->man < 0 || m->man == 4 || m->man == 5 || (m->man == 9 && !steer_during_jump))) m->turn = turn0;
         /* throttle 0x100134c0 (3Dfx floats, full = 1/64) in the DOS edition's integers (DOS 0x228d0, input +8 with full =
          * 0x400): 0x400 beyond 2 R, 0x333 (819 / 1024) from R, else 0; turning harder than 45 (|turn| >> 16 > 0x2d):
          * (0x4000000 - chop(|turn| x 2/3)) >> 16, at least 0x66 (102 / 1024); halved (>> 1) above 65 heat (heat >> 16 >

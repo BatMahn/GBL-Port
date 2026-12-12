@@ -3106,6 +3106,9 @@ void msim_step(msim *s, int32_t dt_ms)
         v.attack_avoid = attack_avoid_obstacles;
         v.avoid_context = &avoid_context;
         v.jet_fuel = s->units[i].jet_fuel;
+        v.has_jet_thrust = s->units[i].jet_ddy != 0.0f;
+        v.centre_y = (int32_t)lrintf(msim_unit_centre_y(s, i));
+        v.vertical_velocity = (int32_t)lrintf(s->units[i].vy * 65536.0f);
         v.height = s->units[i].y - s->units[i].ground;   /* above the terrain (ai.h): y is absolute - on raised ground the
                                                           * jump manoeuvres never saw a landing */
         /* the jump pre-check's probes (GBL 0x2cb80 -> 0x2dd50 / 0x2e450), only when the rest of it holds: the target a unit,

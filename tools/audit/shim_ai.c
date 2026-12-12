@@ -235,6 +235,29 @@ int shim_manoeuvre_landing_pick(int previous, unsigned roll, int queued, int fue
     mind.queue5 = queued;
     return choose_manoeuvre(&mind, &view);
 }
+
+void shim_ai_jump_phase(const int32_t state[9], int32_t result[3])
+{
+    ai_mind mind;
+    ai_init(&mind, 0);
+    unsigned roll = 1;
+    mind.roll = deadline_roll;
+    mind.roll_context = &roll;
+    mind.man = 9;
+    mind.man_phase = state[0];
+    mind.man_ticks = (float)(181 + state[8]);
+    mind.jet = state[1];
+    const ai_view view = {.height = state[2] ? 0.0f : 1.0f, .centre_y = state[3],
+                          .vertical_velocity = state[4], .jet_fuel = (float)state[5],
+                          .has_jet_thrust = state[6], .can_jump = state[5] >= 6 && state[6],
+                          .los_blocked_low = state[7]};
+    float range = 0, distance = 0;
+    int finished = 0;
+    attack_manoeuvre(&mind, &view, 1, 200, &range, &distance, &finished);
+    result[0] = mind.man_phase;
+    result[1] = mind.jet;
+    result[2] = finished;
+}
 /* manoeuvre 1's slot pick (flank_pick) for a bearing off the target's facing, rand(2) result r2 and the counters */
 int shim_flank_pick(float rel, int r2, const int *own, const int *tgt)
 { ai_mind m; ai_init(&m, 0); return flank_pick(&m, rel, r2, own, tgt); }

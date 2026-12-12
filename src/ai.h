@@ -98,6 +98,8 @@ typedef struct {
     int   los_blocked_low;   /* GBL 0x2dd50: the line to a target 8 m above blocked from the unit's own height (msim) */
     float height;            /* current height above ground, cm */
     float jet_fuel;          /* jet fuel, ticks (controller +0xc0; manoeuvre 5 ends under 1, 0x1001ea40) */
+    int   has_jet_thrust;
+    int32_t centre_y, vertical_velocity;   /* DOS world cm and 16.16 cm/tick, for braking a fall */
     int   pilot_level;       /* GPS 1-4 (engine +0x159); < 4 enables jump-to-turn (0x10020950) */
     int   avoiding;          /* an obstacle turn is active (GBL unit +0x18e) */
     int (*attack_avoid)(void *context, struct ai_mind *mind, float bearing, float turn, float throttle);

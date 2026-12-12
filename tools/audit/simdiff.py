@@ -1699,6 +1699,46 @@ def ai_landing_manoeuvre_pick(rep, rnd, n):
 
 
 @test
+def ai_jump_phases(rep, rnd, n):
+    """GBL manoeuvre 9 releases, steers, then brakes its descent at the original speeds."""
+    e = gblemu.Emu()
+    actor, controller, inputs = (e.alloc(size) for size in (0x200, 0x112, 0x60))
+    e.w32(actor + 0x20, controller)
+    e.w32(actor + 0x4c, inputs)
+    e.w32(NOW, 200)
+    for addr in (0x22b50, 0x233f0, 0x2eb60, 0x22ce0, 0x5a8ce, 0x4ae90):
+        e.stub(addr)
+    e.stub(0x4af60, ret=1)
+    I9, I3 = ctypes.c_int32 * 9, ctypes.c_int32 * 3
+    run = lib('ai').shim_ai_jump_phase
+    run.argtypes = (I9, I3)
+    run.restype = None
+    cases = [(phase, held, 0, 19999, -899860, 20, 1, blocked, expired)
+             for phase in (0, 1) for held in (0, 1) for blocked in (0, 1) for expired in (0, 1)]
+    cases.extend((2, held, standing, y, vy, fuel, thrust, 0, 0)
+                 for held in (0, 1) for standing in (0, 1) for y in (19999, 20000)
+                 for vy in (-1058659, -899860, -899859, -793993, -793992, 0)
+                 for fuel in (-2, 0, 20) for thrust in (0, 1))
+    for state in cases:
+        phase, held, standing, y, velocity, fuel, thrust, blocked, expired = state
+        e.w32(actor + 0x17e, phase)
+        e.w32(actor + 0x17a, 200 - expired)
+        e.w32(actor + 0x172, 0)
+        e.w32(actor + 0x54, y)
+        e.w32(actor + 0x78, standing)
+        e.w32(controller + 0xc4, fuel)
+        e.w32(controller + 0xf0, thrust)
+        e.w32(controller + 0xfc, velocity)
+        e.w8(inputs + 0x1d, held)
+        e.stub(0x2dd50, ret=blocked)
+        done = e.call(0x2d8c0, eax=actor)
+        expected = (e.r32(actor + 0x17e), e.r8(inputs + 0x1d), done)
+        actual = I3()
+        run(I9(*state), actual)
+        rep.check(tuple(actual) == expected, (state, expected, tuple(actual)))
+
+
+@test
 def flank_pick(rep, rnd, n):
     """GBL 0x2e9f0 (manoeuvre 1's slot: the sector of the attacker's bearing off the target's facing - 0x233f0 stubbed with
     the angle - and the counters +0x1a0..+0x1a7: the front case on the attacker's OWN record, the others on the target's)
