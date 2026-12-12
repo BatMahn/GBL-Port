@@ -4038,6 +4038,7 @@ static msim_shot *spawn_shot_h(msim *s, int weapon, int owner, const float from[
     sh->first = 0;
     sh->ams_d = -1;
     sh->id = ++s->shot_serial;
+    sh->dos_link = ++s->clist_next;   /* 0x53a8e shows the pool object (0x1fce0). */
     sh->cpa = -1;
     /* GBL 0x53aa3: the newest player launch supplies the F9/F10 candidate. */
     if (owner == -1) s->player_last_shot = missile ? sh->id : 0;

@@ -74,6 +74,7 @@ typedef struct {
     int   prox;                  /* +0x38 bit 0x8000: guidance found it within 1 m of the target's position (0x10045910);
                                   * the next tick it hits the target there (0x10044f60) */
     unsigned id;                 /* serial number, 1.. (shots are not kept in order: the camera follows one by id) */
+    int64_t dos_link;             /* successful launches show the pool object at the head of the DOS draw list */
     float aim_o[3], aim_d[3];    /* TEST ONLY: the player's aim line when it was fired (the eye, the reticle's direction) */
     int   first;                 /* drawing only: the first projectile of its weapon's volley - the
                                   * Titanium engine gives that one a light (mercsw 0x1006c470 / 0x1006cd6c) */

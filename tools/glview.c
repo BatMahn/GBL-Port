@@ -1896,7 +1896,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
             pp[k].rot[6] = -sy; pp[k].rot[7] = -cy * sp; pp[k].rot[8] = cy * cp;
             for (c3 = 0; c3 < 3; c3++) { pp[k].rot[c3 * 3] *= g_proj_scale[ps][0]; pp[k].rot[c3 * 3 + 1] *= g_proj_scale[ps][1]; pp[k].rot[c3 * 3 + 2] *= g_proj_scale[ps][2]; }
             pp[k].objtype = 0x400;
-            satmap_part(g_sat, &pp[k], SATMAP_SHOT, 2, ((int64_t)2 << 40) + ((int64_t)sh->id << 8));
+            satmap_part(g_sat, &pp[k], SATMAP_SHOT, 2, sh->dos_link << 8);
         }
     }
     sat_effects(g_sat);
@@ -8080,7 +8080,7 @@ int main(int argc, char **argv)
                      * 0: 0x400 -> colour 0xb; DOSBox YELLSCN1: missiles and lasers red outlines); their textures stay on with
                      * OBJECT TEXTURES off (0x1002a768 switches only 0x100 / 0x200 / 0x800 objects) */
                     pp.objtype = 0x400;
-                    pp.dos_link = ((int64_t)2 << 40) + ((int64_t)sh->id << 8);
+                    pp.dos_link = sh->dos_link << 8;
                     if (tipool) { static int said; if (!said) { said = 1; printf("titanium: shot drawn as pool model %s\n", pp.model_name); } }
                     all.parts[all.part_count++] = pp;
                 }
