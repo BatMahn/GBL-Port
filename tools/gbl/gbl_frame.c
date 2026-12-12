@@ -1143,6 +1143,17 @@ static void gbl_cc_load(int n)
     gbl_cc_cpc_path(n, p, sizeof p);
     if (cc_load(&c, p, &g_ccdv) == 0) { g_cccfg = c; gbl_cc_select(); }
 }
+
+static void gbl_cc_warn_conflict(void)
+{
+    int controls[2];
+    char message[128];
+    if (!cc_first_conflict(&g_cccfg, controls)) return;
+    snprintf(message, sizeof message, "Warning: %s and %s|map to same control#0k",
+             CC_LABEL[controls[0]], CC_LABEL[controls[1]]);
+    gbl_frame_dialog(message, 0);
+}
+
 /* FUN_00021d80 */
 static int gbl_cc_write(void)
 {
@@ -1159,6 +1170,7 @@ static int gbl_cc_write(void)
     fclose(f);
     gbl_cc_cpc_path(g_cccustom, p, sizeof p);
     cc_save(&g_cccfg, p, &g_ccdv);
+    gbl_cc_warn_conflict();
     gbl_frame_dialog("Cockpit Control Configured.#Ok", 0);
     return 0;
 }
@@ -1337,7 +1349,11 @@ static void gbl_cc_editor(void)
                     snprintf(g_cccfg.name, sizeof g_cccfg.name, "Custom Config #%d", k + 1);
                 }
                 gbl_cc_cpc_path(k + 1, p, sizeof p);
-                if (cc_save(&g_cccfg, p, &g_ccdv) == 0) { snprintf(m, sizeof m, "Configuration %d Saved.#Ok", k + 1); gbl_frame_dialog(m, 0); }
+                if (cc_save(&g_cccfg, p, &g_ccdv) == 0) {
+                    snprintf(m, sizeof m, "Configuration %d Saved.#Ok", k + 1);
+                    gbl_frame_dialog(m, 0);
+                    gbl_cc_warn_conflict();
+                }
             }
         }
         if (gbl_cc_in(mx, my, 0, 418, gtext_w(GF_DEFAULT, "RESET DEFAULTS"))) cc_merge_defaults(&g_cccfg, gbl_cc_giddi(), &g_ccdv, g_ccsel);

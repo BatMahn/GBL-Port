@@ -87,6 +87,8 @@ int  cc_merge_defaults(cc_config *out, const char *dir, const cc_drivers *dv, co
 size_t cc_generate(cc_config *c, const cc_drivers *dv, char *out, size_t cap);
 /* the text the editor shows for a binding: "key Equal/Minus", "joystick Left/Right", "----" */
 void cc_describe(const cc_binding *b, const cc_drivers *dv, char *out, size_t cap);
+/* Find the first duplicate input across the four pages; returns its two CC_LABEL indices. */
+int cc_first_conflict(const cc_config *config, int controls[2]);
 /* the title of a GIDDI driver by its short name (the DLL's base name, any case), as each DLL reports it; NULL for an
  * unknown driver */
 const char *cc_driver_title(const char *shortname);

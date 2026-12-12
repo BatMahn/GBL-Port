@@ -73,6 +73,27 @@ int main(int argc, char **argv)
             nrun++;
         }
     }
+    /* The save warning includes the second input of directional bindings on any page. */
+    cc_clear(&cfg);
+    {
+        const int kb = cc_find(&dv, "keyboard"), mouse = cc_find(&dv, "mouse");
+        cc_binding *direction = &cfg.b[0][0], *button = &cfg.b[3][17];
+        int conflict[2];
+        *direction = (cc_binding){.type = 2, .device = kb, .a = 11, .b = 12};
+        *button = (cc_binding){.type = 1, .device = kb, .a = 12, .b = -1};
+        CHK(cc_first_conflict(&cfg, conflict) && conflict[0] == 0 && conflict[1] == 17,
+            "the second directional button can conflict with a binding on another page");
+        button->flags = 4;
+        CHK(!cc_first_conflict(&cfg, conflict), "the same button with different modifiers is available");
+        button->flags = 0;
+        button->device = mouse;
+        CHK(!cc_first_conflict(&cfg, conflict), "the same input number on another driver is available");
+        direction->a = direction->b;
+        CHK(cc_first_conflict(&cfg, conflict) && conflict[0] == 0 && conflict[1] == 0,
+            "an unmodified directional binding cannot use the same key twice");
+        direction->flags = 4;
+        CHK(!cc_first_conflict(&cfg, conflict), "the directional halves can share a key with different modifiers");
+    }
     /* the 4-driver limit: a configuration using five drivers selects the keyboard and the first three others */
     cc_clear(&cfg);
     for (k = 0, i = 0; k < dv.n && i < 5; k++) if (strcmp(dv.d[k].shortname, "keyboard")) { cfg.b[0][17 + i].device = k; cfg.b[0][17 + i].a = 0; i++; }

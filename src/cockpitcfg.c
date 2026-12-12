@@ -400,6 +400,49 @@ void cc_describe(const cc_binding *b, const cc_drivers *dv, char *out, size_t ca
     else snprintf(out, cap, "%s %s", dn, x);
 }
 
+static uint32_t second_input_flags(const cc_binding *binding)
+{
+    if (binding->type != 2) return 0;
+    return binding->a == binding->b ? (binding->flags & 7u) << 4 : binding->flags;
+}
+
+static int same_input(int a, uint32_t flags_a, int b, uint32_t flags_b)
+{
+    return a >= 0 && a == b && (flags_a & 7u) == (flags_b & 7u);
+}
+
+/* Match the DOS save-time warning (0x214a0). Axes share inputs with
+ * other axes, and the two halves of a directional key bind separately. */
+int cc_first_conflict(const cc_config *config, int controls[2])
+{
+    for (int i = 0; i < CC_LEVELS * CC_SLOTS; i++) {
+        const cc_binding *first = &config->b[i / CC_SLOTS][i % CC_SLOTS];
+        if (i % CC_SLOTS >= CC_CONTROLS || first->device < 0 || first->type < 0 || first->type > 2) continue;
+        const int first_b = first->type == 2 ? first->b : -1;
+        const uint32_t first_flags_b = second_input_flags(first);
+        if (first->a >= 0 && first->a == first_b && first->flags == first_flags_b) {
+            controls[0] = controls[1] = i % CC_SLOTS;
+            return 1;
+        }
+        for (int j = i + 1; j < CC_LEVELS * CC_SLOTS; j++) {
+            const cc_binding *second = &config->b[j / CC_SLOTS][j % CC_SLOTS];
+            if (j % CC_SLOTS >= CC_CONTROLS || second->device != first->device ||
+                second->type < 0 || second->type > 2 || (first->type == 0) != (second->type == 0)) continue;
+            const int second_b = second->type == 2 ? second->b : -1;
+            const uint32_t second_flags_b = second_input_flags(second);
+            if (same_input(first->a, first->flags, second->a, second->flags) ||
+                same_input(first->a, first->flags, second_b, second_flags_b) ||
+                same_input(first_b, first_flags_b, second->a, second->flags) ||
+                same_input(first_b, first_flags_b, second_b, second_flags_b)) {
+                controls[0] = i % CC_SLOTS;
+                controls[1] = j % CC_SLOTS;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* ---- INPUT.MAP (FUN_00020b40) --------------------------------------------------------------------------------------- */
 
 typedef struct { char *o; size_t n, cap; int over, analog, discrete; const cc_drivers *dv; } sb;
@@ -471,8 +514,7 @@ size_t cc_generate(cc_config *c, const cc_drivers *dv, char *out, size_t cap)
      * first's flags; others none */
     for (i = 0; i < n; i++) {
         cc_binding *k = &all[i];
-        if (k->type < 2) k->pad = 0;
-        else if (k->type == 2) k->pad = k->b == k->a ? (int32_t)((k->flags & 7) << 4) : (int32_t)k->flags;
+        if (k->type <= 2) k->pad = (int32_t)second_input_flags(k);
     }
     /* the NOT modifiers: a binding with modifiers m marks them on every other binding of its kind on the same input
      * number (whatever the device) - the axes among the axes, the keys / buttons among those, a two-input control's
