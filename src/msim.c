@@ -1608,6 +1608,7 @@ static int fx_start(msim *s, int type, const float p[3])
             s->fx_refused = 1; return -1;
         }
         s->fxw->e[fi].has_rot = s->fx_rot_ok;
+        s->fxw->e[fi].dos_link = ++s->clist_next;
         if (s->fx_rot_ok) memcpy(s->fxw->e[fi].rot, s->fx_rot, sizeof s->fxw->e[fi].rot);
         if (fx_flags(type) & 1) {
             if (s->fx_follow >= -1) {

@@ -244,8 +244,6 @@ static int       g_sat_drawn;   /* the map was drawn this frame (its projection 
 static uint8_t  *g_sat_pix, *g_sat_rgba;
 static size_t    g_sat_cap;
 static rb_tex    g_sat_tex;
-static const glr_sprite *g_sat_spr;   /* this frame's effect cards (fire, explosions, smoke): drawn on the map too */
-static int       g_sat_nspr;
 static int       g_radar_big, g_satmap;   /* F2 NEXT_RADAR_MODE (small / large centred), F3 RADAR_MAP_TOGGLE */
 /* the radar range per radar mode (index into RADAR_CM): each mode descriptor keeps its own (+0x18: small 1 and large 2 both
  * {range 200000, reset 200000, min 50000, max 400000} - the label shows half: 1.0 km), all reset once at the mission's
@@ -664,6 +662,7 @@ static int         g_fx_ok, g_fx_ati;
 static prj_archive *g_fx_ta;
 static prj_archive *g_fx_da;   /* the archive the effect definitions (MW2_XPL1's CEL ids) were read from: the mission's */
 static texture    *g_fxtex[4096];
+static texture    *g_sat_fxtex[4096];   /* DOS indices for Satellite View under Titanium */
 
 static prj_archive *g_ma;
 /* levels of detail (engine 0x100267d0): each frame every mech takes representation 0 / 1 / 2 / 3 by its distance from the
@@ -993,14 +992,15 @@ static void ti_world_attach(mech3d *world)
     }
 }
 
-static texture *fx_texture(int cel)
+static texture *fx_texture_for_look(int cel, int dos)
 {
     prj_record r;
     texture *t;
     prj_archive *da = g_fx_da ? g_fx_da : g_fx_ta;
+    texture **cache = dos && g_fx_ati != 3 ? g_sat_fxtex : g_fxtex;
     if (cel < 0 || cel >= 4096 || !da) return NULL;
-    if (g_fxtex[cel]) return g_fxtex[cel]->rgba ? g_fxtex[cel] : NULL;
-    t = g_fxtex[cel] = calloc(1, sizeof *t);
+    if (cache[cel]) return cache[cel]->rgba ? cache[cel] : NULL;
+    t = cache[cel] = calloc(1, sizeof *t);
     if (!t) return NULL;
     /* the CEL id is the mission archive's (MW2_XPL1's BMPJ, fx_load_scene): its record names the frame. The Titanium
      * archive numbers its CELs differently (GBL id 493 A9RLAS01 is its A9JFLG02, a frame of the waving Jade Falcon flag;
@@ -1008,15 +1008,15 @@ static texture *fx_texture(int cel)
     if (prj_read(da, prj_find_type(da, "CEL"), cel, &r) == PRJ_OK) {
         prj_record tr;
         /* the Titanium look: the frame of this name in its archive */
-        if (c3d_ti && g_fx_ati != 3 && prj_read_named(c3d_ti, "CEL", r.name, &tr) == PRJ_OK) {
+        if (!dos && c3d_ti && g_fx_ati != 3 && prj_read_named(c3d_ti, "CEL", r.name, &tr) == PRJ_OK) {
             int ok = tex_decode(tr.data, tr.size, TEX_TITANIUM, t) == 0;
             prj_record_free(&tr);
             if (ok) { prj_record_free(&r); return t; }
         }
         /* the mission archive's own frame: a DOS CEL (palette indices) in the mission's palette (index 0xff transparent);
          * a 3D archive's frame (no DOS archive given): ARGB4444 (tex.h TEX_4444) */
-        if (tex_decode(r.data, r.size, da != g_fx_ta || g_fx_ati == 3 ? TEX_DOS : TEX_4444, t) != 0) t->rgba = NULL;
-        else if (da != g_fx_ta && g_fx_ati != 3) {
+        if (tex_decode(r.data, r.size, dos || da != g_fx_ta || g_fx_ati == 3 ? TEX_DOS : TEX_4444, t) != 0) t->rgba = NULL;
+        else if (!dos && da != g_fx_ta && g_fx_ati != 3) {
             size_t q;
             for (q = 0; q < (size_t)t->w * (size_t)t->h; q++) {
                 unsigned ix = t->rgba[q] & 0xff, al = t->rgba[q] >> 24;
@@ -1027,6 +1027,8 @@ static texture *fx_texture(int cel)
     }
     return t->rgba ? t : NULL;
 }
+
+static texture *fx_texture(int cel) { return fx_texture_for_look(cel, 0); }
 
 /* gbl: a world object drawn on the actor layer (a path-carried part - BASSSCN1's falling snow, bassscri's PTBL / TSK -
  * or a fire / smoke card) keeps the world's image-enhancement colour: the colour routine (GBL MW2.EXE 0x39573 = base
@@ -1092,6 +1094,7 @@ static void on_effect(void *u, int type, const float pos[3], int snd)
     } else {
         int fi = fx_spawn(&g_fxw, &g_fxd, type, pos, (int32_t)((int64_t)g_sim.now * 182 / 1000));
         if (fi < 0) { g_sim.fx_refused = 1; return; }   /* nor its chunks */
+        g_fxw.e[fi].dos_link = ++g_sim.clist_next;
         g_fxw.e[fi].has_rot = g_sim.fx_rot_ok;   /* a muzzle flash / jet flame: its mount node's orientation (0x10044a70) */
         if (g_sim.fx_rot_ok) memcpy(g_fxw.e[fi].rot, g_sim.fx_rot, sizeof g_fxw.e[fi].rot);
         if (fx_flags(type) & 1) {
@@ -1768,6 +1771,36 @@ static void sat_lods(const float cam[3], float b8, int out[65])
         else out[i] = d >= t2 ? 3 : 2;
     }
 }
+static const texture *sat_texture(int slot)
+{
+    const int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+    const int cel = g_fx_ok ? fx_slot_frame(&g_fxd, &g_fxw, slot, now) : -1;
+    const texture *frame = fx_texture_for_look(cel, 1);
+    return frame ? frame : g_tex_kind == 3 ? g_scene.bank0[slot] : NULL;
+}
+
+static void sat_effects(satmap *map)
+{
+    static mech3d_part parts[FX_LIVE];
+    static wtb_object objects[FX_LIVE];
+    for (int i = 0; g_fx_ok && i < FX_LIVE; i++) {
+        const fx_live *e = &g_fxw.e[i];
+        if (!e->alive || e->slot < 0 || e->slot >= 32) continue;
+        fx_map_card *card = &g_fxd.map_card[e->type][e->slot];
+        if (card->polygon.n != 3) continue;
+        objects[i] = (wtb_object){.verts = card->corners, .vert_count = 3, .polys = &card->polygon, .poly_count = 1};
+        mech3d_part *part = &parts[i];
+        part->model = (wtb_model){.objects = &objects[i], .object_count = 1};
+        part->objtype = card->objtype;
+        part->dos_sort = card->sortkey;
+        part->facing = (card->objtype & 0xf0) == 0x10 || (card->objtype & 0xf0) == 0x60;
+        for (int axis = 0; axis < 3; axis++) part->pos[axis] = (int32_t)lrintf(e->pos[axis]);
+        part->has_rot = e->has_rot;
+        if (e->has_rot) memcpy(part->rot, e->rot, sizeof part->rot);
+        satmap_part(map, part, SATMAP_WORLD, 2, e->dos_link << 8);
+    }
+}
+
 static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *eye)
 {
     const int mw = !dos_vga && (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;
@@ -1848,42 +1881,15 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
             pp[k].objtype = 0x400;
             satmap_part(g_sat, &pp[k], SATMAP_SHOT, 2, ((int64_t)2 << 40) + ((int64_t)sh->id << 8));
         }
-        satmap_paint(g_sat, g_sat_pix, 0xef);   /* the window in DAT_000a77ec's colour (the ground: 0xEF, as the horizon fill) */
     }
+    sat_effects(g_sat);
+    satmap_paint(g_sat, g_sat_pix, 0xef, sat_texture); /* DAT_000a77ec: the ground colour */
     if (!pl_out)   /* 0x120c0: the wedge at the torso's bearing (heading + twist), colour [11] = 1 */
         satmap_wedge(g_sat, g_sat_pix, (int32_t)lrintf((g_pl.heading + g_pl.twist) * 65536.0f), zoom, 1);
     for (k = 0; k < (int)np; k++) {   /* the picture through the palette the HUD is drawn in (the time of day, the flash) */
         const float *c = HP(g_sat_pix[k]);
         g_sat_rgba[4 * k] = (uint8_t)lrintf(c[0] * 255.0f); g_sat_rgba[4 * k + 1] = (uint8_t)lrintf(c[1] * 255.0f);
         g_sat_rgba[4 * k + 2] = (uint8_t)lrintf(c[2] * 255.0f); g_sat_rgba[4 * k + 3] = 255;
-    }
-    for (k = 0; g_sat_spr && k < g_sat_nspr; k++) {
-        /* the effect cards (class 0x10 / 0x60 objects of colour type 3 in the original: 0x12690 -> 0x3c420 with its map
-         * flag, a square bitmap about the card's corner, half its width across - the cards turned to yaw 180, pitch -45
-         * by 0x3aa30 while the map is up): the port's cards as squares half their width across about their centre,
-         * point-sampled, over everything else (ASSUMED: the size, the centre and the order - they are not in the walk) */
-        const glr_sprite *sp = &g_sat_spr[k];
-        const texture *t = sp->tex;
-        float c3[3];
-        int sx, sy, a, x, y, c;
-        if (!t || !t->rgba || t->w < 1 || t->h < 1 || sp->wire_code == 2) continue;   /* (not the shots' cards: their pool
-                                                                                  * objects are in the walk) */
-        for (c = 0; c < 3; c++) c3[c] = sp->bb ? 0.5f * (sp->pos[c] + sp->top[c]) : sp->pos[c];
-        satmap_point(g_sat, c3, &sx, &sy);
-        a = (int)lrintf(sp->half_w * (float)mw / (float)(100000 >> g_sat_i));
-        if (a < 1) a = 1;
-        for (y = sy - a; y < sy + a; y++) {
-            if (y < 0 || y >= h) continue;
-            for (x = sx - a; x < sx + a; x++) {
-                uint32_t tx;
-                if (x < 0 || x >= w) continue;
-                tx = t->rgba[(size_t)((y - (sy - a)) * t->h / (2 * a)) * (size_t)t->w + (size_t)((x - (sx - a)) * t->w / (2 * a))];
-                if ((tx >> 24) < 128) continue;
-                const void *rgb = g_tex_kind == 3 ? (const void *)g_scene.palette[tx & 0xffu] : &tx;
-                memcpy(&g_sat_rgba[4 * ((size_t)y * (size_t)w + (size_t)x)], rgb, 3);
-                g_sat_rgba[4 * ((size_t)y * (size_t)w + (size_t)x) + 3] = 255;
-            }
-        }
     }
     if (!g_sat_tex) { g_sat_tex = rb_tex_new(); rb_tex_filter(g_sat_tex, RB_NEAREST, RB_NEAREST); rb_tex_wrap(g_sat_tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE); }
     rb_tex_image(g_sat_tex, w, h, g_sat_rgba, 0);
@@ -8377,7 +8383,6 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            g_sat_spr = spr; g_sat_nspr = n;   /* (the satellite map's cards: sat_draw) */
             glr_set_sprites(r, spr, n);
             ti_particles(r, &v, (float)((double)g_sim.now * 182.0 / 1000.0), mission);
             {   /* engine 0x10045d00 (3Dfx; the PowerVR edition the same at 0x1003e770): an effect whose type lights takes the
@@ -10016,6 +10021,12 @@ int main(int argc, char **argv)
     if (g_sim_ok) msim_free(&g_sim);
     world3d_free_actors(g_actors, g_actor_count);
     if (g_pl_ok) mech3d_free(&g_pl);
+    for (int k = 0; k < (int)(sizeof g_sat_fxtex / sizeof g_sat_fxtex[0]); k++) {
+        if (!g_sat_fxtex[k]) continue;
+        tex_free(g_sat_fxtex[k]);
+        free(g_sat_fxtex[k]);
+        g_sat_fxtex[k] = NULL;
+    }
     sfx_destroy(g_sfx);
     glr_destroy(r);
     syskeys_update(0);   /* the system's shortcuts back (atexit too, for the other ways out) */

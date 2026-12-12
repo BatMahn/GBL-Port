@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 #include "mech3d.h"
+#include "tex.h"
 
 /* an object's kind for the map's colour (0x12520 by the object's type word: obj +2 & 0xf00, its class & 0xf0) */
 enum { SATMAP_WORLD = 0, SATMAP_UNIT = 0x100, SATMAP_THING = 0x200, SATMAP_SHOT = 0x400 };
@@ -27,8 +28,8 @@ void    satmap_view(satmap *s, int w, int h, int mw, int32_t aspect, int32_t px,
  * place in the object list (the larger walked first, as glr's draw list); its model's level of detail by the camera */
 void    satmap_part(satmap *s, const mech3d_part *p, int kind, int side, int64_t link);
 /* sort and paint everything given since satmap_view into pix (w x h palette indices): the window filled with the ground
- * colour first (0x57978) */
-void    satmap_paint(satmap *s, uint8_t *pix, int ground);
+ * colour first (0x57978). bitmap resolves a DOS bank-0 slot for a type-3 card. */
+void    satmap_paint(satmap *s, uint8_t *pix, int ground, const texture *(*bitmap)(int slot));
 /* the field-of-view wedge (0x120c0): two lines in colour col from the window's centre to its edge at the bearing
  * (heading + twist, 16.16 degrees) +- atan(1 / zoom) */
 void    satmap_wedge(const satmap *s, uint8_t *pix, int32_t bearing, uint32_t zoom, int col);

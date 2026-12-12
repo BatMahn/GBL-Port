@@ -28,15 +28,14 @@
  * - 0x12690 (polygon): type 0 - 0x3c610 with colour 0 (0x5a900: black) then with c | 0x2000 (the outline: 0x54fa9 from
  *   each record back to the one before, then record 0 to the last, colour c & 0xff); type 4 - each record's shade 0x12790(z): ((range -
  *   (z >> 2) - DAT_000a59e0) << 16) / DAT_000a59e8 x 16, rounded, 0..15, in the row c & 0xf0, filled by the Gouraud filler
- *   0x5b5f7 (DAT_000a7964 = 1; its dither 0x7fff); type 3 - 0x3c420 (a billboard's bitmap: not reproduced, see below);
+ *   0x5b5f7 (DAT_000a7964 = 1; its dither 0x7fff); type 3 - 0x3c420 (an overhead billboard's bitmap);
  *   others as 0x3c610 (type 1 flat, type 2 the outline; the textured types 5 - 7 are not reproduced: drawn flat in c &
  *   0xff, ASSUMED - none reach it in the GBL scenes checked).
  * One-record polygons are points (0x54df8, c & 0xff), two-record ones lines (0x54fa9), as 0x3d780 does for every view.
  * The fillers' rules are the ones the 3D view's exact fill uses (world.frag dos_gouraud / dos_gchain; 0x5a900 and 0x5b5f7
  * run under unicorn against them), the line 0x54fa9's (world_common.glsl dos_line_on), the paint's 2D cut 0x3de30 as
  * rb_gl12_world.c's dos_clip2d (with the map's shifts 3 / 3).
- * Not reproduced (ASSUMED): type 3 billboards (fire / explosion cards of classes 0x10 / 0x60) are left out; the levels of
- * detail of the world's objects take the WTBO +4 word as the level record's distance (wtb.h).
+ * The levels of detail of the world's objects take the WTBO +4 word as the level record's distance (wtb.h).
  */
 #include "satmap.h"
 #include "glr.h"
@@ -49,7 +48,7 @@
 static const int SAT_COL[12] = {0x0e, 0x0a, 0x06, 0x0f, 0x0b, 0xf5, 0x02, 0x03, 0xf9, 0xff, 0xf0, 0x01};
 
 typedef struct { const mech3d_part *p; int kind, side, order; int64_t link; } sat_obj;
-typedef struct { int32_t x, y, z, sx, sy; uint8_t oc; } sat_rec;
+typedef struct { int32_t x, y, z, sx, sy, u, v; uint8_t oc; } sat_rec;
 typedef struct { int first, n, colour, key; } sat_ent;
 
 struct satmap {
@@ -63,6 +62,7 @@ struct satmap {
     sat_ent *ent; int ne, entcap;
     int *key, *id, kcap;
     int stat[2];
+    int32_t map_pitch_cos, map_pitch_sin;
     /* per object: its vertices' world integers, camera z and record */
     int32_t (*wv)[3]; int32_t *vz; int *vrec; int vcap;
 };
@@ -104,6 +104,8 @@ void satmap_view(satmap *s, int w, int h, int mw, int32_t aspect, int32_t px, in
     s->near4 = s->near * 4;
     s->far4 = s->far < 0x1fffffff ? s->far * 4 : 0x7fffffff;
     s->b8 = (int64_t)((uint64_t)zoom * hw) / (int64_t)((lodq > 0 ? lodq : 1) * 0xa0);   /* +0xb8 */
+    s->map_pitch_cos = glr_dos_cos(-45 * 65536);
+    s->map_pitch_sin = glr_dos_sin(-45 * 65536);
     glr_dos_cam_rows(0.0f, -90.0f, 0.0f, s->raw);   /* +0xc / +0x10 / +0x14 = 0, 0x5a0000, 0 */
     for (c = 0; c < 3; c++) {   /* 0x3f790: x row x 0x2000 (+0x9c), y row x (+0x44 >> 3) (+0xa0), round16 */
         s->Rx[c] = r16(0x2000 * s->raw[0][c]);
@@ -154,7 +156,7 @@ static int rec_new(satmap *s)
 }
 
 /* a vertex's corner record (0x3e80c: camera x, y by the mantissa rows, once an object; projected by 0x13000) */
-static int vrec(satmap *s, int vi)
+static int vrec(satmap *s, const wtb_object *object, int vi)
 {
     if (s->vrec[vi] < 0) {
         const int64_t e[3] = {(int64_t)s->wv[vi][0] - s->eye[0], (int64_t)s->wv[vi][1] - s->eye[1], (int64_t)s->wv[vi][2] - s->eye[2]};
@@ -163,27 +165,25 @@ static int vrec(satmap *s, int vi)
         s->rec[ri].x = (int32_t)r27(s->Rx[0] * e[0] + s->Rx[1] * e[1] + s->Rx[2] * e[2]);
         s->rec[ri].y = (int32_t)r27(s->Ry[0] * e[0] + s->Ry[1] * e[1] + s->Ry[2] * e[2]);
         s->rec[ri].z = s->vz[vi];
+        s->rec[ri].u = (int32_t)(int16_t)object->verts[vi].a * 65536;
+        s->rec[ri].v = (int32_t)(int16_t)object->verts[vi].b * 65536;
         project(s, &s->rec[ri]);
         s->vrec[vi] = ri;
     }
     return s->vrec[vi];
 }
 /* 0x3e8fe: edge A -> B's point at the near plane (z = near x 4), x and y from the corner of the smaller z */
-static int near_point(satmap *s, int va, int vb)
+static int near_point(satmap *s, const wtb_object *object, int va, int vb)
 {
-    sat_rec A, B;
-    int ri, ra = vrec(s, va), rb = vrec(s, vb);
+    int ri, ra = vrec(s, object, va), rb = vrec(s, object, vb);
     if (ra < 0 || rb < 0 || (ri = rec_new(s)) < 0) return -1;
-    A = s->rec[ra]; B = s->rec[rb];
-    if (A.z < B.z) {
-        const int64_t dz = (int64_t)B.z - A.z, e = (int64_t)s->near4 - A.z;
-        s->rec[ri].x = dz ? w32(tdiv(((int64_t)B.x - A.x) * e, dz) + A.x) : A.x;
-        s->rec[ri].y = dz ? w32(tdiv(((int64_t)B.y - A.y) * e, dz) + A.y) : A.y;
-    } else {
-        const int64_t dz = (int64_t)A.z - B.z, e = (int64_t)s->near4 - B.z;
-        s->rec[ri].x = dz ? w32(tdiv(((int64_t)A.x - B.x) * e, dz) + B.x) : A.x;
-        s->rec[ri].y = dz ? w32(tdiv(((int64_t)A.y - B.y) * e, dz) + B.y) : A.y;
-    }
+    if (s->rec[ra].z > s->rec[rb].z) { const int t = ra; ra = rb; rb = t; }
+    const sat_rec A = s->rec[ra], B = s->rec[rb];
+    const int64_t dz = (int64_t)B.z - A.z, e = (int64_t)s->near4 - A.z;
+    s->rec[ri].x = w32(tdiv(((int64_t)B.x - A.x) * e, dz) + A.x);
+    s->rec[ri].y = w32(tdiv(((int64_t)B.y - A.y) * e, dz) + A.y);
+    s->rec[ri].u = w32(tdiv(((int64_t)B.u - A.u) * e, dz) + A.u);
+    s->rec[ri].v = w32(tdiv(((int64_t)B.v - A.v) * e, dz) + A.v);
     s->rec[ri].z = s->near4;
     project(s, &s->rec[ri]);
     return ri;
@@ -209,6 +209,16 @@ static int sat_colour(int objtype, int side, int c)
 #define SAT_CAP_ENTRIES 0x5dc
 #define SAT_CAP_POLYS 0x578
 
+static void map_vertex(const satmap *s, const mech3d_part *p, const wtb_vertex *v, int32_t out[3])
+{
+    if (!p->facing) { glr_dos_vertex(p, v, out); return; }
+    /* 0x3aa30 turns the authored effect card to yaw 180 and pitch -45. */
+    const int64_t c = s->map_pitch_cos, sn = s->map_pitch_sin;
+    out[0] = w32((int64_t)p->pos[0] - v->x);
+    out[1] = w32(p->pos[1] + r29(c * v->y - sn * v->z));
+    out[2] = w32(p->pos[2] + r29(-sn * v->y - c * v->z));
+}
+
 /* one object: 0x12e50, 0x3d830 (level of detail), 0x3ec8e per polygon; returns 0 when the list stops */
 static int walk(satmap *s, const sat_obj *ob, int *multi)
 {
@@ -230,7 +240,7 @@ static int walk(satmap *s, const sat_obj *ob, int *multi)
     }
     /* the sphere (0x389f0 on the full model: the box middle, the farthest corner's distance chopped) */
     for (k = 0; k < o0->vert_count; k++) {
-        glr_dos_vertex(p, &o0->verts[k], s->wv[k]);
+        map_vertex(s, p, &o0->verts[k], s->wv[k]);
         for (c = 0; c < 3; c++) {
             if (k == 0 || s->wv[k][c] < mn[c]) mn[c] = s->wv[k][c];
             if (k == 0 || s->wv[k][c] > mx[c]) mx[c] = s->wv[k][c];
@@ -273,7 +283,7 @@ static int walk(satmap *s, const sat_obj *ob, int *multi)
             if (!s->wv || !s->vz || !s->vrec) { s->vcap = 0; return 0; }
             s->vcap = nc;
         }
-        for (k = 0; k < o->vert_count; k++) glr_dos_vertex(p, &o->verts[k], s->wv[k]);
+        for (k = 0; k < o->vert_count; k++) map_vertex(s, p, &o->verts[k], s->wv[k]);
     }
     for (k = 0; k < o->vert_count; k++) {   /* each vertex's camera z (0x3ec8e: the raw z row >> 27 rounded: quarter cm) */
         int64_t e[3] = {(int64_t)s->wv[k][0] - s->eye[0], (int64_t)s->wv[k][1] - s->eye[1], (int64_t)s->wv[k][2] - s->eye[2]};
@@ -305,18 +315,18 @@ static int walk(satmap *s, const sat_obj *ob, int *multi)
             fl_and &= (z < s->near4 ? 1 : 0) | (z > s->far4 ? 2 : 0);
         }
         if (fl_and == 1 || fl_and == 2) continue;
-#define SAT_VREC(vi) do { if (vrec(s, (vi)) < 0) return 0; } while (0)
+#define SAT_VREC(vi) do { if (vrec(s, o, (vi)) < 0) return 0; } while (0)
 #define SAT_EMIT(ri) do { if (cnt >= 20) return 0; R[cnt++] = (ri); oand &= s->rec[(ri)].oc; } while (0)
         b0 = s->vz[q->idx[0]] < s->near4;
         if (!b0) { SAT_VREC(q->idx[0]); SAT_EMIT(s->vrec[q->idx[0]]); }
         bp = b0;
         for (j = 1; j < n; j++) {
             bk = s->vz[q->idx[j]] < s->near4;
-            if (bk != bp) { int ri = near_point(s, q->idx[j - 1], q->idx[j]); if (ri < 0) return 0; SAT_EMIT(ri); }
+            if (bk != bp) { int ri = near_point(s, o, q->idx[j - 1], q->idx[j]); if (ri < 0) return 0; SAT_EMIT(ri); }
             if (!bk) { SAT_VREC(q->idx[j]); SAT_EMIT(s->vrec[q->idx[j]]); }
             bp = bk;
         }
-        if (b0 != bp) { int ri = near_point(s, q->idx[n - 1], q->idx[0]); if (ri < 0) return 0; SAT_EMIT(ri); }
+        if (b0 != bp) { int ri = near_point(s, o, q->idx[n - 1], q->idx[0]); if (ri < 0) return 0; SAT_EMIT(ri); }
 #undef SAT_VREC
 #undef SAT_EMIT
         if ((cnt > 2 || n < 3) && oand == 0 && cnt > 0) {
@@ -427,7 +437,7 @@ static void fill(uint8_t *pix, int w, int h, const int V[][2], const int *C, int
 }
 
 /* the paint's 2D cut (0x3dd70 -> 0x3de30) for records beyond -0x3fff..0x3ffe: rb_gl12_world.c's dos_clip2d with the map's
- * centre and shifts. R: {camera x, y, z, screen x, y} */
+ * centre and shifts. R: {camera x, y, z, screen x, y, texture u, v} */
 static int32_t c2_lin(int32_t o, int32_t a0, int32_t b0, int32_t a1, int32_t b1)
 {
     if (b0 <= a0) return w32(tdiv((int64_t)w32((int64_t)o - a0) * w32((int64_t)b1 - a1), w32((int64_t)b0 - a0)) + a1);
@@ -443,13 +453,13 @@ static int32_t c2_zcut(const satmap *s, int32_t a, int32_t b, int32_t L, int isx
     return w32(tdiv((int64_t)bx * dz - (int64_t)bz * dx, t));
 }
 static int c2_out(const int32_t *r, int e) { return e == 0 ? r[3] > 0x3fff : e == 1 ? r[3] < -0x4000 : e == 2 ? r[4] < -0x4000 : r[4] > 0x3fff; }
-static int clip2d(const satmap *s, int32_t R[24][5], int m)
+static int clip2d(const satmap *s, int32_t R[24][7], int m)
 {
     int i, e, big = 0;
     for (i = 0; i < m; i++) big |= R[i][3] < -16383 || R[i][3] > 16382 || R[i][4] < -16383 || R[i][4] > 16382;
     if (!big) return m;
     for (e = 0; e < 4 && m >= 1; e++) {
-        int32_t W[24][5];
+        int32_t W[24][7];
         int n = 0;
         const int32_t L = e == 0 || e == 3 ? 0x3fff : -0x4000;
         for (i = 0; i < m && i < 20; i++) {
@@ -460,6 +470,9 @@ static int clip2d(const satmap *s, int32_t R[24][5], int m)
                 o[2] = c2_zcut(s, e < 2 ? A[0] : A[1], e < 2 ? B[0] : B[1], L, e < 2, A[2], B[2]);
                 if (e < 2) { o[3] = L; o[4] = c2_lin(L, A[3], B[3], A[4], B[4]); }
                 else { o[4] = L; o[3] = c2_lin(L, A[4], B[4], A[3], B[3]); }
+                const int along = e < 2 ? 3 : 4;
+                o[5] = c2_lin(L, A[along], B[along], A[5], B[5]);
+                o[6] = c2_lin(L, A[along], B[along], A[6], B[6]);
                 o[0] = w32(((int64_t)(int32_t)((uint32_t)w32((int64_t)o[3] - s->w / 2) << 2) * o[2]) >> 3);
                 o[1] = w32(((int64_t)(int32_t)((uint32_t)w32((int64_t)(s->h / 2) - o[4]) << 2) * o[2]) >> 3);
             }
@@ -488,12 +501,48 @@ static void outline(const satmap *s, uint8_t *pix, const int V[][2], int m, int 
     satmap_line(pix, s->w, s->h, V[0][0], V[0][1], V[m - 1][0], V[m - 1][1], col);
 }
 
-static void paint_one(const satmap *s, uint8_t *pix, const sat_ent *e)
+static void paint_card(const satmap *s, uint8_t *pix, const int32_t R[24][7], const texture *t)
 {
-    int32_t R[24][5];
+    if (!t || !t->rgba || t->w < 1 || t->h < 1) return;
+    int foot = -1, side = -1, reverse = 0;
+    for (int i = 0; i < 3; i++) {
+        if (R[i][5]) { side = i; reverse |= R[i][5] < 0; }
+        else if (R[i][6]) { foot = i; reverse |= R[i][6] < 0; }
+    }
+    if (foot < 0 || side < 0) return;
+    /* 0x3c420 map mode uses the horizontal distance to the third
+     * vertex and centres the square on the foot. 0x5ccc9 skips one row. */
+    const int half = abs((R[foot][3] - R[side][3]) >> 1);
+    if (!half) return;
+    const int left = R[foot][3] - half, top = R[foot][4] - half;
+    const int right = left + 2 * half, bottom = top + 2 * half;
+    const int x0 = left > 0 ? left : 0, x1 = right < s->w ? right : s->w - 1;
+    const int y0 = top > 0 ? top : 0, y1 = bottom < s->h ? bottom : s->h - 1;
+    const int64_t last_u = (int64_t)(t->w - 1) * 65536;
+    const int64_t u0 = reverse ? last_u : 0;
+    const int64_t du = (last_u - 2 * u0) / (2 * half);
+    const int64_t dv = (int64_t)(t->h - 1) * 65536 / (2 * half);
+    for (int y = y0; y <= y1; y++) {
+        const size_t v = (size_t)((32768 + dv * (y - top)) >> 16);
+        uint8_t *row = pix + (size_t)y * (size_t)s->w;
+        for (int x = x0; x <= x1; x++) {
+            const size_t u = (size_t)((32768 + u0 + du * (x - left)) >> 16);
+            const uint32_t texel = t->rgba[v * (size_t)t->w + u];
+            if (texel >> 24) row[x] = (uint8_t)texel;
+        }
+    }
+}
+
+static void paint_one(const satmap *s, uint8_t *pix, const sat_ent *e, const texture *(*bitmap)(int slot))
+{
+    int32_t R[24][7];
     int V[24][2], C[24], m = e->n, i;
     const int col = e->colour;
-    for (i = 0; i < m && i < 20; i++) { R[i][0] = s->rec[e->first + i].x; R[i][1] = s->rec[e->first + i].y; R[i][2] = s->rec[e->first + i].z; R[i][3] = s->rec[e->first + i].sx; R[i][4] = s->rec[e->first + i].sy; }
+    for (i = 0; i < m && i < 20; i++) {
+        const sat_rec *r = &s->rec[e->first + i];
+        R[i][0] = r->x; R[i][1] = r->y; R[i][2] = r->z;
+        R[i][3] = r->sx; R[i][4] = r->sy; R[i][5] = r->u; R[i][6] = r->v;
+    }
     m = clip2d(s, R, m);
     if (m <= 0) return;
     for (i = 0; i < m; i++) { V[i][0] = R[i][3]; V[i][1] = R[i][4]; }
@@ -509,7 +558,8 @@ static void paint_one(const satmap *s, uint8_t *pix, const sat_ent *e)
         outline(s, pix, (const int (*)[2])V, m, col & 0xff);
         return;
     case 0x3000:
-        return;   /* (0x3c420: a billboard's bitmap - not reproduced) */
+        if (bitmap) paint_card(s, pix, (const int32_t (*)[7])R, bitmap((col >> 4) & 0xff));
+        return;
     case 0x4000:
         for (i = 0; i < m; i++) C[i] = ((col & 0xf0) | shade(s, R[i][2])) << 16;
         fill(pix, s->w, s->h, (const int (*)[2])V, C, m, 0x7fff);
@@ -521,7 +571,7 @@ static void paint_one(const satmap *s, uint8_t *pix, const sat_ent *e)
     }
 }
 
-void satmap_paint(satmap *s, uint8_t *pix, int ground)
+void satmap_paint(satmap *s, uint8_t *pix, int ground, const texture *(*bitmap)(int slot))
 {
     int k, multi = 0;
     memset(pix, ground & 0xff, (size_t)s->w * (size_t)s->h);   /* 0x57978 */
@@ -538,7 +588,7 @@ void satmap_paint(satmap *s, uint8_t *pix, int ground)
     }
     for (k = 0; k < s->ne; k++) { s->key[k] = s->ent[k].key; s->id[k] = k; }
     if (s->ne > 1) sat_qsort(s->id, s->key, 0, s->ne - 1);
-    for (k = 0; k < s->ne; k++) paint_one(s, pix, &s->ent[s->id[k]]);
+    for (k = 0; k < s->ne; k++) paint_one(s, pix, &s->ent[s->id[k]], bitmap);
 }
 
 /* 0x14350: the window's edge point (window-relative) from its centre along a direction given by flags (1: left of the

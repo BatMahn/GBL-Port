@@ -170,6 +170,24 @@ float fx_model_radius(prj_archive *a, int model, const float scale[3])
 
 int fx_load(prj_archive *a, fx_defs *d) { return fx_load_scene(a, d, NULL); }
 
+static void load_map_card(fx_map_card *card, const wtb_object *object, const float scale[3], int objtype, int sortkey)
+{
+    const wtb_poly *poly = &object->polys[0];
+    if ((poly->color & 0x7000) != 0x3000 || poly->n != 3) return;
+    for (int i = 0; i < 3; i++) {
+        if (poly->idx[i] >= object->vert_count) return;
+        const wtb_vertex *vertex = &object->verts[poly->idx[i]];
+        card->corners[i] = (wtb_vertex){
+            .x = (int32_t)(vertex->x * scale[0]), .y = (int32_t)(vertex->y * scale[1]),
+            .z = (int32_t)(vertex->z * scale[2]), .a = vertex->a, .b = vertex->b
+        };
+    }
+    card->polygon = *poly;
+    for (int i = 0; i < 3; i++) card->polygon.idx[i] = (uint16_t)i;
+    card->objtype = (objtype & 0xf0) ? objtype : objtype | 0x20; /* XPLO defaults to class 0x20 at 0x50410 */
+    card->sortkey = sortkey;
+}
+
 int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
 {
     prj_record r;
@@ -220,9 +238,12 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
         if (!c) { prj_record_free(&r); return -1; }
         bwd_chunks(r.data, r.size, c, n);
         model = -1;
+        int objtype = 0, sortkey = 0;
         for (k = 0; k < n; k++) {
             if (strcmp(c[k].tag, "OBJ") == 0 && c[k].size >= 52) {
                 model = (uint16_t)rd16(c[k].data + 48);
+                objtype = (uint16_t)rd16(c[k].data + 44);
+                sortkey = (uint16_t)rd16(c[k].data + 42);
                 scale = (int32_t)(c[k].data[6] | c[k].data[7] << 8 | c[k].data[8] << 16 | (uint32_t)c[k].data[9] << 24);   /* OBJ scale x */
                 if (scale < 1) scale = 1;
                 {
@@ -255,6 +276,7 @@ int fx_load_scene(prj_archive *a, fx_defs *d, const char *scene)
                                     d->card_slot[type][si] = (colour >> 4) & 0xff;
                                 else if (colour & 0x8000)
                                     d->card_slot[type][si] = 0x100 | (colour & 0xff);
+                                load_map_card(&d->map_card[type][si], &m.objects[0], sc3, objtype, sortkey);
                             }
                             wtb_free(&m);
                         }
@@ -350,6 +372,7 @@ int fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_
     w->e[free_i].follow = -2;
     w->e[free_i].follow_node = -1;
     w->e[free_i].has_rot = 0;
+    w->e[free_i].dos_link = 0;
     if (d->card_xplo[type][slot] >= 0) fx_anim_restart(w, d->card_xplo[type][slot], now);
     return free_i;
 }
