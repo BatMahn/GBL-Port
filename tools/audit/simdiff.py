@@ -3432,6 +3432,40 @@ def ai_fire_line(rep, rnd, n):
 
 
 @test
+def ai_jump_target_probe(rep, rnd, n):
+    """Check the two jump probes at the placed centre heights and the exact 8 m boundary."""
+    e = gblemu.Emu()
+    actor, controller, head, low, high = (e.alloc(size) for size in (0x200, 0x112, 0x44, 0x44, 0x44))
+    e.w32(0xa5f6c, head)
+    e.w32(actor + 0x20, controller)
+    e.w32(actor + 0xdc, 0x201)
+    e.w32(actor + 0xd0, 20000)
+    for sphere in (low, high):
+        e.w16(sphere + 2, 0x50)
+        e.w32(sphere + 0x24, 6)
+        e.w32(sphere + 0x3c, 10000)
+        e.w32(sphere + 0x40, 80)
+    probe = lib('msim').shim_jump_target_probe
+    probe.argtypes = (ctypes.c_int,) * 5
+    cases = [(feet, a, b) for feet in (0, 500, 799, 800, 801, 1100, 1500)
+             for a, b in ((500, 500), (600, 900), (900, 600))]
+    for feet, own_centre, enemy_centre in cases:
+        own_y, enemy_y = 1000 + own_centre, 1000 + feet + enemy_centre
+        e.w32(actor + 0x54, own_y)
+        e.w32(actor + 0xcc, enemy_y)
+        e.w32(low + 0x38, (own_y + enemy_y) // 2)
+        e.w32(high + 0x38, enemy_y)
+        for blockers in range(4):
+            e.w32(head + 0x10, low if blockers & 1 else high if blockers & 2 else 0)
+            e.w32(low + 0x10, high if blockers & 2 else 0)
+            blocked_low = bool(e.call(0x2dd50, eax=actor))
+            reachable = blocked_low and bool(e.call(0x2e450, eax=actor, edx=enemy_y))
+            actual = probe(1000, 1000 + feet, own_centre, enemy_centre, blockers)
+            expected = blocked_low | (reachable << 1)
+            rep.check(actual == expected, (feet, own_centre, enemy_centre, blockers, expected, actual))
+
+
+@test
 def ai_finish_volley(rep, rnd, n):
     """A queued round launches without a target and starts moving on the next frame."""
     e = gblemu.Emu()

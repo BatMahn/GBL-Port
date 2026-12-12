@@ -1399,7 +1399,7 @@ static void unit_jet_effects(msim *s, int i, int32_t frame_ticks);
 static void terrain_release(void *t);
 static float wrap180(float a);
 static int los_blocked(const msim *s, float x0, float y0, float z0, float x1, float y1, float z1, int target_thing);
-static int jump_line_clear(const msim *s, int i, int who, float y, const float to[3]);
+static void jump_target_probe(const msim *s, int i, int who, ai_view *view);
 static int fire_line_blocked(const msim *s, int i, int who, int thing, const float to[3]);
 static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float previous_turn, float previous_throttle);
 struct attack_avoid_ctx { msim *sim; int actor; };
@@ -3060,7 +3060,7 @@ void msim_step(msim *s, int32_t dt_ms)
             v.no_fire_roll = v.has_enemy && who == -3 && m->node_tgt && (m->node_tgt & 0xffff) == 0 &&
                              ((m->node_tgt >> 16) == 1 || (m->node_tgt >> 16) == 4);
             m->targets_player = v.enemy_is_player;
-            v.enemy_x = ex; v.enemy_z = ez; v.enemy_heading = ef; v.enemy_height = ey - s->units[i].ground;   /* against my own height above my ground */
+            v.enemy_x = ex; v.enemy_z = ez; v.enemy_heading = ef;
             enemy_cy = v.has_enemy && who >= -1 ? msim_unit_centre_y(s, who) : ey;
         }
         /* manoeuvre 1's slot counters: the target's record +0x1a0..+0x1a7 (GBL 0x2e9f0 / 0x2c590) - every unit has its own;
@@ -3107,11 +3107,8 @@ void msim_step(msim *s, int32_t dt_ms)
         /* the jump pre-check's probes (GBL 0x2cb80 -> 0x2dd50 / 0x2e450), only when the rest of it holds: the target a unit,
          * the line to it from the unit's own height blocked and from the target's height clear */
         v.target_not_unit = v.has_enemy && enemy_who < -1;
-        if (!v.target_not_unit && v.has_enemy && m->state == AI_ATTACK && (v.can_jump || m->man == 9) && v.enemy_height > v.height + 800.0f) {
-            float to[3] = {v.enemy_x, msim_unit_centre_y(s, enemy_who), v.enemy_z};
-            v.los_blocked_low = !jump_line_clear(s, i, enemy_who, msim_unit_centre_y(s, i), to);   /* 0x2dd50 */
-            v.jump_blocked = v.los_blocked_low && jump_line_clear(s, i, enemy_who, to[1], to) ? 0 : 1;
-        }
+        if (!v.target_not_unit && v.has_enemy && m->state == AI_ATTACK && (v.can_jump || m->man == 9))
+            jump_target_probe(s, i, enemy_who, &v);
         v.pilot_level = ac->ai_level > 0 ? ac->ai_level : 1;   /* GBL 0x218ae defaults only zero. */
         v.weapon_range = combat_max_range(&s->units[i]);
         v.is_leader = !in_star && l == ac;
@@ -7445,6 +7442,19 @@ static int jump_line_clear(const msim *s, int i, int who, float y, const float t
     int climb, hit = probe_engine_ex(s, i, p0, to, 1, &climb, &ox, &oz);
     return !hit || (hit == 2 && probe_unit_hit == who);
 }
+
+static void jump_target_probe(const msim *s, int i, int who, ai_view *view)
+{
+    const float own_y = msim_unit_centre_y(s, i);
+    const float target[3] = {view->enemy_x, msim_unit_centre_y(s, who), view->enemy_z};
+    /* 0x2dd8e compares the placed object centres, including each hull's
+     * centre offset in the 8 m threshold. */
+    if (lrintf(target[1]) - lrintf(own_y) <= 800 ||
+        jump_line_clear(s, i, who, own_y, target)) return;
+    view->los_blocked_low = 1;
+    view->jump_reachable = jump_line_clear(s, i, who, target[1], target);
+}
+
 static int scenery_is_target(const msim *s, int part, int thing)
 {
     const terrain_t *t = s->terrain;

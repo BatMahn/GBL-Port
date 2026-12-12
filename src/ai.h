@@ -94,11 +94,10 @@ typedef struct {
     int  *own_flank;         /* the same counters of this unit (GBL 0x2e9f0's front case reads them) */
     int   can_jump;          /* has jump jets and fuel (engine 0x10020a30) */
     int   target_not_unit;   /* the target is a nav point or a thing (+0x14a & 0x200 clear): manoeuvre 0 (GBL 0x2cb80) */
-    int   jump_blocked;      /* the jump pre-check's line probes failed (GBL 0x2dd50 / 0x2e450; msim fills it) */
+    int   jump_reachable;    /* the elevated probe clears the obstruction (GBL 0x2dd50 / 0x2e450) */
     int   los_blocked_low;   /* GBL 0x2dd50: the line to a target 8 m above blocked from the unit's own height (msim) */
     float height;            /* current height above ground, cm */
     float jet_fuel;          /* jet fuel, ticks (controller +0xc0; manoeuvre 5 ends under 1, 0x1001ea40) */
-    float enemy_height;      /* target's height, cm (for "target above me", 0x10020090) */
     int   pilot_level;       /* GPS 1-4 (engine +0x159); < 4 enables jump-to-turn (0x10020950) */
     int   avoiding;          /* an obstacle turn is active (GBL unit +0x18e) */
     int (*attack_avoid)(void *context, struct ai_mind *mind, float bearing, float turn, float throttle);

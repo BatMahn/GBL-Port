@@ -372,6 +372,25 @@ int shim_fire_line_debris(int32_t z, int32_t out[2])
     return !fire_line_blocked(&sim, 0, 1, -1, target);
 }
 
+int shim_jump_target_probe(int self_y, int target_y, int self_centre, int target_centre, int blockers)
+{
+    world_actor actors[2] = {{0}, {.mech.origin = {0, 0, 20000}}};
+    combat_unit units[2] = {{.y = (float)self_y}, {.y = (float)target_y}};
+    float centres[2] = {(float)self_centre, (float)target_centre};
+    msim sim = {.actor_count = 2, .actors = actors, .units = units, .centre_h = centres};
+    ai_view view = {.enemy_z = 20000};
+    const float own_y = msim_unit_centre_y(&sim, 0), enemy_y = msim_unit_centre_y(&sim, 1);
+    for (int i = 0; i < 2; i++) {
+        if (!(blockers & (1 << i))) continue;
+        sim.debris[sim.debris_count++] = (msim_debris){
+            .kind = 2, .p = {0, i ? enemy_y : (own_y + enemy_y) * 0.5f, 10000},
+            .sphere = {0, 0, 0, 80},
+        };
+    }
+    jump_target_probe(&sim, 0, 1, &view);
+    return view.los_blocked_low | (view.jump_reachable << 1);
+}
+
 int shim_fire_line_player(int destroyed, int intact, int scattered, int32_t cockpit_x, int32_t wreck_x)
 {
     mech3d_part cockpit = {.objl = 1, .pos = {(float)cockpit_x, 0, 10000}, .dos_sphere = {0, 0, 0, 200}};

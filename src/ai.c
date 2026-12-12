@@ -345,7 +345,7 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
     if (m->mech_rules && v->target_not_unit) return 0;                            /* GBL 0x2cc41: +0x14a & 0x200 clear -> 0 */
     /* jump pre-check (class 1 only): heat < 20, level < 4, the target above (0x10020090: > 8 m), reachable (0x100207b0; GBL
      * 0x2dd50 / 0x2e450: the line to the target from the unit's own height blocked, from the target's height clear) */
-    if (m->mech_rules && jets_ok(v, 20.0f) && level_lt4 && v->enemy_height > v->height + 800.0f && !v->jump_blocked) {
+    if (m->mech_rules && jets_ok(v, 20.0f) && level_lt4 && v->jump_reachable) {
         if (m->prev_man == 0) return 9;
         return ai_rand(m, 2) != 0 ? 8 : 0;
     }
@@ -588,13 +588,12 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, int32_t n
         if (v->height >= m->jump_from + 2000.0f) { m->jet = 0; done = 1; }
         break;
     case 9: {   /* 0x1001fcc0 */
-        int above = v->enemy_height > v->height + 800.0f;
         *R = 10000.0f;
         /* GBL 0x2d8c0: phase 0 jets while usable (heat < 40) and 0x2dd50 holds - the target 8 m above AND the line to it from
          * the unit's own height blocked (the port: the height alone); phase 1 KEEPS the jets on for 0xb6 ticks (now <=
          * +0x17a), steering at the target (0x22ce0) - the port had them off; phase 2 ends on the ground (0x2ddc0) */
         if (m->man_phase == 0) {
-            if (v->can_jump && v->heat < 40.0f && above && v->los_blocked_low) { m->jet = 1; break; }   /* 0x10020a30(40) */
+            if (v->can_jump && v->heat < 40.0f && v->los_blocked_low) { m->jet = 1; break; }   /* 0x10020a30(40) */
             m->man_phase = 1; m->man_ticks = 0;
             if (v->can_jump && v->heat < 20.0f && ai_rand(m, 4) == 0) m->forced_man = 5;  /* 0x10020a30(20) */
             m->jet = 1;   /* (now <= +0x17a = now + 0xb6) */
