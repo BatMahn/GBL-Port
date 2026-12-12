@@ -885,6 +885,7 @@ static void gbl_combat_variables(void)
     wr32(snd + 0x3c, 1);
     if ((f = dp_fopen("MW2SND.CFG", "rb"))) { if (fread(snd, 1, sizeof snd, f)) {} fclose(f); }
     if ((f = dp_fopen("MW2DIF.CFG", "rb"))) { if (fread(dif, 1, sizeof dif, f)) {} fclose(f); }
+    gsnd_set_effects((int32_t)rd32(snd + 4));
     memcpy(snd0, snd, sizeof snd); memcpy(dif0, dif, sizeof dif);
     portcfg_load(g_dir, &pc);
     {   /* RENDERER shows the look the simulation will use: the configured one when its files are here (DOS / ENHANCED: the
@@ -1060,9 +1061,13 @@ static void gbl_combat_variables(void)
             xc = xc < 0 ? 0 : xc > 256 ? 256 : xc;
             level = xc << 8;
             wr32(snd + SO[slider], level);
+            if (SO[slider] == 4) gsnd_set_effects(level);
             /* A move of ten detents previews the same sample with the new slider's volume (0x3a47d). */
             if (slider_preview - level >= 2560 || level - slider_preview >= 2560) {
-                gsnd_play(119, (50 * xc) >> 8, 0);
+                int effects = g_shell_effects;
+                gsnd_set_effects(level);
+                gsnd_play(119, 50, 0);
+                gsnd_set_effects(effects);
                 slider_preview = level;
             }
         }
@@ -1673,7 +1678,7 @@ static int gbl_title(void)
     while (next == -1) {
         gbl_input *in;
         int h, vol = (int)((g_now - t0) / 250u);
-        if (amb && g_sfx) sfx_pcm_level(g_sfx, amb->pcm, (float)(vol > 30 ? 30 : vol) / 127.0f, 0.0f);
+        if (amb && g_sfx) sfx_pcm_level(g_sfx, amb->pcm, gsnd_volume(vol > 30 ? 30 : vol), 0.0f);
         draw_bg();
         gs_update();
         if (!logo2 && gs_done(1)) {

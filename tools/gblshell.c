@@ -403,6 +403,18 @@ static const uint8_t (*gbl_pal(void))[3] { return (const uint8_t (*)[3])g_bg.pal
  * leaving a screen. */
 typedef struct { uint8_t *wav; const uint8_t *pcm; int len, rate; } gsound;
 static gsound g_gsnd[200], g_gvoice[64];
+static int g_shell_effects = 65536;
+
+static void gsnd_set_effects(int level)
+{
+    g_shell_effects = level < 0 ? 0 : level > 65536 ? 65536 : level;
+}
+
+static float gsnd_volume(int vol)
+{
+    return (float)((vol * g_shell_effects) >> 16) / 127.0f;   /* MW2SHELL.EXE 0x3ddba */
+}
+
 static int wav_parse(gsound *z, long n)
 {
     long i;
@@ -435,7 +447,7 @@ static void gsnd_play(int idx, int vol, int loop)
     gsound *z = gsnd_get(idx, 0);
     if (!z || !g_sfx || g_headless) return;
     sfx_stop_pcm(g_sfx, z->pcm);
-    sfx_play_pcm(g_sfx, z->pcm, z->len, z->rate, (float)vol / 127.0f, loop);
+    sfx_play_pcm(g_sfx, z->pcm, z->len, z->rate, gsnd_volume(vol), loop);
 }
 static void gsnd_stop(int idx) { gsound *z = idx > 0 && idx <= 200 ? &g_gsnd[idx - 1] : NULL; if (z && z->pcm && g_sfx) sfx_stop_pcm(g_sfx, z->pcm); }
 static void gvoice_play(int idx, int vol)   /* DBSOUND.MW2 (missing: no voice-over, as the original) */
@@ -443,7 +455,7 @@ static void gvoice_play(int idx, int vol)   /* DBSOUND.MW2 (missing: no voice-ov
     gsound *z = gsnd_get(idx, 1);
     if (!z || !g_sfx || g_headless) return;
     sfx_stop_pcm(g_sfx, z->pcm);
-    sfx_play_pcm(g_sfx, z->pcm, z->len, z->rate, (float)vol / 127.0f, 0);
+    sfx_play_pcm(g_sfx, z->pcm, z->len, z->rate, gsnd_volume(vol), 0);
 }
 static void gvoice_stop(int idx) { gsound *z = idx > 0 && idx <= 64 ? &g_gvoice[idx - 1] : NULL; if (z && z->pcm && g_sfx) sfx_stop_pcm(g_sfx, z->pcm); }
 static void gsnd_stop_all(void) { if (g_sfx) { sfx_stop_loops(g_sfx); } }
@@ -1495,10 +1507,11 @@ int main(int argc, char **argv)
     gbl_cursor_load();
     gstar_defaults();
     pil_load();
-    {   /* MW2SND.CFG (0x40 bytes): +0x3c TRANSITIONS */
+    {   /* MW2SND.CFG (0x40 bytes): +4 EFFECTS and +0x3c TRANSITIONS */
         FILE *f = dp_fopen("MW2SND.CFG", "rb");
-        uint8_t b[0x40] = {0};
+        uint8_t b[0x40] = {[6] = 1};   /* 1.0 in 16.16 before the file is read over it */
         if (f) { if (fread(b, 1, 0x40, f) >= 0x40) g_transitions = b[0x3c] | b[0x3d] << 8; fclose(f); }
+        gsnd_set_effects((int32_t)rd32(b + 4));
     }
     if (getenv("GBL_LAB_DUMP")) return gl_lab_dump(getenv("GBL_LAB_DUMP"));   /* TEST ONLY */
     if (getenv("GBL_PILOT")) { g_cur = atoi(getenv("GBL_PILOT")); if (pil() && pil()->in_use) g_gstar[0] = pil()->star; else g_cur = -1; }
