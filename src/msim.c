@@ -2438,6 +2438,7 @@ static int actor_gait(msim *s, int i, int32_t frame_ticks)
     if (held) anim_player_hold(anim);
     const int events = mech3d_dos_hips ? anim_player_step_dos(&ac->anim, anim, sequence, gait, rate, frame_ticks) :
                        anim_player_step(&ac->anim, anim, sequence, gait, rate, (float)frame_ticks);
+    if (mech3d_dos_hips) mech3d_dos_anim_apply(&ac->mech, &ac->anim, anim);
     ac->t = anim->t;
     const char *trace = getenv("MW2_ANIM_TRACE");
     if (trace && i == atoi(trace))
@@ -2908,7 +2909,7 @@ void msim_step(msim *s, int32_t dt_ms)
         if (s->armed[i] && s->units[i].destroyed) continue;
         const int live_anim = ac->have_anim && s->anim_pl && !getenv("MW2_NO_POSE_OFF");
         ac->mech.pose_off = live_anim && !mech3d_dos_hips ? s->anim_pl[i].off : NULL;
-        ac->mech.pose_dos = live_anim && mech3d_dos_hips ? s->anim_pl[i].dos_value : NULL;
+        ac->mech.pose_dos = live_anim && mech3d_dos_hips ? &s->anim_pl[i] : NULL;
         mech3d_pose(&ac->mech, ac->have_anim ? &ac->anim : NULL, ac->t);
         if (s->col_repr && s->col_repr[i] > 0) pose_unit_lod(s, i, s->col_repr[i]);
     }

@@ -946,6 +946,25 @@ int shim_dos_anim_track(const uint8_t *data, size_t bytes, int rate, const int32
     return 0;
 }
 
+void shim_dos_anim_rotation(const int32_t (*frames)[3], int count, int32_t (*result)[10])
+{
+    const mech3d model = {.bind_count = 2, .bind_node = {7, 7}, .bind_track = {0, 1},
+                          .twist_node = -1, .pitch_node = -1};
+    const anim_set set = {.track_count = 2, .tracks = {{.type = 3}, {.type = 4}}};
+    anim_player player;
+    anim_player_init(&player, 37);
+    player.dos_rot_left[0] = 128;
+    player.dos_rot[0][0] = player.dos_rot[0][4] = player.dos_rot[0][8] = 1 << 29;
+    for (int i = 0; i < count; i++) {
+        player.dos_applied = frames[i][0];
+        player.dos_step[0] = frames[i][1];
+        player.dos_step[1] = frames[i][2];
+        mech3d_dos_anim_apply(&model, &set, &player);
+        memcpy(result[i], player.dos_rot[0], sizeof player.dos_rot[0]);
+        result[i][9] = (int32_t)player.dos_rot_left[0];
+    }
+}
+
 int shim_class2_contact(const int32_t *before, const int32_t *after, const int32_t *centre,
                         int mover_radius, int actor_radius, const int32_t *attempted,
                         const int32_t *other, int32_t *out)

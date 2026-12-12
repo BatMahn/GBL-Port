@@ -5817,7 +5817,7 @@ static void test_dump(const char *tag)
             float offset = g_pl_ap.off[q];
             if (g_pl.pose_dos) {
                 const float scale = g_pl_anim.tracks[q].type > 2 ? 65536.0f : 1.0f;
-                offset = (float)g_pl.pose_dos[q] / scale - anim_value(&g_pl_anim, q, g_pl_t);
+                offset = (float)g_pl.pose_dos->dos_value[q] / scale - anim_value(&g_pl_anim, q, g_pl_t);
             }
             if (fabsf(offset) > om) { om = fabsf(offset); qm = q; }
         }
@@ -7227,6 +7227,7 @@ int main(int argc, char **argv)
                     const int ev = mech3d_dos_hips ?
                         anim_player_step_dos(&g_pl_anim, &g_pl_ap, g_pl_gait_request, g_pl_gait, r0, g_mission_frame_ticks) :
                         anim_player_step(&g_pl_anim, &g_pl_ap, g_pl_gait_request, g_pl_gait, r0, (float)g_mission_frame_ticks);
+                    if (mech3d_dos_hips) mech3d_dos_anim_apply(&g_pl, &g_pl_anim, &g_pl_ap);
                     g_pl_t = g_pl_ap.t;
                     whole_player_move = pl_locomote(dt, top, heading_before);
                     int32_t turn_fixed = (int32_t)(turn_input * 65536.0f);
@@ -7298,7 +7299,7 @@ int main(int argc, char **argv)
                 }
                 const int live_anim = !getenv("MW2_NO_POSE_OFF");
                 g_pl.pose_off = live_anim && !mech3d_dos_hips ? g_pl_ap.off : NULL;
-                g_pl.pose_dos = live_anim && mech3d_dos_hips ? g_pl_ap.dos_value : NULL;
+                g_pl.pose_dos = live_anim && mech3d_dos_hips ? &g_pl_ap : NULL;
                 /* the torso node pitches by half the tilt servo (GBL MW2.EXE 0x26d05: unit +0x68 = c[7] >> 1 when the
                  * controller has +0x110 & 0x2000; the head, the cockpit and the eye ride on it), the camera too (0x3a060:
                  * pitch = unit +0x5c + +0x68) - so the cockpit frame stays where it is on the screen while the view tilts */

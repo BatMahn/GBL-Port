@@ -56,7 +56,7 @@ int   anim_loop_start(const anim_set *s, int first, int count);
 int   anim_loop_range(const anim_set *s, int first, int count, int *ls, int *le);
 
 /* The engine's key player (0x1000dec0) with the gait code's request (0x1000b3a0): see anim.c */
-typedef struct {
+typedef struct anim_player {
     int   on;          /* playing (object +0x80 bit 0) */
     int   key;         /* the key playing, -1 none (track +0x24) */
     int   cur;         /* the sequence playing (object +0x84), -1 none */
@@ -65,6 +65,10 @@ typedef struct {
     float t;           /* the pose: absolute key time for anim_value / mech3d_pose */
     float off[ANIM_MAX_TRACKS];   /* the carried pose offset per track (the engine adds key deltas onto the node) */
     int32_t dos_pending[ANIM_MAX_TRACKS], dos_value[ANIM_MAX_TRACKS];
+    int     dos_applied;         /* the DOS task applied its track increments on this frame */
+    int32_t dos_step[ANIM_MAX_TRACKS];
+    int32_t dos_rot[ANIM_MAX_TRACKS][9];   /* persistent rotation of each bound joint */
+    unsigned dos_rot_left[ANIM_MAX_TRACKS];
 } anim_player;
 #define ANIM_EV_STEP 1   /* entered a key flagged 0x800 (a foot coming down: +0x80 bit 3) */
 #define ANIM_EV_SLOW 2   /* entered a key flagged 0x10 (+0x80 bit 1) */

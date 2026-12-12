@@ -1747,6 +1747,33 @@ def dos_anim_track(rep, rnd, n):
 
 
 @test
+def dos_anim_rotation(rep, rnd, n):
+    """The 0x1e390 rotation tasks multiply their joint's Q29 matrix in task order."""
+    e = gblemu.Emu()
+    node = e.alloc(0x7c)
+    e.call(0x3bf51, eax=node + 0xc)
+    e.w32(node + 0x78, 128)
+    Frame, Result = ctypes.c_int32 * 3, ctypes.c_int32 * 10
+    count = max(n, 140) * 3
+    frames = (Frame * count)()
+    for i, frame in enumerate(frames):
+        frame[:] = (i % 17 != 13, rnd.randint(-4 << 16, 4 << 16), rnd.randint(-4 << 16, 4 << 16))
+    got = (Result * count)()
+    dos_rotate = lib('msim').shim_dos_anim_rotation
+    dos_rotate.argtypes = (ctypes.POINTER(Frame), ctypes.c_int, ctypes.POINTER(Result))
+    dos_rotate(frames, count, got)
+    for i, (active, pitch, yaw) in enumerate(frames):
+        if active:
+            # Use the same interval as the port. The original staggers
+            # intervals across objects through a shared scheduler counter.
+            for p, y in ((0, yaw), (pitch, 0)):
+                e.w32(0xa5f0c, 128)
+                e.call(0x1e390, eax=node, edx=p, ebx=y, stack=(0,))
+        want = tuple(e.rs32(node + 0xc + 4*j) for j in range(9)) + (e.r32(node + 0x78),)
+        rep.check(tuple(got[i]) == want, f'frame {i}: DOS {want}, port {tuple(got[i])}')
+
+
+@test
 def class2_contact(rep, rnd, n):
     """GBL 0x20320 uses the authored radius, destination, and octagonal fixed-point normal."""
     e = gblemu.Emu()

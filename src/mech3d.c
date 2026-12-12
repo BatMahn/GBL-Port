@@ -937,6 +937,48 @@ static void dos_torso_rotation(int32_t pitch, int32_t yaw, int32_t rot[9])
     rot[7] = (int32_t)dos_r29((int64_t)rot[2] * rot[3] - (int64_t)rot[0] * rot[5]);
 }
 
+static void dos_normalize(int32_t matrix[9]);
+
+static int dos_rotation_slot(const mech3d *m, const anim_set *anim, int node)
+{
+    for (int k = 0; k < m->bind_count; k++) {
+        const int track = m->bind_track[k];
+        if (m->bind_node[k] == node && track >= 0 && track < anim->track_count &&
+            anim->tracks[track].type >= 3 && anim->tracks[track].type <= 5)
+            return k;
+    }
+    return -1;
+}
+
+/* GBL 0x1e390 adds an axis rotation to each joint's existing Q29 matrix.
+ * The scheduler runs the most recently attached track first. */
+void mech3d_dos_anim_apply(const mech3d *m, const anim_set *anim, anim_player *player)
+{
+    if (!player->dos_applied) return;
+    for (int k = m->bind_count - 1; k >= 0; k--) {
+        const int track = m->bind_track[k], node = m->bind_node[k];
+        if (track < 0 || track >= anim->track_count || node == m->twist_node || node == m->pitch_node)
+            continue;
+        const int type = anim->tracks[track].type;
+        if (type < 3 || type > 5) continue;
+        const int slot = dos_rotation_slot(m, anim, node);
+        int32_t *matrix = player->dos_rot[slot], rotation[9];
+        unsigned *left = &player->dos_rot_left[slot];
+        if (!*left) {
+            dos_rotation(0, 0, 0, matrix);
+            *left = 128;
+        }
+        const int32_t step = player->dos_step[track];
+        dos_rotation(type == 3 ? step : 0, type == 4 ? step : 0, type == 5 ? step : 0, rotation);
+        dos_matmul(matrix, matrix, rotation);
+        /* DOS staggers normalization between objects. Use its mean interval. */
+        if (--*left == 0) {
+            dos_normalize(matrix);
+            *left = 128;
+        }
+    }
+}
+
 static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                         float wrot[MECH3D_MAX_NODES][9], float wpos[MECH3D_MAX_NODES][3], int done[MECH3D_MAX_NODES])
 {
@@ -989,19 +1031,25 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                     mat3_mul(lrot, lrot, tmp);
                 }
             }
-            if (anim)
+            if (anim) {
+                int used_joint_rotation = 0;
                 for (k = 0; k < m->bind_count; k++) {
                     int tr = m->bind_track[k];
                     if (m->bind_node[k] != m->skel_index[i] || tr < 0 || tr >= anim->track_count) continue;
                     const int type = anim->tracks[tr].type;
-                    /* The controller replaces the torso's rotation each frame, while its translation keys persist. */
-                    if (type > 2 && torso) continue;
-                    const float v = m->pose_dos ? (float)m->pose_dos[tr] / (type > 2 ? 65536.0f : 1.0f) :
+                    /* The DOS controller replaces the torso and gun rotations while their translations persist. */
+                    if (type > 2 && (torso || (dos_hips && m->pose_dos && weapon) || used_joint_rotation)) continue;
+                    const float v = m->pose_dos ? (float)m->pose_dos->dos_value[tr] / (type > 2 ? 65536.0f : 1.0f) :
                                     anim_value(anim, tr, t) + (m->pose_off ? m->pose_off[tr] : 0.0f);
                     if (type >= 0 && type <= 2) lpos[type] += v;
                     else if (type >= 3 && type <= 5) {
                         if (dos_hips) {
-                            const int32_t angle = m->pose_dos ? m->pose_dos[tr] : (int32_t)lrintf(v * 65536.0f);
+                            if (m->pose_dos && m->pose_dos->dos_rot_left[k]) {
+                                memcpy(dos_local, m->pose_dos->dos_rot[k], sizeof dos_local);
+                                used_joint_rotation = 1;
+                                continue;
+                            }
+                            const int32_t angle = m->pose_dos ? m->pose_dos->dos_value[tr] : (int32_t)lrintf(v * 65536.0f);
                             int32_t delta[9];
                             dos_rotation(type == 3 ? angle : 0, type == 4 ? angle : 0, type == 5 ? angle : 0, delta);
                             dos_matmul(dos_local, dos_local, delta);
@@ -1011,6 +1059,7 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                         }
                     }
                 }
+            }
             if (dos_hips) {
                 const int32_t *parent = pi < 0 ? dos_root : dos_world[pi];
                 dos_matmul(dos_world[i], parent, dos_local);
@@ -1617,7 +1666,7 @@ static int wp_run(world3d_paths *P, wp_task *t, int32_t now)
 }
 
 /* GBL 0x3b790 normalizes the three rows and then the three columns. */
-static void wp_normalize(int32_t matrix[9], int first, int stride)
+static void dos_normalize_axis(int32_t matrix[9], int first, int stride)
 {
     const double x = matrix[first], y = matrix[first + stride], z = matrix[first + stride * 2];
     const double length = sqrt(x * x + y * y + z * z);
@@ -1628,6 +1677,12 @@ static void wp_normalize(int32_t matrix[9], int first, int stride)
     matrix[first + stride * 2] = (int32_t)(z * scale);
 }
 
+static void dos_normalize(int32_t matrix[9])
+{
+    for (int i = 0; i < 3; i++) dos_normalize_axis(matrix, i * 3, 1);
+    for (int i = 0; i < 3; i++) dos_normalize_axis(matrix, i, 3);
+}
+
 /* GBL 0x1e390: rotate the local matrix in its own reference frame. */
 static void wp_turn(wp_xf *x, uint8_t *turns, int32_t pitch, int32_t yaw, int32_t roll)
 {
@@ -1636,8 +1691,7 @@ static void wp_turn(wp_xf *x, uint8_t *turns, int32_t pitch, int32_t yaw, int32_
     dos_matmul(x->R, x->R, rotation);
     /* The original staggers these passes among objects across the mission. */
     if (++*turns == 128) {
-        for (int i = 0; i < 3; i++) wp_normalize(x->R, i * 3, 1);
-        for (int i = 0; i < 3; i++) wp_normalize(x->R, i, 3);
+        dos_normalize(x->R);
         *turns = 0;
     }
 }

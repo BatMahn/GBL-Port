@@ -249,6 +249,7 @@ int anim_player_step_dos(const anim_set *s, anim_player *p, int req, int gait, i
 {
     const int left = (int)p->left;
     const int entering = p->on && (p->key < 0 || ticks >= left);
+    p->dos_applied = p->on;
     if (p->on) {
         for (int k = 0; k < s->track_count; k++) {
             const int32_t pending = p->dos_pending[k];
@@ -258,6 +259,7 @@ int anim_player_step_dos(const anim_set *s, anim_player *p, int req, int gait, i
                 step = product / left;
                 if ((pending < 0 && step < pending) || (pending >= 0 && step > pending)) step = pending;
             }
+            p->dos_step[k] = step;
             p->dos_value[k] = (int32_t)((uint32_t)p->dos_value[k] + (uint32_t)step);
             p->dos_pending[k] = (int32_t)((uint32_t)pending - (uint32_t)step);
         }
