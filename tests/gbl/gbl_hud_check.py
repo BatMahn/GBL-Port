@@ -196,6 +196,14 @@ def main():
     check('Target viewer includes the elevation of Nav Alpha',
           bool(ranges) and all(187 <= value <= 191 for value in ranges), str(ranges))
     out = run(inst, {
+        'MW2_AUTOPILOT': '1.1,0,-999,0,%s,1' % os.path.join(work, 'structure-compass.ppm'),
+        'MW2_TEST_THING': '0.25:0', 'MW2_DEBUG_CMP': '1',
+        'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    }, scene='MAROSCN1')
+    check('Compass shows the bearing of a selected structure',
+          bool(re.search(r'^cmp rel \d+(?:\.\d+)? mx \S+ tex [1-9]\d*$', out, re.M)),
+          str([line for line in out.splitlines() if line.startswith('cmp ')]))
+    out = run(inst, {
         'MW2_TEST_TARGET': '0', 'MW2_TEST_PASSIVE': '1',
         'MW2_KEYS': '0.1:f8,0.25:f5,0.5:f4,0.85:ctrl+z,1.06:shift+2,1.1:backslash',
         'MW2_HOLD': '0.55-0.8:z,0.85-1.04:ctrl+z,1.2-1.45:ctrl+up,1.55-1.84:space',

@@ -1685,13 +1685,18 @@ static const char *inspect_text(int actor, int thing)
  * RESET_TARGETTING (0x1001ce80) leaves it. While it is 0 the player may take only things flagged 0x400 / 0x1000 */
 static int g_tgt_any;
 
-/* The selector stores the quantized slant range at unit +0xc4. */
-static int32_t player_target_range(float x, float y, float z)
+/* The selector stores this geometry at unit +0xc0..+0xd8. */
+static void player_target_geometry(float x, float y, float z, int32_t geometry[4])
 {
-    int32_t geometry[4];
     msim_target_geometry((int32_t)lrintf(x) - g_pl.origin[0],
                          (int32_t)lrintf(y) - (int32_t)lrintf(msim_unit_centre_y(&g_sim, -1)),
                          (int32_t)lrintf(z) - g_pl.origin[2], geometry);
+}
+
+static int32_t player_target_range(float x, float y, float z)
+{
+    int32_t geometry[4];
+    player_target_geometry(x, y, z, geometry);
     return geometry[3];
 }
 
@@ -3152,6 +3157,22 @@ static int current_nav(const char **label)
         return g_nav_sel;
     }
     return -1;
+}
+
+static int selected_hud_point(int actor, int thing, int nav, float point[3])
+{
+    if (actor >= 0) {
+        point[0] = (float)g_actors[actor].mech.origin[0];
+        point[1] = msim_unit_centre_y(&g_sim, actor);
+        point[2] = (float)g_actors[actor].mech.origin[2];
+        return 1;
+    }
+    if (thing >= 0) return msim_thing_point(&g_sim, thing, point);
+    if (nav < 0) return 0;
+    point[0] = g_sim.navs[nav].x;
+    point[1] = g_sim.navs[nav].y;
+    point[2] = g_sim.navs[nav].z;
+    return 1;
 }
 /* the damage outline's SHP name for a skeleton: HUD record value 11 (+0x28) is the outline's SHP resource ID in the
  * 320x200 set, the 640x480 and 1024x768 sets at ID + 1 / + 2 (loader 0x100403a0 -> 0x101de8e0; 0x1001b230 /
@@ -8801,6 +8822,12 @@ int main(int argc, char **argv)
              * start-up the weapon names (see pow_update); the reticle, compass, altitude tape, bars, ammunition and
              * damage display are dark; messages stay. The satellite map (cockpit mode 4) is not touched. */
             const int hud_dead = g_sim_ok && g_pow != 2;
+            if (tgt >= g_actor_count || (tgt >= 0 && g_sim.armed[tgt] && g_sim.units[tgt].destroyed)) tgt = g_tgt_sel = -1;
+            const int selected_nav = tgt < 0 && g_tgt_thing < 0 ? current_nav(NULL) : -1;
+            float selected_point[3];
+            int32_t selected_geometry[4] = {0};
+            const int have_selected = !hud_dead && selected_hud_point(tgt, g_tgt_thing, selected_nav, selected_point);
+            if (have_selected) player_target_geometry(selected_point[0], selected_point[1], selected_point[2], selected_geometry);
             float rad_wf = 1, rad_hf = 1;
             const int rad_on = pow_window(0, &rad_wf, &rad_hf) && rad_wf > 0;
             HUD_BEGIN(g_hud, w, h);
@@ -8830,8 +8857,6 @@ int main(int argc, char **argv)
             }
             /* (the player's messages: player_messages, every sim step whatever the view) */
             if (!hud_dead) {   /* the instruments (dark while shut down) */
-            /* target: the selected one only (the DOS footage shows the nav point with no selection) */
-            if (tgt >= g_actor_count || (tgt >= 0 && g_sim.armed[tgt] && g_sim.units[tgt].destroyed)) tgt = g_tgt_sel = -1;
             /* compass (engine 0x10022b10 / 0x10022960; window 24 = (115,1)-(205,35) in 320x200 -> 640 units x 230-411,
              * y 2-84; its reference point (0.5, 0.4) of the window = local (91, 33) -> (321, 35); the HUD record's
              * positions are never read). The tape shows the LEGS' heading: COMPASS by its hotspot (the 00 mark) at
@@ -8853,8 +8878,6 @@ int main(int argc, char **argv)
                     float ux = cw.ux, uy = cw.uy, cxu = (float)cw.rx * ux, cyu = (float)cw.ry * uy;
                     const float wl = (float)cw.x0 * ux, wr = (float)cw.x1 * ux;   /* the window's left / right edges */
                     float hx;
-                    int tx_ok = 0, nav_t = 0;
-                    float tbx = 0, tbz = 0, tby = 0;
                     /* the DOS edition in whole degrees (0x32c50: heading +0x60 >> 16 mod 360, twist +0xc >> 16, the
                      * bearing +0xd4 >> 16) and 16.16 pixels a degree (DAT_000fb554 = (w << 16) / 360, rounded products,
                      * 0x29760 / 0x29570); the 3Dfx floats truncated (0x10022b10) */
@@ -8877,28 +8900,22 @@ int main(int argc, char **argv)
                         hud_rect(g_hud, x0, y0, wv, 1.25f * uy, b0); hud_rect(g_hud, x0, y0 + 1.25f * uy, wv, 1.25f * uy, b1);
                         hud_rect(g_hud, x0, y0 + 2.5f * uy, wv, 1.25f * uy, b0); hud_rect(g_hud, x0, y0 + 3.75f * uy, wv, 1.25f * uy, b2);
                     }
-                    if (tgt >= 0) {
-                        tbx = (float)g_actors[tgt].mech.origin[0]; tbz = (float)g_actors[tgt].mech.origin[2]; tby = g_sim.units[tgt].y; tx_ok = 1;
-                    } else {
-                        int nv = current_nav(NULL);
-                        if (nv >= 0) { tbx = (float)g_sim.navs[nv].x; tbz = (float)g_sim.navs[nv].z; tby = (float)g_sim.navs[nv].y; tx_ok = 1; nav_t = 1; }
-                    }
-                    if (tx_ok) {
-                        float ddx = tbx - (float)g_pl.origin[0], ddz = tbz - (float)g_pl.origin[2], dd = sqrtf(ddx * ddx + ddz * ddz);
-                        float bear = atan2f(ddx, ddz) * 180.0f / 3.14159265f, rel = bear - lhead - (nav_t ? 0.0f : twist), mx, elev;
+                    if (have_selected) {
+                        const float bearing = (float)selected_geometry[0] / 65536.0f;
+                        const float elev = (float)selected_geometry[1] / 65536.0f - g_pitch;
+                        float rel = bearing - lhead - (selected_nav >= 0 ? 0.0f : twist), mx;
                         const hud_sprite *ar = g_hs_edge;   /* CRTLFT, CRTRGHT, CRTUP, CRTDOWN */
                         while (rel > 180.0f) rel -= 360.0f;
                         while (rel < -180.0f) rel += 360.0f;
-                        if (dosc) {   /* DOS 0x32c50: whole degrees, each wrapped to -180..180 */
-                            int bd = (int)floorf(bear) % 360, d = bd - hdeg;
+                        if (dosc) {   /* GBL 0x33354 / 0x298f0: whole degrees, each wrapped to -180..180 */
+                            int bd = (selected_geometry[0] >> 16) % 360, d = bd - hdeg;
                             if (d > 180) d -= 360; else if (d < -180) d += 360;
-                            if (!nav_t) {
+                            if (selected_nav < 0) {
                                 d -= (int)floorf(twist) % 360;
                                 if (d > 180) d -= 360; else if (d < -180) d += 360;
                             }
                             rel = (float)d;
                         }
-                        elev = atan2f(tby - pu->y, dd > 1 ? dd : 1) * 180.0f / 3.14159265f - g_pitch;
                         if (fabsf(rel) < 1e-7f) {
                             if (g_hs_cmpmk[1].tex) hud_draw(g_hud, &g_hs_cmpmk[1], cxu, cyu, NULL);
                             if (g_hs_cmpmk[3].tex) hud_draw(g_hud, &g_hs_cmpmk[3], cxu, cyu, NULL);
@@ -9318,9 +9335,9 @@ int main(int argc, char **argv)
                     if (g_hs_altmk[1].tex && gy >= 0 && gy <= (float)(wh + 1)) hud_draw(g_hud, &g_hs_altmk[1], RX + (float)mw * ux, Y0 + gy * uy, NULL);
                 }
                 {
-                    int nv = tgt < 0 ? current_nav(NULL) : -1;
-                    if (tgt >= 0 || nv >= 0) {
-                        float ta = tgt >= 0 ? g_sim.units[tgt].y / 100.0f : (float)g_sim.navs[nv].y / 100.0f;
+                    if (have_selected) {
+                        /* GBL 0x29316: mark a unit's feet, a thing's point, or the selected nav. */
+                        float ta = (tgt >= 0 ? g_sim.units[tgt].y : selected_point[1]) / 100.0f;
                         float ty = (float)(ry + alt_tape_px((alt - ta) * 100.0f, g_hs_alt.h, dos));
                         const hud_sprite *ar = g_hs_edge;   /* the same sprite for a nav (red) */
                         if (ty < 0) { if (ar[2].tex) hud_draw(g_hud, &ar[2], RX + (float)(3 * mw) * ux, Y0, NULL); }
@@ -9651,7 +9668,7 @@ int main(int argc, char **argv)
                             hud_text(g_hud, nx, ty, it ? it : g_actors[tgt].name[0] ? g_actors[tgt].name : "Mech",
                                      g_actors[tgt].alliance == 2 ? HP(6) : g_actors[tgt].friendly ? HP(0xe) : HP(0xa));
                         }
-                        range_text(info, sizeof info, unit_target_range(tgt));
+                        range_text(info, sizeof info, selected_geometry[3]);
                         hud_text(g_hud, rgx, rgy, info, green);
                     } else if (g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count && (g_sim.bld[g_tgt_thing].hp <= 0 ||
                                (g_world && g_sim.bld[g_tgt_thing].intact >= 0 && g_sim.bld[g_tgt_thing].intact < g_mech.part_count && g_mech.parts[g_sim.bld[g_tgt_thing].intact].hidden))) {
@@ -9687,9 +9704,8 @@ int main(int argc, char **argv)
                             const char *it = inspect_text(-1, g_tgt_thing);
                             hud_text(g_hud, nx, ty, it ? it : gb->name[0] ? gb->name : "Installation", gb->side == 1 ? HP(10) : gb->side == 2 ? HP(6) : HP(0xe));
                         }
-                        float point[3];
-                        if (msim_thing_point(&g_sim, g_tgt_thing, point)) {
-                            range_text(info, sizeof info, player_target_range(point[0], point[1], point[2]));
+                        if (have_selected) {
+                            range_text(info, sizeof info, selected_geometry[3]);
                             hud_text(g_hud, rgx, rgy, info, green);
                         }
                     } else {
@@ -9709,8 +9725,7 @@ int main(int argc, char **argv)
                             /* the range as for any target (the player's +0xc4, formatted by range_text) in the text
                              * routine's colour 0xe (DOS 0x30180 / 3Dfx 0x1002118f reset it after the name): DOSBox YELLSCN1
                              * "1.08k" in green for Nav Epsilon at 1075 m (the port had " 1075m" in the name's yellow) */
-                            const msim_nav *nav = &g_sim.navs[nv];
-                            range_text(info, sizeof info, player_target_range(nav->x, nav->y, nav->z));
+                            range_text(info, sizeof info, selected_geometry[3]);
                             hud_text(g_hud, rgx, rgy, info, green);
                         }
                     }
