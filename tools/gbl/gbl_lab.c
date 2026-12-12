@@ -860,26 +860,43 @@ static int gl_cust_save(void)
     mek_mass mm;
     static uint8_t buf[8192];
     mek_def design;
-    char dir[1100], path[1200], nm[16];
+    char dir[1100], path[1200], nm[16], file[24];
     size_t n;
     FILE *f;
-    int s;
+    int s, fd = -1, saved;
+    int mode = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef _WIN32
+    mode |= _O_BINARY;
+#endif
     gl_ed_masses(e, &mm);
     if (e->npool > 0) { gbl_frame_dialog("Invalid 'Mech specification:|Unassigned criticals detected.#Ok", 0); return 0; }
     if (mm.used > (double)e->d.tonnage + 1e-6) { gbl_frame_dialog("Invalid 'Mech specification:|Chassis can not support|current mass.#Ok", 0); return 0; }
-    for (s = 100; s < 200 && gl_var[s][0]; s++) {}
+    if (gl_mekdir(dir, sizeof dir) != 0) { snprintf(dir, sizeof dir, "%s/mek", g_dir); mkdir(dir, 0755); }
+    for (s = 100; s < 200; s++) {
+        if (gl_var[s][0]) continue;
+        snprintf(nm, sizeof nm, "%s%02dusr", GBL_MECHS[gl_m].code, s - 100);
+        snprintf(file, sizeof file, "%s.mek", nm);
+        if (dp_resolve_in(dir, file, path, sizeof path) == 0) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, file);
+        fd = open(path, mode, 0666);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
     if (s >= 200) { gbl_frame_dialog("Error: Too many mechs|of this variant to save.#Ok", 0); return 0; }
-    snprintf(nm, sizeof nm, "%s%02dusr", GBL_MECHS[gl_m].code, s - 100);   /* "%s%02dusr.mek": the first design is 00 */
+    if (fd < 0) { gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }
     design = e->d;
     memset(design.config_raw, 0, sizeof design.config_raw);
     snprintf(design.config_name, sizeof design.config_name, "User Variant #%d", s - 99);
     ed_renumber_ammo_links(&design);
     n = mek_write(&design, buf, sizeof buf);
-    if (gl_mekdir(dir, sizeof dir) != 0) { snprintf(dir, sizeof dir, "%s/mek", g_dir); mkdir(dir, 0755); }   /* fopen fails -> mkdir("mek") */
-    snprintf(path, sizeof path, "%s/%s.mek", dir, nm);
-    if (!n || !(f = fopen(path, "wb"))) { gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }
-    if (fwrite(buf, 1, n, f) != n) { fclose(f); gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }
-    fclose(f);
+    f = fdopen(fd, "wb");
+    if (f) {
+        saved = n && fwrite(buf, 1, n, f) == n;
+        if (fclose(f) != 0) saved = 0;
+    } else {
+        close(fd);
+        saved = 0;
+    }
+    if (!saved) { remove(path); gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }
     snprintf(gl_var[s], 13, "%.12s", nm);
     gl_vs = s;
     return 1;

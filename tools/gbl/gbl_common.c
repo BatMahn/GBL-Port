@@ -14,8 +14,11 @@
 #include <sys/stat.h>
 #include <strings.h>
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <time.h>
+#include <unistd.h>
 #ifndef _WIN32
 #include <sys/wait.h>
 #endif
