@@ -172,6 +172,31 @@ def main():
           str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in frames[8:]]))
     os.remove(input_map)
     os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), input_map)
+    gamekey = os.path.join(inst, 'GAMEKEY.MAP')
+    with open(gamekey, encoding='ascii') as f:
+        stock_keys = f.read()
+    os.remove(gamekey)
+    with open(gamekey, 'w', encoding='ascii') as f:
+        f.write('RESET_TARGET h\nRESET_NAVPOINT p\nRADAR_RESET_ZOOM j\n' + stock_keys)
+    out = run(inst, {
+        'MW2_AUTOPILOT': '3.9,0,-999,0,%s,1' % os.path.join(work, 'reset-controls.ppm'),
+        'MW2_KEYS': '0.2:t,0.5:t,0.8:h,1.1:ctrl+t,1.4:n,1.7:n,2:p,2.3:x,2.6:j,2.9:f3,3.2:x,3.5:j',
+        'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    }, scene='MAROSCN1')
+    states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
+    moments = (0.35, 0.65, 0.95, 1.25, 1.55, 1.85, 2.15, 2.45, 2.75, 3.35, 3.65)
+    frames = [next((state for state in states if float(state['t']) >= t), {}) for t in moments]
+    targets = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[:4]]
+    check('GAMEKEY.MAP reset selects the first target and Ctrl+T clears it',
+          targets[0] != ('-1', '-1') and targets[0] == targets[2] and
+          targets[0] != targets[1] and targets[3] == ('-1', '-1'), str(targets))
+    navs = [frame.get('nav') for frame in frames[4:7]]
+    check('GAMEKEY.MAP reset selects the first waypoint', navs == ['8', '9', '8'], str(navs))
+    ranges = [(frame.get('radar_i'), frame.get('satmap'), frame.get('sat_i')) for frame in frames[7:]]
+    check('GAMEKEY.MAP radar reset applies to the active display',
+          ranges == [('1', '0', '0'), ('2', '0', '0'), ('2', '1', '1'), ('2', '1', '0')], str(ranges))
+    os.remove(gamekey)
+    os.symlink(os.path.realpath(os.path.join(src, 'GAMEKEY.MAP')), gamekey)
     out = run(inst, {
         'MW2_AUTOPILOT': '2.45,0,-999,0,%s,1' % os.path.join(work, 'autopilot.ppm'),
         'MW2_KEYS': '0.9:t,1.2:a,2:t', 'MW2_STATE_DUMP': '/0.05',

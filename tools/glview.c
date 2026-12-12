@@ -6782,17 +6782,24 @@ int main(int argc, char **argv)
                 else if (g_world && (A("ADD_WEAPON_TO_GROUP_1") || A("ADD_WEAPON_TO_GROUP_2") || A("ADD_WEAPON_TO_GROUP_3")))
                     /* actions 0x97-0x99 (0x10044350): the selected weapon moves to that group */
                     set_weapon_group(g_sel_weapon, A("ADD_WEAPON_TO_GROUP_1") ? 0 : A("ADD_WEAPON_TO_GROUP_2") ? 1 : 2);
-                else if (g_world && g_sim_ok && (A("NEXT_TARGET") || A("PREV_TARGET") || A("RESET_TARGETTING") || A("TARGET_NEAREST_ENEMY") ||
+                else if (g_world && g_sim_ok && (A("NEXT_TARGET") || A("PREV_TARGET") || A("RESET_TARGET") ||
+                                                 A("RESET_TARGETTING") || A("TARGET_NEAREST_ENEMY") ||
                                                  A("TARGET_FRIENDLY") || A("TARGET_AT_RETICLE"))) {
                     /* DOS 0x27bbb only consumes targeting controls in controller state 2. */
                     if (g_sim.player_unit.destroyed || !pl_move_tests()) continue;
                     enum target_action action = A("NEXT_TARGET") ? TARGET_NEXT : A("PREV_TARGET") ? TARGET_PREVIOUS :
+                                                A("RESET_TARGET") ? TARGET_FIRST :
                                                 A("TARGET_NEAREST_ENEMY") ? TARGET_NEAREST_ENEMY : A("TARGET_FRIENDLY") ? TARGET_FRIENDLY :
                                                 A("TARGET_AT_RETICLE") ? TARGET_RETICLE : TARGET_CLEAR;
                     player_select_target(action);
                 }
-                else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT")) && g_sim.nav_count > 0) {
-                    player_select_nav(A("PREV_NAVPOINT") ? -1 : 1);
+                else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT") || A("RESET_NAVPOINT")) &&
+                         g_sim.nav_count > 0) {
+                    player_select_nav(A("RESET_NAVPOINT") ? 0 : A("PREV_NAVPOINT") ? -1 : 1);
+                }
+                else if (g_world && A("RADAR_RESET_ZOOM")) {   /* 0x12410, action 0x31 restores the active descriptor's range. */
+                    if (g_satmap) g_sat_i = 0;
+                    else if (g_radar_mode != 0) g_radar_i = 2;
                 }
                 else if (g_world && g_satmap && (A("RADAR_ZOOM_IN") || A("RADAR_ZOOM_OUT")))   /* 0x10004040 on mode 4: halve / double, wrapping */
                     g_sat_i = (g_sat_i + (A("RADAR_ZOOM_OUT") ? 4 : 1)) % 5;
