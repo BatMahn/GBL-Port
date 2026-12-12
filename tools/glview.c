@@ -3498,6 +3498,7 @@ static void next_weapon_group(uint32_t *handled)
 static void set_weapon_group(int w, int g)
 {
     int k;
+    if (w < 0 || w >= g_sim.player_unit.weapon_count) return;
     for (k = 0; k < 3; k++) g_groups[k] &= ~(1u << w);
     g_groups[g] |= 1u << w;
 }
@@ -7099,8 +7100,12 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && A("INSPECT_TARGET")) {
                     if (pilot_control_first(&handled_controls, PILOT_INSPECT)) inspect_now();
                 }
-                else if (g_world && A("TOGGLE_GROUP_FIRE")) toggle_group_fire(&handled_controls);   /* GBL 0x4741c sets input +0x2c. */
-                else if (g_world && A("NEXT_WEAPON_GROUP")) next_weapon_group(&handled_controls);   /* 0x47511 sets input +0x2b. */
+                else if (g_world && g_sim_ok && (A("TOGGLE_GROUP_FIRE") || A("NEXT_WEAPON_GROUP"))) {
+                    /* DOS only reads +0x2c (0x53218) and +0x2b (0x286be) in controller state 2. */
+                    if (g_sim.ending || g_sim.player_unit.destroyed || !pl_move_tests()) continue;
+                    if (A("TOGGLE_GROUP_FIRE")) toggle_group_fire(&handled_controls);
+                    else next_weapon_group(&handled_controls);
+                }
                 else if (g_world && A("COCKPIT_VIEW") && !(g_sim_ok && g_sim.player_unit.destroyed)) {   /* action 9: not once dead (+0x14 & 2) */
                     /* GBL 0x46e00 case 9 (base DOS / 3Dfx 0x10037a96 alike): in the cockpit (camera mode 0, 0x39ec0) with the
                      * satellite map off (0x12370) -> 0x39e90(1, 1), mode 1: the external orbit (entered with message 0x11

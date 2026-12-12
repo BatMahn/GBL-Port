@@ -129,7 +129,8 @@ def main():
     # can set it early, and each vision mode can be switched off independently.
     out = run(inst, {
         'MW2_AUTOPILOT': '11.5,0,0,0,%s,1' % os.path.join(work, 'vision.ppm'),
-        'MW2_KEYS': '0.8:n,1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,9:w,9.5:l,10:w',
+        'MW2_KEYS': '0.7:quote,0.8:n,0.9:backslash,1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,9:w,9.5:l,10:w,10.5:quote,10.7:backslash',
+        'MW2_GROUPS': '2:1',
         'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1',
     }, scene='SACHSCN1', startup=True)
     states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
@@ -145,6 +146,10 @@ def main():
           'vision %s, power %s' % (vision, powers))
     check('Waypoint input during startup is discarded',
           bool(states) and all(state.get('nav') == '-1' for state in states))
+    group_states = [next(((state['curgrp'], state['group']) for state in states if float(state['t']) >= t), None)
+                    for t in (0.5, 1.3, 10.4, 10.6, 10.8)]
+    check('Weapon group controls wait for the reactor to come online',
+          group_states == [('0', '0'), ('0', '0'), ('0', '0'), ('1', '0'), ('1', '1')], str(group_states))
 
     wire = os.path.join(work, 'wire.ppm')
     camera = os.path.join(work, 'camera.ppm')
