@@ -175,6 +175,19 @@ static SDL_Scancode g_zoom_reset_key;
 static float      g_eye_view_pan, g_eye_view_tilt;   /* cockpit pan and tilt after the camera servos */
 static int        g_glanced;
 #define A(name) (strcmp(key_action, name) == 0)
+enum target_filter { TARGET_ALL, TARGET_UNITS, TARGET_THINGS, TARGET_FILTER_COUNT };
+enum target_action { TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_FRIENDLY,
+                     TARGET_NEAREST_ENEMY, TARGET_RETICLE, TARGET_CLEAR, TARGET_ACTION_COUNT };
+enum pilot_control { PILOT_NAV_PREVIOUS = TARGET_FILTER_COUNT * TARGET_ACTION_COUNT,
+                     PILOT_NAV_FIRST, PILOT_NAV_NEXT, PILOT_AUTOPILOT, PILOT_INSPECT };
+/* GAMEKEY.MAP and INPUT.MAP set the same DOS controller flags. A flag is consumed once per update. */
+static int pilot_control_first(uint32_t *handled, unsigned control)
+{
+    const uint32_t bit = UINT32_C(1) << control;
+    if (*handled & bit) return 0;
+    *handled |= bit;
+    return 1;
+}
 /* the port's own development key in a mission (G free camera): only with MW2_DEBUG_KEYS=1 - in play every key belongs to
  * GAMEKEY.MAP / INPUT.MAP (base port user report 2026-10-23: rebinding to G dropped the piloting) */
 static int dbg_keys(void) { static int v = -1; if (v < 0) v = getenv("MW2_DEBUG_KEYS") && atoi(getenv("MW2_DEBUG_KEYS")) > 0; return v; }
@@ -1943,8 +1956,6 @@ static int unit_targetable(int q, int side, int32_t *dist)
  * in walk order (units 0.., things n2..) into out[] (at most one round), their count. step 0: 0x1001cca0 with param_2
  * 0 - restart at the first unit going forward whatever is selected (e's first call, 0x1001dba4 xor ecx / DOS 0x2acf0
  * uVar5 = 0) */
-enum target_filter { TARGET_ALL, TARGET_UNITS, TARGET_THINGS };
-
 static int target_walk(int step, int side, enum target_filter filter, int *out, int max)
 {
     int n2 = g_actor_count, nb = g_sim.bld_count, n = n2 + nb, cur, i, k = 0;
@@ -3183,8 +3194,9 @@ static int nav_step(int cur, int dir)
     return -1;
 }
 
-static void player_select_nav(int step)
+static void player_select_nav(uint32_t *handled, int step)
 {
+    if (!pilot_control_first(handled, (unsigned)(PILOT_NAV_FIRST + step))) return;
     const int current = step != 0 ? g_nav_sel : -1;
     g_nav_sel = nav_step(current, current < 0 ? 1 : step);
     g_tgt_sel = g_tgt_thing = -1;
@@ -3198,8 +3210,9 @@ static void player_cancel_autopilot(void)
     hud_message_v2("Autopilot disengaged.", 65, 84);
 }
 
-static void player_toggle_autopilot(void)
+static void player_toggle_autopilot(uint32_t *handled)
 {
+    if (!pilot_control_first(handled, PILOT_AUTOPILOT)) return;
     if (g_autopilot) player_cancel_autopilot();
     else { g_autopilot = 1; hud_message_v2("Autopilot engaged.", 65, 80); }
 }
@@ -5669,9 +5682,6 @@ static int target_at_reticle(void)
     return entry;
 }
 
-enum target_action { TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_FRIENDLY,
-                     TARGET_NEAREST_ENEMY, TARGET_RETICLE, TARGET_CLEAR };
-
 static const struct target_binding {
     const char *name;
     enum target_action action;
@@ -5700,8 +5710,9 @@ static const struct target_binding *target_key_binding(const char *key_action)
     return NULL;
 }
 
-static void player_select_target(enum target_action action, enum target_filter filter)
+static void player_select_target(uint32_t *handled, enum target_action action, enum target_filter filter)
 {
+    if (!pilot_control_first(handled, (unsigned)(filter * TARGET_ACTION_COUNT + action))) return;
     int entry = -1;
     if (action == TARGET_RETICLE) {
         entry = target_at_reticle();
@@ -6638,6 +6649,7 @@ int main(int argc, char **argv)
     while (running) {
         SDL_Event e;
         int reload = 0;
+        uint32_t handled_controls = 0;
         if (g_auto_clock) {
             int ticks;
             if (fscanf(g_auto_clock, "%d", &ticks) != 1 || ticks < 0 || ticks > 3600 ||
@@ -6873,13 +6885,13 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && (target_binding = target_key_binding(key_action))) {
                     /* DOS 0x27bbb only consumes targeting controls in controller state 2. */
                     if (g_sim.player_unit.destroyed || !pl_move_tests()) continue;
-                    player_select_target(target_binding->action, target_binding->filter);
+                    player_select_target(&handled_controls, target_binding->action, target_binding->filter);
                 }
                 else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT") || A("RESET_NAVPOINT")) &&
                          g_sim.nav_count > 0) {
                     /* Like the targeting inputs, the DOS controller only processes waypoint keys while online. */
                     if (g_sim.player_unit.destroyed || !pl_move_tests()) continue;
-                    player_select_nav(A("RESET_NAVPOINT") ? 0 : A("PREV_NAVPOINT") ? -1 : 1);
+                    player_select_nav(&handled_controls, A("RESET_NAVPOINT") ? 0 : A("PREV_NAVPOINT") ? -1 : 1);
                 }
                 else if (g_world && A("RADAR_RESET_ZOOM")) {   /* 0x12410, action 0x31 restores the active descriptor's range. */
                     if (g_satmap) g_sat_i = 0;
@@ -6902,7 +6914,7 @@ int main(int argc, char **argv)
                     * YELLSCN1: F3, F2, F3 -> the small radar) */
                 else if (g_world && g_sim_ok && (A("SHUTDOWN_MECH") || A("STARTUP_MECH")) && g_pilot)
                     msim_player_toggle_power(&g_sim);
-                else if (g_world && g_sim_ok && A("TOGGLE_AUTOPILOT") && g_pilot) player_toggle_autopilot();
+                else if (g_world && g_sim_ok && A("TOGGLE_AUTOPILOT") && g_pilot) player_toggle_autopilot(&handled_controls);
                 else if (g_world && (A("INFRARED") || A("ENHANCED_VISION")) && g_pilot) {
                     vision_toggle(A("INFRARED") ? VISION_AMPLIFY : VISION_ENHANCE, 0);
                 }
@@ -6983,7 +6995,9 @@ int main(int argc, char **argv)
                     }
                 }   /* engine: zoom_factor_reset -> 1 (DOS Ctrl+Z) */
                 else if (g_world && A("FEET_TO_TORSO")) g_feet_to_torso = 1;
-                else if (g_world && g_sim_ok && A("INSPECT_TARGET")) inspect_now();
+                else if (g_world && g_sim_ok && A("INSPECT_TARGET")) {
+                    if (pilot_control_first(&handled_controls, PILOT_INSPECT)) inspect_now();
+                }
                 else if (g_world && A("TOGGLE_GROUP_FIRE")) {
                     /* \ : chain fire <-> group fire - engine 0x100437d4 (DAT_1025a668 = chain): 0x10031870(7 or 6, 1),
                      * message "Group fire" (voice 19) / "Chain fire" (18) with suffix 1 "engaged" (80) - both ways;
@@ -7739,23 +7753,23 @@ int main(int argc, char **argv)
                                         break;
                                 case 1: next_weapon_group(); break;
                                 case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
-                                case 3: player_select_nav(1); break;
-                                case 4: player_select_nav(-1); break;
-                                case 5: player_select_nav(0); break;
-                                case 6: player_select_target(TARGET_NEXT, TARGET_ALL); break;
-                                case 7: player_select_target(TARGET_PREVIOUS, TARGET_ALL); break;
-                                case 8: player_select_target(TARGET_FIRST, TARGET_ALL); break;
-                                case 9: player_select_target(TARGET_NEAREST_ENEMY, TARGET_ALL); break;
-                                case 10: player_select_target(TARGET_FRIENDLY, TARGET_ALL); break;
-                                case 11: player_select_target(TARGET_RETICLE, TARGET_ALL); break;
-                                case 12: player_select_target(TARGET_NEXT, TARGET_THINGS); break;
-                                case 13: player_select_target(TARGET_PREVIOUS, TARGET_THINGS); break;
-                                case 14: player_select_target(TARGET_FIRST, TARGET_THINGS); break;
-                                case 15: player_select_target(TARGET_NEXT, TARGET_UNITS); break;
-                                case 16: player_select_target(TARGET_PREVIOUS, TARGET_UNITS); break;
-                                case 17: player_select_target(TARGET_FIRST, TARGET_UNITS); break;
-                                case 18: inspect_now(); break;
-                                case 19: player_toggle_autopilot(); break;
+                                case 3: player_select_nav(&handled_controls, 1); break;
+                                case 4: player_select_nav(&handled_controls, -1); break;
+                                case 5: player_select_nav(&handled_controls, 0); break;
+                                case 6: player_select_target(&handled_controls, TARGET_NEXT, TARGET_ALL); break;
+                                case 7: player_select_target(&handled_controls, TARGET_PREVIOUS, TARGET_ALL); break;
+                                case 8: player_select_target(&handled_controls, TARGET_FIRST, TARGET_ALL); break;
+                                case 9: player_select_target(&handled_controls, TARGET_NEAREST_ENEMY, TARGET_ALL); break;
+                                case 10: player_select_target(&handled_controls, TARGET_FRIENDLY, TARGET_ALL); break;
+                                case 11: player_select_target(&handled_controls, TARGET_RETICLE, TARGET_ALL); break;
+                                case 12: player_select_target(&handled_controls, TARGET_NEXT, TARGET_THINGS); break;
+                                case 13: player_select_target(&handled_controls, TARGET_PREVIOUS, TARGET_THINGS); break;
+                                case 14: player_select_target(&handled_controls, TARGET_FIRST, TARGET_THINGS); break;
+                                case 15: player_select_target(&handled_controls, TARGET_NEXT, TARGET_UNITS); break;
+                                case 16: player_select_target(&handled_controls, TARGET_PREVIOUS, TARGET_UNITS); break;
+                                case 17: player_select_target(&handled_controls, TARGET_FIRST, TARGET_UNITS); break;
+                                case 18: if (pilot_control_first(&handled_controls, PILOT_INSPECT)) inspect_now(); break;
+                                case 19: player_toggle_autopilot(&handled_controls); break;
                                 }
                             }
                             was[q] = now_on;
