@@ -646,6 +646,7 @@ static int load_mek(const char *loadout, mek_def *d)
 typedef struct {
     mek_def  d;
     int      halftons;            /* armour bought, half tons */
+    int      armor_capacity;      /* DOS loads the installed total, then recalculates on mass/type changes */
     uint16_t pool[128];
     int      npool;
     int      page;                /* 0 engine, 3 heat sinks, 4 jump jets, 5 internal, 6 armor, 7 weapons, 8 ammo, 9 equipment, 10 criticals */
@@ -662,7 +663,6 @@ static const char *ARMOR_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left
 static const int INTERNAL_ORDER[8] = {0, 1, 2, 3, 4, 5, 6, 7};   /* as the Armor page (DOS) */
 static const char *LOC_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg"};
 
-static double ed_ppt(const medit *e, int ferro) { (void)e; return ferro ? 19.2 : 16.0; }
 static int ed_count(const medit *e, uint16_t id)   /* slots holding id, placed or pooled */
 {
     int n = 0, l, k;
@@ -782,20 +782,15 @@ static int ed_armor_alloc(const medit *e)
 }
 static int ed_ferro(const medit *e) { return ed_has_base(e, 9000); }
 static int ed_endo(const medit *e) { return ed_has_base(e, 8000); }
-static int ed_factor(const medit *e)   /* points the bought armour gives (0x2bbd0): (round(tons x 100 x 16 or 19.2) + 49) / 100 */
-{
-    return ((int)lround(e->halftons * 50.0 * ed_ppt(e, ed_ferro(e))) + 49) / 100;
-}
-static void ed_trim_armor(medit *e)   /* FUN_0002bbd0: take points off until the allocation fits, round-robin from a
-                                        * remembered location, front then rear in each */
+static void ed_update_armor_capacity(medit *e)   /* 0x2f8b0: recompute the budget and trim front, then rear, round-robin. */
 {
     static int at;
-    int alloc = 0, l, f = ed_factor(e);
-    for (l = 0; l < MEK_LOC_COUNT; l++) alloc += (int)(e->d.loc[l].armor + e->d.loc[l].rear_armor);
-    while (alloc > f) {
+    int alloc = ed_armor_alloc(e);
+    e->armor_capacity = (e->halftons * (ed_ferro(e) ? 960 : 800) + 49) / 100;
+    while (alloc > e->armor_capacity) {
         mek_loc *L = &e->d.loc[at];
         if (L->armor > 0) { L->armor--; alloc--; }
-        if (alloc <= f) break;
+        if (alloc <= e->armor_capacity) break;
         if (L->rear_armor > 0) { L->rear_armor--; alloc--; }
         if (++at > 7) at = 0;
     }
@@ -869,7 +864,8 @@ static void ed_init(medit *e, const mek_def *d, const mek_mass *mass)
     memset(e, 0, sizeof *e);
     e->d = *d;
     ed_split_ammo_tokens(e);
-    e->halftons = (int)(armor_tons(ed_armor_alloc(e), ed_ferro(e)) * 2.0 + 0.5);   /* as the shell's load (nearest half ton) */
+    e->armor_capacity = ed_armor_alloc(e);   /* 0x35290 copies the current allocation during load. */
+    e->halftons = (int)(armor_tons(e->armor_capacity, ed_ferro(e)) * 2.0 + 0.5);
     e->sel_fit = e->sel_table = e->sel_pool = -1;
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);

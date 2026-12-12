@@ -182,6 +182,21 @@ def port_raven_sinks(binary, game):
     return struct.unpack_from('<I', mek, 4)[0], saved_critical_layout(mek, 6000)
 
 
+def dos_raven_armor(emu, meks):
+    dos_masses(emu, meks, 'rvn00std')
+    emu.w32(704380, 1)  # Right Torso.
+    emu.call(0x33bd0)  # Increase rear armor.
+    return [struct.unpack('<2I', emu.uc.mem_read(705408 + 16 * loc, 8)) for loc in (1, 2, 3)]
+
+
+def port_raven_armor(binary, game):
+    chassis = ';'.join(f'{3 + 2 * k}:c' for k in range(10))  # Timber Wolf -> Raven.
+    events = (f'2:m 297 441;{chassis};24:m 65 412;25:c;28:m 70 177;29:c;'
+              '32:m 240 100;33:c;36:m 581 170;37:c')
+    mek = port_edit(binary, game, 'rvn00std', events, save_frame=41)
+    return [struct.unpack_from('<2I', mek, 24 + 40 * loc) for loc in (1, 2, 3)]
+
+
 def dos_jenner_jets(emu, meks):
     dos_masses(emu, meks, 'jnr00std')
     emu.call(0x31bd0)  # Delete Jump Jet.
@@ -290,6 +305,7 @@ def main():
                 bad += 1
         for label, dos_edit, replay in (
             ('Raven slower engine', dos_raven_sinks, port_raven_sinks),
+            ('Raven rear armor transfer', dos_raven_armor, port_raven_armor),
             ('Jenner IIC jump jet deletion', dos_jenner_jets, port_jenner_jets),
             ('Executioner MASC removal', dos_executioner_masc, port_executioner_masc),
             ('Horned Owl right hand actuator', dos_horned_owl_actuator, port_horned_owl_actuator),

@@ -649,12 +649,15 @@ static void gl_cust_click(int x, int y, int double_click)
             if (y >= 119 && y < 130) {
                 if (ed_ferro(e)) { for (k = 1; k < 50; k++) ed_remove(e, (uint16_t)(9000 + k), 9); }
                 else for (k = 0; k < 7; k++) ed_pool_add(e, (uint16_t)(9001 + k), 1);
-                ed_trim_armor(e);
+                ed_update_armor_capacity(e);
             }
-            if (y >= 141 && y < 152) e->halftons++;
-            if (y >= 152 && y < 163 && e->halftons > 0) { e->halftons--; ed_trim_armor(e); }
+            if (y >= 141 && y < 163) {
+                if (y < 152) e->halftons++;
+                else if (e->halftons > 0) e->halftons--;
+                ed_update_armor_capacity(e);
+            }
             if (y >= 163 && y < 180) {
-                int full = (int)(L->armor + L->rear_armor) >= ed_loc_max(e, loc), nofree = alloc >= ed_factor(e);
+                int full = (int)(L->armor + L->rear_armor) >= ed_loc_max(e, loc), nofree = alloc >= e->armor_capacity;
                 if (!full && !nofree) { if (x < 566) L->armor++; else if (torso) L->rear_armor++; }
                 else if (torso) { if (x < 566 && L->rear_armor > 0) { L->rear_armor--; L->armor++; } else if (x >= 566 && L->armor > 0) { L->armor--; L->rear_armor++; } }
             }
@@ -777,7 +780,7 @@ static void gl_cust_draw(int mx, int my)
             gl_g(344 - text_width(&g_fthin, t) / 2, 86 + 11 * k, t);
         }
         gl_g(444, 64, "ARMOR");
-        gl_g(444, 86, "Factor"); snprintf(t, sizeof t, "%d", ed_factor(e)); gl_g(544, 86, t);
+        gl_g(444, 86, "Factor"); snprintf(t, sizeof t, "%d", e->armor_capacity); gl_g(544, 86, t);
         gl_g(444, 97, "Allocated"); snprintf(t, sizeof t, "%d", ed_armor_alloc(e)); gl_g(544, 97, t);
         gl_g(444, 108, "Mass"); snprintf(t, sizeof t, "%.2f T", mm.armor); gl_g(544, 108, t);
         gl_g(444, 119, "Type"); gl_w(544, 119, ed_ferro(e) ? "Ferro-F" : "Std");
