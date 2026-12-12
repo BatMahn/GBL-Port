@@ -548,7 +548,7 @@ float shim_shot_terrain(int moving, int type, int from_back, int projectile)
     }
     int hit_part = -1;
     float t = 2;
-    return shot_objects(&s, start, delta, &t, &hit_part, 1, NULL) && hit_part == 0 ? t : -1;
+    return shot_objects(&s, start, delta, &t, &hit_part, 1, NULL, NULL) && hit_part == 0 ? t : -1;
 }
 
 int32_t shim_scenery_lod(const int32_t height[2], const int32_t size[2], int32_t depth,
@@ -597,7 +597,7 @@ int32_t shim_scenery_lod(const int32_t height[2], const int32_t size[2], int32_t
 }
 
 int shim_projectile_scenery(const int32_t start[3], const int32_t delta[3],
-                           const int32_t objects[4][11], int count, int mode, int32_t contact[3])
+                           const int32_t objects[4][11], int count, int mode, int32_t contact[3], const int32_t aim_direction16[3])
 {
     cobj_t entries[4] = {0};
     mech3d_part parts[4] = {0};
@@ -620,7 +620,7 @@ int shim_projectile_scenery(const int32_t start[3], const int32_t delta[3],
         move[axis] = (float)delta[axis];
     }
     int part;
-    if (!shot_objects(&scene, from, move, &best, &part, mode, point)) return -1;
+    if (!shot_objects(&scene, from, move, &best, &part, mode, aim_direction16, point)) return -1;
     for (int axis = 0; axis < 3; axis++) contact[axis] = (int32_t)lrintf(point[axis]);
     return part;
 }

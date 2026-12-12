@@ -3755,7 +3755,8 @@ static float aim_range_step(msim *s, msim_aim *a, int hit, float dist)
     a->conv.target = a->range.value;
     return (float)iservo_step(&a->conv, now);
 }
-static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3]);
+static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part,
+                        int projectile_step, const int32_t aim_direction16[3], float contact[3]);
 static int shot_debris(const msim *s, const float o[3], const float dv[3], float *nearest, float contact[3]);
 static int shot_thing(const msim *s, int part);
 static int32_t dos_hull_entry(const mech3d *m, const int32_t start[3], const int32_t delta[3],
@@ -3766,15 +3767,17 @@ static void projectile_ground_contact(const float start[3], const float delta[3]
 static void bullet_impact_position(const float start[3], const float move[3], float at[3]);
 static void aim_point(const float eye[3], const float direction[3], int32_t range, float point[3]);
 
+enum { DOS_AIM_LENGTH = 150000 };
+
 /* GBL 0x544b0 uses one ray with the direction and length set by 0x545e0. */
 static int aim_ray(msim *s, int self, const float from[3], const float dir[3], float *dist)
 {
-    const int32_t ray_length = 150000;
-    int32_t start[3], delta[3], best = INT32_MAX;
+    int32_t start[3], delta[3], direction16[3], best = INT32_MAX;
     float origin[3], ray[3], at[3];
     int hitq = -2, hitb = -1, part = -1;
-    aim_point(from, dir, ray_length, at);
+    aim_point(from, dir, DOS_AIM_LENGTH, at);
     for (int axis = 0; axis < 3; axis++) {
+        direction16[axis] = (int32_t)(dir[axis] * 65536.0f);
         start[axis] = (int32_t)lrintf(from[axis]);
         origin[axis] = (float)start[axis];
         delta[axis] = (int32_t)at[axis] - start[axis];
@@ -3786,17 +3789,17 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
         if (!m) continue;
         const unsigned gone = mech3d_fly_mask(q < 0 ? s->player_unit.loc_gone : s->units[q].loc_gone);
         int group;
-        const int32_t hit = dos_hull_entry(m, start, delta, ray_length, gone, &group, NULL);
+        const int32_t hit = dos_hull_entry(m, start, delta, DOS_AIM_LENGTH, gone, &group, NULL);
         if (hit < best) {
             hitq = q;
             best = hit;
         }
     }
-    float portion = best == INT32_MAX ? 2.0f : (float)best / ray_length;
-    if (s->world && s->terrain && shot_objects(s, origin, ray, &portion, &part, 0, at)) {
+    float portion = best == INT32_MAX ? 2.0f : (float)best / DOS_AIM_LENGTH;
+    if (s->world && s->terrain && shot_objects(s, origin, ray, &portion, &part, 0, direction16, at)) {
         hitq = -2;
         hitb = shot_thing(s, part);
-        best = (int32_t)lrintf(portion * ray_length);
+        best = (int32_t)lrintf(portion * DOS_AIM_LENGTH);
     } else if (hitq != -2) {
         aim_point(origin, dir, best, at);
     }
@@ -3806,7 +3809,7 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
         s->reticle_actor = hitq >= 0 ? hitq : -1;
         s->reticle_bld = hitb;
     }
-    *dist = (float)(best == INT32_MAX ? ray_length : best);
+    *dist = (float)(best == INT32_MAX ? DOS_AIM_LENGTH : best);
     return hit;
 }
 
@@ -4469,7 +4472,8 @@ static void ai_volley_warnings(msim *s, int actor, uint32_t started)
     }
 }
 
-static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3]);
+static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part,
+                        int projectile_step, const int32_t aim_direction16[3], float contact[3]);
 static int shot_thing(const msim *s, int part);
 /* GBL 0x51873 skips the shooter. Intact wreck pieces stay in the collision
  * list and can take hits until they detach or the wreck breaks apart. */
@@ -5098,7 +5102,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                  * a destroyed object's children) are out of the list (0x10025730) */
                 int part = -1;
                 float tb = 2.0f, hp3[3];
-                if (shot_objects(s, o, dv, &tb, &part, 1, hp3) && tb < tbest) {   /* one list: a world object entered nearer than a
+                if (shot_objects(s, o, dv, &tb, &part, 1, NULL, hp3) && tb < tbest) {   /* one list: a world object entered nearer than a
                                                                          * unit's piece wins */
                     hit_unit = -2;
                     /* the hit flags (GBL 0x516b0, the projectile's +9): a unit's object (type 0x100) 1, a thing's (0x200 -
@@ -6539,7 +6543,8 @@ int msim_wall_at(const msim *s, float x, float z, float n[3])
 
 /* GBL 0x51873 searches the same scenery list as the unit probes. It
  * rejects a distant bounding sphere before clipping the actual shape. */
-static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part, int projectile_step, float contact[3])
+static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part,
+                        int projectile_step, const int32_t aim_direction16[3], float contact[3])
 {
     const terrain_t *t = (const terrain_t *)s->terrain;
     if (!s->world || !t || !t->co) return 0;
@@ -6552,7 +6557,9 @@ static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb,
         from[axis] = (float)start[axis];
         to[axis] = (float)end;
     }
-    const int32_t length = dos_segment_direction(delta, projectile_step, direction);
+    /* 0x1daf0 provides an already constructed convergence ray (0x545e0). */
+    const int32_t length = aim_direction16 ? DOS_AIM_LENGTH : dos_segment_direction(delta, projectile_step, direction);
+    if (aim_direction16) memcpy(direction, aim_direction16, sizeof direction);
     if (length <= 0) return 0;
     eseg_t seg;
     eseg_set(&seg, from, to);

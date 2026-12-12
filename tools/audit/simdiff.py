@@ -683,7 +683,7 @@ def projectile_scenery(rep, rnd, n):
     I3, I11 = ctypes.c_int32 * 3, ctypes.c_int32 * 11
     Rows = I11 * 4
     run = lib('msim').shim_projectile_scenery
-    run.argtypes = (I3, I3, Rows, ctypes.c_int, ctypes.c_int, I3)
+    run.argtypes = (I3, I3, Rows, ctypes.c_int, ctypes.c_int, I3, ctypes.POINTER(ctypes.c_int32))
     samples = [
         ((0, 0, 0), (800, 0, 0), [(1, 200, 300, -500, 500, -500, 500, 250, 0, 0, 710)] * 2),
         ((0, 0, 0), (10, 1, 2), [(6, -100, 100, -100, 100, -100, 100, 0, 0, 0, 100)]),
@@ -702,8 +702,24 @@ def projectile_scenery(rep, rnd, n):
             parts.append((rnd.choice((0, 1, 3, 6)), *bounds, *centre, radius))
         if any(step):
             samples.append((pos, step, parts))
-    for i, (pos, step, parts) in enumerate(samples):
-        mode = i % 2
+    samples = [(pos, step, parts, None) for pos, step, parts in samples]
+    for _ in range(n * 4):
+        yaw, pitch = rnd.uniform(0, 2 * math.pi), rnd.uniform(-0.5, 0.5)
+        direction = tuple(round(value * 65536) for value in
+                          (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch)))
+        pos = [rnd.randint(-10000, 10000) for _ in range(3)]
+        step = [(150000 * value + 32768) >> 16 for value in direction]
+        parts = []
+        for _ in range(rnd.randint(1, 4)):
+            fraction = rnd.uniform(0.04, 0.55)
+            centre = [x + round(fraction * d) + rnd.randint(-1000, 1000) for x, d in zip(pos, step)]
+            radius = rnd.randint(500, 2500)
+            half = rnd.randint(100, radius)
+            bounds = [v for c in centre for v in (c - half, c + half)]
+            parts.append((rnd.choice((0, 1, 3, 6)), *bounds, *centre, radius))
+        samples.append((pos, step, parts, direction))
+    for i, (pos, step, parts, direction) in enumerate(samples):
+        mode = 0 if direction else i % 2
         for k, fields in enumerate(parts):
             obj, box = objects[k]
             e.w32(obj + 0x24, fields[0])
@@ -712,17 +728,21 @@ def projectile_scenery(rep, rnd, n):
                 e.w32(box + j * 4, value)
             for j, value in enumerate(fields[7:]):
                 e.w32(obj + 0x34 + j * 4, value)
-        for axis, (value, change) in enumerate(zip(pos, step)):
-            for offset, coordinate in ((0, value), (12, value + change), (24, change)):
-                e.w32(seg + offset + axis * 4, coordinate)
-        e.w32(seg + 0x34, 0)
-        d = sorted(map(abs, step))
-        e.call(0x1dc40 if mode and d[2] + (d[0] + d[1]) // 4 > 3000 else 0x1dbb0, eax=seg)
+        if direction:
+            e.call(0x1daf0, eax=seg, edx=pos[0], ebx=pos[1], ecx=pos[2], stack=(*direction, 150000))
+        else:
+            for axis, (value, change) in enumerate(zip(pos, step)):
+                for offset, coordinate in ((0, value), (12, value + change), (24, change)):
+                    e.w32(seg + offset + axis * 4, coordinate)
+            e.w32(seg + 0x34, 0)
+            d = sorted(map(abs, step))
+            e.call(0x1dc40 if mode and d[2] + (d[0] + d[1]) // 4 > 3000 else 0x1dbb0, eax=seg)
         found = e.call(0x1c640, eax=seg, edx=hit, ebx=-1)
         expected = (next(k for k, (obj, _) in enumerate(objects) if obj == e.r32(hit)),
                     tuple(e.rs32(seg + 12 + 4 * axis) for axis in range(3))) if found else None
         point = I3()
-        winner = run(I3(*pos), I3(*step), Rows(*(I11(*row) for row in parts)), len(parts), mode, point)
+        winner = run(I3(*pos), I3(*step), Rows(*(I11(*row) for row in parts)), len(parts), mode, point,
+                     I3(*direction) if direction else None)
         actual = (winner, tuple(point)) if winner >= 0 else None
         rep.check(actual == expected, f'case {i}, origin {pos}, delta {step}: DOS {expected}, port {actual}')
 
