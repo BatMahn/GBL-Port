@@ -8,7 +8,7 @@ static unsigned startup_ticks(msim *s);
 static unsigned dos_roll(void *context, unsigned limit);
 static void ams_burst(void *context, const combat_unit *unit, const combat_weapon *weapon);
 static void on_location_lost(void *context, const combat_unit *unit, int location);
-static mech3d *player_hull(msim *s);
+static const mech3d *player_hull(const msim *s);
 static int player_hull_repr(const msim *s);
 static int player_view_repr(const msim *s);
 static const mech3d *player_repr_model(const msim *s, int repr);
@@ -3604,9 +3604,9 @@ static const mech3d *player_repr_model(const msim *s, int repr)
 }
 
 /* The previous DOS overhead draw installs the exterior hull used by the next ray pass. */
-static mech3d *player_hull(msim *s)
+static const mech3d *player_hull(const msim *s)
 {
-    return (mech3d *)player_repr_model(s, player_hull_repr(s));
+    return player_repr_model(s, player_hull_repr(s));
 }
 /* an actor's pieces in the collision list: those of the representation it is drawn at (3Dfx 0x100267d0 picks it each frame,
  * 0x10026330 -> 0x10026430 swaps the node objects: 0x10029a00 takes the old pieces out of the list, 0x1000db80 /
@@ -4927,7 +4927,7 @@ static void combat_step(msim *s, int32_t prior_time)
         s->pl_mech.pose_off = s->pl_shown_ok ? s->pl_shown.pose_off : NULL;
         s->pl_mech.pose_dos = s->pl_shown_ok ? s->pl_shown.pose_dos : NULL;
         mech3d_pose(&s->pl_mech, anim, time);
-        mech3d *hull = player_hull(s);
+        mech3d *hull = (mech3d *)player_hull(s);
         if (hull != &s->pl_mech) pose_hull(hull, &s->pl_mech);
     }
     /* the fire routine (0x100437a0) runs from the controller only in state 2: not while starting up (states 0 / 1,
