@@ -748,6 +748,42 @@ def projectile_scenery(rep, rnd, n):
 
 
 @test
+def scenery_convergence(rep, rnd, n):
+    """GBL's convergence scan only recognizes objects found through the collision list."""
+    e = gblemu.Emu()
+    head, screen, target, box, hit, segment = (
+        e.alloc(size) for size in (0x78, 0x78, 0x78, 0x18, 4, 0x38)
+    )
+    e.w32(0xa5f6c, head)
+    e.w32(head + 0x10, screen)
+    e.w32(screen + 0x10, target)
+    e.w32(screen + 0x44, box)
+    e.w16(screen, 0x200)
+    e.w32(target + 0x24, 6)
+    e.w16(target + 2, 0x200)
+    run = lib('msim').shim_scenery_convergence
+    run.argtypes = (ctypes.c_int, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32)
+    for _ in range(n):
+        screen_z = rnd.randint(1000, 4000)
+        for target_z in (screen_z // 2, screen_z + rnd.randint(1500, 9000)):
+            radius = rnd.randint(100, 330)
+            for axis, bounds in enumerate(((-200, 200), (200, 1000), (screen_z, screen_z))):
+                e.w32(box + axis * 8, bounds[0])
+                e.w32(box + axis * 8 + 4, bounds[1])
+            for obj, z, r in ((screen, screen_z, 447), (target, target_z, radius)):
+                for axis, value in enumerate((0, 600, z, r)):
+                    e.w32(obj + 0x34 + axis * 4, value)
+            for solid in (0, 1):
+                e.w32(screen + 0x24, 1 if solid else 4)
+                e.call(0x1daf0, eax=segment, edx=0, ebx=600, ecx=0, stack=(0, 0, 65536, 150000))
+                found = e.call(0x1c640, eax=segment, edx=hit, ebx=-1)
+                expected = e.rs32(segment + 0x30) if found and e.r32(hit) == target else -1
+                actual = run(solid, screen_z, target_z, radius)
+                rep.check(actual == expected,
+                          f'target at {target_z}, screen at {screen_z}, solid={solid}: DOS {expected}, port {actual}')
+
+
+@test
 def scenery_fire_heat(rep, rnd, n):
     """Ground fires stack their heat inside the original 3D reach."""
     e = gblemu.Emu()

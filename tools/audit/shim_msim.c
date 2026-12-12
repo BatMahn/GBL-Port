@@ -596,6 +596,38 @@ int32_t shim_scenery_lod(const int32_t height[2], const int32_t size[2], int32_t
     return hit ? (int32_t)lrintf(segment.e[1]) : -1;
 }
 
+int32_t shim_scenery_convergence(int solid, int32_t screen_z, int32_t target_z, int32_t radius)
+{
+    wtb_vertex vertices[2][4] = {
+        {{.x = -200, .y = 200}, {.x = -200, .y = 1000}, {.x = 200, .y = 1000}, {.x = 200, .y = 200}},
+        {{.x = -300, .y = 300, .z = -300}, {.x = 300, .y = 900, .z = 300}}
+    };
+    wtb_poly poly = {.n = 4, .idx = {0, 1, 2, 3}};
+    wtb_object objects[2] = {
+        {.vert_count = 4, .poly_count = 1, .verts = vertices[0], .polys = &poly, .dos_lod = -1},
+        {.vert_count = 2, .verts = vertices[1], .dos_lod = -1}
+    };
+    mech3d_part parts[2] = {
+        {.coll = solid ? 1 : 4, .pos = {0, 0, screen_z}, .model = {.objects = objects, .object_count = 1}},
+        {.coll = 6, .pos = {0, 0, target_z}, .dos_sphere = {0, 600, 0, radius},
+         .model = {.objects = objects + 1, .object_count = 1}}
+    };
+    const mech3d world = {.parts = parts, .part_count = 2};
+    msim s = {0};
+    msim_set_world(&s, &world);
+    struct msim_building target = {.intact = 1, .hp = 1};
+    s.bld = &target;
+    s.bld_count = 1;
+    terrain_t *terrain = s.terrain;
+    terrain->thing_of[1] = 0;
+    const float eye[3] = {0, 600, 0}, direction[3] = {0, 0, 1};
+    float distance;
+    const int found = aim_ray(&s, -1, eye, direction, &distance);
+    s.bld = NULL;
+    msim_free(&s);
+    return found ? (int32_t)lrintf(distance) : -1;
+}
+
 int shim_projectile_scenery(const int32_t start[3], const int32_t delta[3],
                            const int32_t objects[4][11], int count, int mode, int32_t contact[3], const int32_t aim_direction16[3])
 {

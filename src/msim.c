@@ -3796,15 +3796,12 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
         }
     }
     float portion = best == INT32_MAX ? 2.0f : (float)best / DOS_AIM_LENGTH;
-    if (s->world && s->terrain && shot_objects(s, origin, ray, &portion, &part, 0, direction16, at)) {
+    if (s->world && s->terrain && shot_objects(s, origin, ray, &portion, &part, 0, direction16, NULL)) {
         hitq = -2;
         hitb = shot_thing(s, part);
         best = (int32_t)lrintf(portion * DOS_AIM_LENGTH);
-    } else if (hitq != -2) {
-        aim_point(origin, dir, best, at);
     }
-    int hit = hitq != -2 || hitb >= 0;
-    if (hit && los_blocked(s, origin[0], origin[1], origin[2], at[0], at[1], at[2], -1)) hit = 0;
+    const int hit = hitq != -2 || hitb >= 0;
     if (hit && self == -1 && (hitq < 0 || !s->units[hitq].destroyed)) {
         s->reticle_actor = hitq >= 0 ? hitq : -1;
         s->reticle_bld = hitb;
