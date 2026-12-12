@@ -174,7 +174,7 @@ static key_ramp_t g_zoom_ramp;
 static SDL_Scancode g_zoom_reset_key;
 static float      g_eye_view_pan, g_eye_view_tilt;   /* cockpit pan and tilt after the camera servos */
 static int        g_glanced;
-#define A(name) (g_im_ok && im_action(&g_im, name, k, e.key.mod))
+#define A(name) (strcmp(key_action, name) == 0)
 /* the port's own development key in a mission (G free camera): only with MW2_DEBUG_KEYS=1 - in play every key belongs to
  * GAMEKEY.MAP / INPUT.MAP (base port user report 2026-10-23: rebinding to G dropped the piloting) */
 static int dbg_keys(void) { static int v = -1; if (v < 0) v = getenv("MW2_DEBUG_KEYS") && atoi(getenv("MW2_DEBUG_KEYS")) > 0; return v; }
@@ -1936,7 +1936,9 @@ static int unit_targetable(int q, int side, int32_t *dist)
  * in walk order (units 0.., things n2..) into out[] (at most one round), their count. step 0: 0x1001cca0 with param_2
  * 0 - restart at the first unit going forward whatever is selected (e's first call, 0x1001dba4 xor ecx / DOS 0x2acf0
  * uVar5 = 0) */
-static int target_walk(int step, int side, int *out, int max)
+enum target_filter { TARGET_ALL, TARGET_UNITS, TARGET_THINGS };
+
+static int target_walk(int step, int side, enum target_filter filter, int *out, int max)
 {
     int n2 = g_actor_count, nb = g_sim.bld_count, n = n2 + nb, cur, i, k = 0;
     if (n <= 0) return 0;
@@ -1947,8 +1949,9 @@ static int target_walk(int step, int side, int *out, int max)
     else { cur = 0; step = 1; }
     for (i = 0; i < n && k < max; i++, cur += step) {
         int q = ((cur % n) + n) % n;
-        if (q < n2 ? unit_targetable(q, side, NULL)
-                   : (thing_targetable(q - n2, NULL) && (side < 0 || g_sim.bld[q - n2].side == side))) out[k++] = q;
+        if (q < n2 ? (filter != TARGET_THINGS && unit_targetable(q, side, NULL)) :
+            (filter != TARGET_UNITS && thing_targetable(q - n2, NULL) &&
+             (side < 0 || g_sim.bld[q - n2].side == side))) out[k++] = q;
     }
     return k;
 }
@@ -5662,7 +5665,35 @@ static int target_at_reticle(void)
 enum target_action { TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_FRIENDLY,
                      TARGET_NEAREST_ENEMY, TARGET_RETICLE, TARGET_CLEAR };
 
-static void player_select_target(enum target_action action)
+static const struct target_binding {
+    const char *name;
+    enum target_action action;
+    enum target_filter filter;
+} target_bindings[] = {
+    {"NEXT_TARGET", TARGET_NEXT, TARGET_ALL},
+    {"PREV_TARGET", TARGET_PREVIOUS, TARGET_ALL},
+    {"RESET_TARGET", TARGET_FIRST, TARGET_ALL},
+    {"RESET_TARGETTING", TARGET_CLEAR, TARGET_ALL},
+    {"TARGET_NEAREST_ENEMY", TARGET_NEAREST_ENEMY, TARGET_ALL},
+    {"TARGET_FRIENDLY", TARGET_FRIENDLY, TARGET_ALL},
+    {"TARGET_AT_RETICLE", TARGET_RETICLE, TARGET_ALL},
+    {"NEXT_GAMEPIECE", TARGET_NEXT, TARGET_UNITS},
+    {"PREV_GAMEPIECE", TARGET_PREVIOUS, TARGET_UNITS},
+    {"RESET_GAMEPIECE", TARGET_FIRST, TARGET_UNITS},
+    {"NEXT_GAMETHING", TARGET_NEXT, TARGET_THINGS},
+    {"PREV_GAMETHING", TARGET_PREVIOUS, TARGET_THINGS},
+    {"RESET_GAMETHING", TARGET_FIRST, TARGET_THINGS},
+};
+
+static const struct target_binding *target_key_binding(const char *key_action)
+{
+    if (key_action[0])
+        for (size_t k = 0; k < sizeof target_bindings / sizeof target_bindings[0]; k++)
+            if (strcmp(key_action, target_bindings[k].name) == 0) return &target_bindings[k];
+    return NULL;
+}
+
+static void player_select_target(enum target_action action, enum target_filter filter)
 {
     int entry = -1;
     if (action == TARGET_RETICLE) {
@@ -5672,7 +5703,7 @@ static void player_select_target(enum target_action action)
         g_tgt_any = 0;
         if (action == TARGET_NEAREST_ENEMY) {
             /* GBL 0x2b070 starts at the first enemy entry on every press. */
-            int walk[512], count = target_walk(0, 1, walk, 512);
+            int walk[512], count = target_walk(0, 1, TARGET_ALL, walk, 512);
             int32_t nearest = INT32_MAX;
             for (int i = 0; i < count; i++) {
                 const int candidate = walk[i];
@@ -5684,7 +5715,7 @@ static void player_select_target(enum target_action action)
             if (entry < 0 || nearest > 175000) return;
         } else {
             const int step = action == TARGET_PREVIOUS ? -1 : action == TARGET_FIRST ? 0 : 1;
-            target_walk(step, action == TARGET_FRIENDLY ? 0 : -1, &entry, 1);
+            target_walk(step, action == TARGET_FRIENDLY ? 0 : -1, filter, &entry, 1);
         }
     }
     g_tgt_sel = entry >= 0 && entry < g_actor_count ? entry : -1;
@@ -6756,6 +6787,8 @@ int main(int argc, char **argv)
                 v.distance *= e.wheel.integer_y > 0 ? 0.9f : 1.1f;   /* (whole notches, as SDL2's int y) */
             } else if (e.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode k = e.key.key;
+                const char *key_action = g_im_ok ? im_key_action(&g_im, k, e.key.mod) : "";
+                const struct target_binding *target_binding;
 #ifdef __APPLE__
                 if (e.key.mod & SDL_KMOD_GUI) continue;   /* Cmd+key belongs to macOS (Cmd+Tab, screenshots), never the game */
 #endif
@@ -6830,16 +6863,10 @@ int main(int argc, char **argv)
                 else if (g_world && (A("ADD_WEAPON_TO_GROUP_1") || A("ADD_WEAPON_TO_GROUP_2") || A("ADD_WEAPON_TO_GROUP_3")))
                     /* actions 0x97-0x99 (0x10044350): the selected weapon moves to that group */
                     set_weapon_group(g_sel_weapon, A("ADD_WEAPON_TO_GROUP_1") ? 0 : A("ADD_WEAPON_TO_GROUP_2") ? 1 : 2);
-                else if (g_world && g_sim_ok && (A("NEXT_TARGET") || A("PREV_TARGET") || A("RESET_TARGET") ||
-                                                 A("RESET_TARGETTING") || A("TARGET_NEAREST_ENEMY") ||
-                                                 A("TARGET_FRIENDLY") || A("TARGET_AT_RETICLE"))) {
+                else if (g_world && g_sim_ok && (target_binding = target_key_binding(key_action))) {
                     /* DOS 0x27bbb only consumes targeting controls in controller state 2. */
                     if (g_sim.player_unit.destroyed || !pl_move_tests()) continue;
-                    enum target_action action = A("NEXT_TARGET") ? TARGET_NEXT : A("PREV_TARGET") ? TARGET_PREVIOUS :
-                                                A("RESET_TARGET") ? TARGET_FIRST :
-                                                A("TARGET_NEAREST_ENEMY") ? TARGET_NEAREST_ENEMY : A("TARGET_FRIENDLY") ? TARGET_FRIENDLY :
-                                                A("TARGET_AT_RETICLE") ? TARGET_RETICLE : TARGET_CLEAR;
-                    player_select_target(action);
+                    player_select_target(target_binding->action, target_binding->filter);
                 }
                 else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT") || A("RESET_NAVPOINT")) &&
                          g_sim.nav_count > 0) {
@@ -7689,7 +7716,10 @@ int main(int argc, char **argv)
                     {   /* INPUT.MAP controls that act once per press, from any device: on the press (rising edge) */
                         static const char *const PRESS[] = {"weapon_cycle", "weapon_cycle_group", "toggle_group_fire", "advance_nav",
                                                             "previous_nav", "reset_nav", "advance_target", "previous_target", "reset_target",
-                                                            "nearest_enemy", "target_friendly", "target_reticle", "inspect_target", "autopilot"};
+                                                            "nearest_enemy", "target_friendly", "target_reticle",
+                                                            "advance_gamething", "previous_gamething", "reset_gamething",
+                                                            "advance_gamepiece", "previous_gamepiece", "reset_gamepiece",
+                                                            "inspect_target", "autopilot"};
                         static int was[sizeof PRESS / sizeof PRESS[0]];
                         for (int q = 0; q < (int)(sizeof PRESS / sizeof PRESS[0]); q++) {
                             int now_on = H(PRESS[q]);
@@ -7703,14 +7733,20 @@ int main(int argc, char **argv)
                                 case 3: player_select_nav(1); break;
                                 case 4: player_select_nav(-1); break;
                                 case 5: player_select_nav(0); break;
-                                case 6: player_select_target(TARGET_NEXT); break;
-                                case 7: player_select_target(TARGET_PREVIOUS); break;
-                                case 8: player_select_target(TARGET_FIRST); break;
-                                case 9: player_select_target(TARGET_NEAREST_ENEMY); break;
-                                case 10: player_select_target(TARGET_FRIENDLY); break;
-                                case 11: player_select_target(TARGET_RETICLE); break;
-                                case 12: inspect_now(); break;
-                                case 13: player_toggle_autopilot(); break;
+                                case 6: player_select_target(TARGET_NEXT, TARGET_ALL); break;
+                                case 7: player_select_target(TARGET_PREVIOUS, TARGET_ALL); break;
+                                case 8: player_select_target(TARGET_FIRST, TARGET_ALL); break;
+                                case 9: player_select_target(TARGET_NEAREST_ENEMY, TARGET_ALL); break;
+                                case 10: player_select_target(TARGET_FRIENDLY, TARGET_ALL); break;
+                                case 11: player_select_target(TARGET_RETICLE, TARGET_ALL); break;
+                                case 12: player_select_target(TARGET_NEXT, TARGET_THINGS); break;
+                                case 13: player_select_target(TARGET_PREVIOUS, TARGET_THINGS); break;
+                                case 14: player_select_target(TARGET_FIRST, TARGET_THINGS); break;
+                                case 15: player_select_target(TARGET_NEXT, TARGET_UNITS); break;
+                                case 16: player_select_target(TARGET_PREVIOUS, TARGET_UNITS); break;
+                                case 17: player_select_target(TARGET_FIRST, TARGET_UNITS); break;
+                                case 18: inspect_now(); break;
+                                case 19: player_toggle_autopilot(); break;
                                 }
                             }
                             was[q] = now_on;

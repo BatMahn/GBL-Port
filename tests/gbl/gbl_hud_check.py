@@ -150,16 +150,18 @@ def main():
     input_map = os.path.join(inst, 'INPUT.MAP')
     with open(input_map, 'w', encoding='ascii') as f:
         for action, key in (('advance_target', 'G'), ('reset_target', 'H'), ('previous_nav', 'Y'),
-                            ('reset_nav', 'P'), ('autopilot', 'D')):
+                            ('reset_nav', 'P'), ('autopilot', 'D'), ('reset_gamepiece', 'B'),
+                            ('previous_gamething', 'V')):
             f.write('%s {\n\t+ keyboard\t%s\n}\n' % (action, key))
     out = run(inst, {
-        'MW2_AUTOPILOT': '3.8,0,-999,0,%s,1' % os.path.join(work, 'custom-input.ppm'),
-        'MW2_HOLD': '0.25-0.4:g,0.60-0.75:g,0.95-1.1:h,1.3-1.45:p,1.95-2.1:y,2.55-2.7:p,2.9-3.05:d,3.25-3.4:g',
+        'MW2_AUTOPILOT': '4.65,0,-999,0,%s,1' % os.path.join(work, 'custom-input.ppm'),
+        'MW2_HOLD': '0.25-0.4:g,0.60-0.75:g,0.95-1.1:h,1.3-1.45:p,1.95-2.1:y,2.55-2.7:p,2.9-3.05:d,'
+                    '3.25-3.4:g,3.65-3.8:v,4.05-4.2:b',
         'MW2_KEYS': '1.65:n,2.25:n', 'MW2_STATE_DUMP': '/0.05',
         'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
     }, scene='MAROSCN1')
     states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
-    moments = (0.45, 0.8, 1.15, 1.55, 1.8, 2.15, 2.4, 2.75, 3.1, 3.5)
+    moments = (0.45, 0.8, 1.15, 1.55, 1.8, 2.15, 2.4, 2.75, 3.1, 3.5, 3.95, 4.35)
     frames = [next((state for state in states if float(state['t']) >= t), {}) for t in moments]
     targets = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[:3]]
     navs = [frame.get('nav') for frame in frames[3:8]]
@@ -169,7 +171,10 @@ def main():
     check('INPUT.MAP autopilot disengages when targeting a unit',
           frames[8].get('autopilot') == '1' and frames[9].get('autopilot') == '0' and
           frames[9].get('nav') == '-1' and frames[9].get('tgt', '-1') != '-1',
-          str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in frames[8:]]))
+          str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in frames[8:10]]))
+    filtered = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[10:]]
+    check('INPUT.MAP can select structures and units independently',
+          int(filtered[0][1]) >= 0 and filtered[0][0] == '-1' and filtered[1] == targets[0], str(filtered))
     os.remove(input_map)
     os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), input_map)
     gamekey = os.path.join(inst, 'GAMEKEY.MAP')
@@ -177,14 +182,16 @@ def main():
         stock_keys = f.read()
     os.remove(gamekey)
     with open(gamekey, 'w', encoding='ascii') as f:
-        f.write('RESET_TARGET h\nRESET_NAVPOINT p\nRADAR_RESET_ZOOM j\n' + stock_keys)
+        f.write('RESET_TARGET h\nRESET_NAVPOINT p\nRADAR_RESET_ZOOM j\n'
+                'RESET_GAMEPIECE b\nNEXT_GAMEPIECE k\nRESET_GAMETHING v\nPREV_GAMETHING g\n' + stock_keys)
     out = run(inst, {
-        'MW2_AUTOPILOT': '3.9,0,-999,0,%s,1' % os.path.join(work, 'reset-controls.ppm'),
-        'MW2_KEYS': '0.2:t,0.5:t,0.8:h,1.1:ctrl+t,1.4:n,1.7:n,2:p,2.3:x,2.6:j,2.9:f3,3.2:x,3.5:j',
+        'MW2_AUTOPILOT': '5.55,0,-999,0,%s,1' % os.path.join(work, 'reset-controls.ppm'),
+        'MW2_KEYS': '0.2:t,0.5:t,0.8:h,1.1:ctrl+t,1.4:n,1.7:n,2:p,2.3:x,2.6:j,2.9:f3,3.2:x,3.5:j,'
+                    '3.8:f3,4:b,4.3:k,4.6:v,4.9:g,5.2:b',
         'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
     }, scene='MAROSCN1')
     states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
-    moments = (0.35, 0.65, 0.95, 1.25, 1.55, 1.85, 2.15, 2.45, 2.75, 3.35, 3.65)
+    moments = (0.35, 0.65, 0.95, 1.25, 1.55, 1.85, 2.15, 2.45, 2.75, 3.35, 3.65, 4.15, 4.45, 4.75, 5.05, 5.35)
     frames = [next((state for state in states if float(state['t']) >= t), {}) for t in moments]
     targets = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[:4]]
     check('GAMEKEY.MAP reset selects the first target and Ctrl+T clears it',
@@ -192,9 +199,14 @@ def main():
           targets[0] != targets[1] and targets[3] == ('-1', '-1'), str(targets))
     navs = [frame.get('nav') for frame in frames[4:7]]
     check('GAMEKEY.MAP reset selects the first waypoint', navs == ['8', '9', '8'], str(navs))
-    ranges = [(frame.get('radar_i'), frame.get('satmap'), frame.get('sat_i')) for frame in frames[7:]]
+    ranges = [(frame.get('radar_i'), frame.get('satmap'), frame.get('sat_i')) for frame in frames[7:11]]
     check('GAMEKEY.MAP radar reset applies to the active display',
           ranges == [('1', '0', '0'), ('2', '0', '0'), ('2', '1', '1'), ('2', '1', '0')], str(ranges))
+    filtered = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[11:]]
+    check('GAMEKEY.MAP can cycle and reset units and structures independently',
+          all(int(unit) >= 0 and thing == '-1' for unit, thing in (filtered[0], filtered[1], filtered[4])) and
+          all(unit == '-1' and int(thing) >= 0 for unit, thing in filtered[2:4]) and
+          filtered[0] == filtered[4] == targets[0], str(filtered))
     os.remove(gamekey)
     os.symlink(os.path.realpath(os.path.join(src, 'GAMEKEY.MAP')), gamekey)
     out = run(inst, {

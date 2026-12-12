@@ -426,15 +426,20 @@ static int im_uses(const inputmap *m, int d)
 
 /* the key event (sym, mod) is bound to action: the key's one command (GAMEKEY.MAP keeps a key's first line). The
  * keypad's + is the PLUS key */
-static int im_action(const inputmap *m, const char *action, SDL_Keycode sym, Uint16 mod)
+static const char *im_key_action(const inputmap *m, SDL_Keycode sym, Uint16 mod)
 {
     int i, ctrl = (mod & SDL_KMOD_CTRL) != 0, alt = (mod & SDL_KMOD_ALT) != 0, shift = (mod & SDL_KMOD_SHIFT) != 0;
     if (sym == SDLK_KP_PLUS) sym = '+';
     for (i = 0; i < m->nbinds; i++) {
         const im_bind *b = &m->binds[i];
-        if (b->key == sym && b->ctrl == ctrl && b->alt == alt && b->shift == shift) return strcmp(b->action, action) == 0;
+        if (b->key == sym && b->ctrl == ctrl && b->alt == alt && b->shift == shift) return b->action;
     }
-    return 0;
+    return "";
+}
+
+static inline int im_action(const inputmap *m, const char *action, SDL_Keycode sym, Uint16 mod)
+{
+    return strcmp(im_key_action(m, sym, mod), action) == 0;
 }
 
 /* an action's key is held now (with its modifiers): for actions the sim treats as held, e.g. FIRE_WEAPON_GROUP */
