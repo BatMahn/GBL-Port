@@ -138,17 +138,38 @@ void main() {
     int j = cn == 0 ? 0 : t + cn;
     if (ok && n >= 3 && j < n && gl_Position.w > 0.0) {
       float area = 0.0;
-      for (int i = 0; i < n; i++) { vec2 a = Q[i], b = Q[(i + 1) % n]; area += a.x * b.y - a.y * b.x; }
-      vec2 A = Q[(j + n - 1) % n], B = Q[j], C = Q[(j + 1) % n], e1 = B - A, e2 = C - B;
-      float sg = area > 0.0 ? 1.0 : -1.0;
-      vec2 n1 = length(e1) > 1e-4 ? sg * vec2(e1.y, -e1.x) / length(e1) : vec2(0.0), n2 = length(e2) > 1e-4 ? sg * vec2(e2.y, -e2.x) / length(e2) : vec2(0.0);
-      vec2 m = n1 + n2; float d = 1.0 + dot(n1, n2);
-      vec2 off = d > 1e-3 ? 3.0 * m / d : 3.0 * m;
-      if (length(off) > 24.0) off = off / length(off) * 24.0;
-      // at the DOS integer point (not GL's): the original's projection decides the coverage - for a corner a few cm
-      // from the eye (the cockpit struts) the whole-cm rounding moves it more than 3 px from GL's (DOSBox BASSSCN1 Timber
-      // Wolf: the struts' shared edges showed the sky between them where GL's coverage was kept)
-      gl_Position.xy = (Q[j] + off) / h * gl_Position.w;
+      vec2 low = Q[0], high = Q[0];
+      for (int i = 0; i < n; i++) {
+        vec2 a = Q[i], b = Q[(i + 1) % n];
+        area += a.x * b.y - a.y * b.x;
+        low = min(low, a);
+        high = max(high, a);
+      }
+      vec2 extent = high - low;
+      bool thin_flat = u_dos_tc == 0 && v_drec >= 0 && a_color.r < 1.5 && extent.y > 0.0 &&
+                       abs(area) <= 4.0 * max(extent.x, extent.y);
+      if (thin_flat) {
+        // Flat DOS spans include both endpoints even when the vertices fall in one column.
+        // A conservative screen triangle gives the scanline coverage test all its pixels.
+        vec2 lo = max(low - 1.0, -h - 2.0), hi = min(high + 1.0, h + 2.0);
+        if (t != 0 || any(lessThan(hi, lo))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        else {
+          vec2 size = hi - lo;
+          vec2 pos = cn == 0 ? lo : cn == 1 ? lo + vec2(2.0 * size.x, 0.0) : lo + vec2(0.0, 2.0 * size.y);
+          gl_Position.xy = pos / h * gl_Position.w;
+        }
+      } else {
+        vec2 A = Q[(j + n - 1) % n], B = Q[j], C = Q[(j + 1) % n], e1 = B - A, e2 = C - B;
+        float sg = area > 0.0 ? 1.0 : -1.0;
+        vec2 n1 = length(e1) > 1e-4 ? sg * vec2(e1.y, -e1.x) / length(e1) : vec2(0.0), n2 = length(e2) > 1e-4 ? sg * vec2(e2.y, -e2.x) / length(e2) : vec2(0.0);
+        vec2 m = n1 + n2; float d = 1.0 + dot(n1, n2);
+        vec2 off = d > 1e-3 ? 3.0 * m / d : 3.0 * m;
+        if (length(off) > 24.0) off = off / length(off) * 24.0;
+        // at the DOS integer point (not GL's): the original's projection decides the coverage - for a corner a few cm
+        // from the eye (the cockpit struts) the whole-cm rounding moves it more than 3 px from GL's (DOSBox BASSSCN1 Timber
+        // Wolf: the struts' shared edges showed the sky between them where GL's coverage was kept)
+        gl_Position.xy = (Q[j] + off) / h * gl_Position.w;
+      }
     }
   }
   // a cockpit polygon (the DOS cockpit set) with a corner nearer than its near plane (32 quarter units): clipped there in
