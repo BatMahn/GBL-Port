@@ -51,6 +51,7 @@ typedef struct {
                               * object's roll (MW2.EXE 0x3a060: local_18 >> 1 of 0x1e190's angles); 0 none */
     int   wire;              /* 1: image enhancement, 2: x-ray without solid polygon interiors */
     int   dos_native;        /* interpolate Gouraud colours at high native resolutions */
+    int   dos_lod_quality;   /* DISPLAY DETAIL for authored DOS scenery models (1 or 2) */
     int   notex_world;       /* Combat Variables TERRAIN TEXTURES off: the world layer and the ground flat (engine render flag bit) */
     int   notex_actors;      /* OBJECT TEXTURES off: mechs and objects flat-shaded in their palette colours */
     int   flat_sky, flat_ground;   /* the in-game GRAPHICS menu's Textured Sky / Ground off: the texture's average colour
@@ -114,6 +115,9 @@ int  glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
  * Cheap to call every frame; doesn't change the camera framing. */
 int  glr_set_actors(glr *r, const mech3d *m, const uint8_t palette[256][3],
                     texture *const slots[GLR_SLOTS], int camo, int clan);
+/* Notify the simulation when the main DOS draw list selects an authored mesh.
+ * layer is 0 for glr_set_mech, 1 for glr_set_actors. */
+void glr_set_dos_lod_hook(glr *r, void (*hook)(void *, int, int, int), void *context);
 
 /* Sky and ground (3D-edition style; see skygnd.h). Either texture may be NULL
  * to disable that layer. Copies what it needs. */

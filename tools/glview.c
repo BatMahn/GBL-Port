@@ -8656,6 +8656,7 @@ int main(int argc, char **argv)
         }
         v.wire = g_world ? g_cheat_xray ? 2 : HUD_VIEW && (g_vision & VISION_ENHANCE) : 0;
         v.dos_native = dos_native;
+        v.dos_lod_quality = g_lodq;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */
         v.dos_sky_smooth = g_dos_sky_smooth;        /* the port's dos_shading= (the DOS look's Gouraud fill and haze band) */

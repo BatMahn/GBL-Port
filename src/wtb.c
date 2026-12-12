@@ -132,14 +132,19 @@ int wtb_dos_lod_first(const wtb_model *model)
     return first;
 }
 
+int32_t wtb_dos_lod_distance(int32_t selector, int64_t scale)
+{
+    const int64_t product = scale * selector;
+    return (int32_t)(uint32_t)((product >> 16) + ((product >> 15) & 1));
+}
+
 int wtb_dos_lod_at(const wtb_model *model, int first, int32_t depth, int64_t scale)
 {
     if (model->object_count < 2 || model->objects[first].dos_lod <= 0) return first;
     int best = first;
     for (int i = 0; i < model->object_count && model->objects[i].dos_lod >= 0; i++) {
         const int32_t selector = model->objects[i].dos_lod;
-        const int64_t product = scale * selector;
-        const int64_t threshold = (product >> 16) + ((product >> 15) & 1);
+        const int32_t threshold = wtb_dos_lod_distance(selector, scale);
         if (threshold <= depth && (selector > model->objects[best].dos_lod ||
             (selector == model->objects[best].dos_lod && i > best))) best = i;
     }

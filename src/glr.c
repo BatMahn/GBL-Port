@@ -43,8 +43,7 @@ typedef struct {
     float   nrm[3], v0[3];   /* kinds 1 / 2: the polygon's normal and corner 0 in the model's frame (game coordinates) */
 } glr_tipoly;
 
-/* The DOS look's draw list (GBL MW2.EXE 0x3d9c0, glr_dos_list): a layer's objects - one per part, as the original links
- * one object per model into its list - and their polygons, in the integers the original lists them with */
+/* DOS draw list (0x3d9c0): each world object has one list entry and one or more authored meshes. */
 typedef struct {
     int64_t link;      /* its place in the original's object list (mech3d_part.dos_link): the larger is walked first */
     int     pi;        /* its part in the layer's mech3d */
@@ -54,6 +53,8 @@ typedef struct {
     int     kmode;     /* the key mode (object +0 & 7: mech3d_part.dos_sort) */
     int     skip;      /* not in the list: a world object of type 0x70 (hidden at the start, GBL 0x103c0, never shown) */
     int     sky;       /* the sky object (mech3d_part.dos_sky): the sky list (glr_dos_list) */
+    int     mesh, mesh_count, first_mesh;  /* only the file's first mesh supplies the list entry */
+    int32_t selector;
     char    name[17];  /* (MW2_DOS_LIST_DUMP) */
 } glr_dobj;
 typedef struct {
@@ -71,6 +72,7 @@ typedef struct {
                         * colour (a palette shade), 3 kind 2: the colour, drawn only with its textures off) */
     int     batch_first[GLR_BATCHES];   /* + GLR_SLOTS: untextured; + 1: shadows; + 2: unlit plain colours (type 0); GLR_B0 + n bank 0 */
     int     batch_count[GLR_BATCHES];
+    int     batch_base_count[GLR_BATCHES];  /* draw without alternate meshes when the DOS list is off */
     int     vertex_count;
     float      *tic;       /* vertex_count x 4: what tic_vbo holds */
     float      *tipn;      /* vertex_count x 6: the GL position and the normal the lights use (lit polygons) */
@@ -158,6 +160,8 @@ struct glr {
     /* the DOS draw list (glr_dos_list): the static layer's objects' places from the world's (glr_set_dos_links), and the
      * last list's counts (glr_dos_list_stats) */
     const int64_t *dl_link;
+    void (*dos_lod_hook)(void *, int, int, int);
+    void *dos_lod_context;
     int     dl_link_n, dl_stat[4], dl_stamp;
     /* sprites (weapon effects) */
     glr_particle *par;                      /* glr_set_particles */
@@ -338,9 +342,8 @@ static void upload_texture(glr *r, int slot, const texture *t)
 
 /* An object's bounding sphere in GL coordinates (engine 0x10029060: the centre of its vertices' box, the radius the
  * farthest vertex from it), for the view-distance cull */
-static void part_sphere(const mech3d_part *part, float out[4])
+static void part_sphere(const mech3d_part *part, const wtb_object *o, float out[4])
 {
-    const wtb_object *o = &part->model.objects[0];
     float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, r2 = 0, (*w)[3];
     float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
     int k, c;
@@ -481,7 +484,8 @@ static void dl_vertex(const mech3d_part *p, const wtb_vertex *v, int32_t out[3])
 
 /* a part into the layer's DOS draw list: its object (sphere, key mode, place) and every polygon of its model - those the
  * port does not draw (lines, points) too, as the original lists them; returns the index of its first polygon */
-static int dl_add_part(glr_layer *L, const mech3d_part *part, const wtb_object *o, int pi)
+static int dl_add_part(glr_layer *L, const mech3d_part *part, const wtb_object *o, int pi,
+                       int mesh, int mesh_count, int first_mesh)
 {
     glr_dobj *ob;
     int k, c, vb = L->dl_vn;
@@ -511,6 +515,7 @@ static int dl_add_part(glr_layer *L, const mech3d_part *part, const wtb_object *
     memcpy(ob->name, part->model_name, sizeof ob->name);
     ob->skip = (part->objtype & 0xf0) == 0x70;
     ob->sky = part->dos_sky;
+    ob->mesh = mesh; ob->mesh_count = mesh_count; ob->first_mesh = first_mesh; ob->selector = o->dos_lod;
     ob->vfirst = vb; ob->vn = o->vert_count; ob->pfirst = L->dl_pn; ob->pn = o->poly_count;
     for (k = 0; k < o->vert_count; k++) {
         int32_t *w = L->dl_v[vb + k];
@@ -550,33 +555,59 @@ static int dl_add_part(glr_layer *L, const mech3d_part *part, const wtb_object *
     return L->dl_on++ >= 0 ? ob->pfirst : -1;
 }
 
+typedef struct {
+    const wtb_model *model;
+    int pi, mesh, first, count;
+} layer_mesh;
+
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
     const int ti_world_normals = getenv("MW2_TEST_TI_WORLDN") != NULL;   /* TEST ONLY: turn them as the 3D editions do */
     glr_layer *L = &r->layer[li];
-    size_t cap = 0, n = 0, *count, *pos;
+    size_t cap = 0, n = 0, *counts, *positions;
     float *buf = NULL, *sph = NULL, *tic = NULL, *tipn = NULL, psph[4] = {0, 0, 0, 0}, mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
     glr_tipoly *tip = NULL;
-    int pi, k, j, a, pass, b, tip_n = 0, tip_cap = 0, pit_o = -1;
+    int pi, mi, meshes = 0, mesh_cap = 0, k, j, a, pass, b, tip_n = 0, tip_cap = 0, pit_o = -1;
+    layer_mesh *parts = NULL;
 
     for (pi = 0; pi < m->part_count; pi++) {
-        const wtb_model *pm = r->ti_slots && m->parts[pi].ti_model ? m->parts[pi].ti_model : &m->parts[pi].model;
-        const wtb_object *o;
-        if (pm->object_count <= 0) continue;   /* (a Titanium object with no model) */
-        o = &pm->objects[0];
-        for (k = 0; k < o->poly_count; k++)
-            if (o->polys[k].n >= 3) cap += (size_t)(o->polys[k].n - 2) * 3 + (((o->polys[k].color >> 12) & 7) == 3 ? 6 : 0)
-                                          + (((o->polys[k].color >> 12) & 7) == 2 ? 6 * (size_t)o->polys[k].n : 0);   /* (type 2: its outline's line boxes) */
-            else if (o->polys[k].n <= 2) cap += 6;   /* (a point: the DOS look's one pixel; a line: its box) */
+        const mech3d_part *part = &m->parts[pi];
+        const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
+        if (part->hidden || part->moving || part->facing || model->object_count <= 0) continue;
+        int count = 1;
+        const int first = r->dos && !part->dos_pit && !part->shadow ? wtb_dos_lod_first(model) : 0;
+        if (r->dos && !part->dos_pit && !part->shadow && model->objects[first].dos_lod > 0) {
+            while (count < model->object_count && model->objects[count].dos_lod >= 0) count++;
+        }
+        if (mesh_cap < meshes + count) {
+            mesh_cap = 2 * mesh_cap + count + 128;
+            layer_mesh *grown = realloc(parts, (size_t)mesh_cap * sizeof *parts);
+            if (!grown) { free(parts); return -1; }
+            parts = grown;
+        }
+        for (mi = 0; mi < count; mi++) {
+            const int mesh = count == 1 ? first : mi;
+            const wtb_object *o = &model->objects[mesh];
+            parts[meshes++] = (layer_mesh){model, pi, mesh, first, count};
+            for (k = 0; k < o->poly_count; k++) {
+                if (o->polys[k].n >= 3)
+                    cap += (size_t)(o->polys[k].n - 2) * 3 + (((o->polys[k].color >> 12) & 7) == 3 ? 6 : 0)
+                         + (((o->polys[k].color >> 12) & 7) == 2 ? 6 * (size_t)o->polys[k].n : 0);
+                else cap += 6;  /* a point or line: its box */
+            }
+        }
     }
     buf = malloc((cap ? cap : 1) * FLOATS_PER_VERTEX * sizeof *buf);
     sph = malloc((cap ? cap : 1) * 4 * sizeof *sph);
     tic = calloc((cap ? cap : 1) * 4, sizeof *tic);
     tipn = calloc((cap ? cap : 1) * 6, sizeof *tipn);
-    count = calloc(GLR_BATCHES, sizeof *count);
-    pos = calloc(GLR_BATCHES, sizeof *pos);
-    if (!buf || !sph || !tic || !tipn || !count || !pos) { free(buf); free(sph); free(tic); free(tipn); free(count); free(pos); return -1; }
+    counts = calloc(2 * GLR_BATCHES, sizeof *counts);
+    positions = calloc(2 * GLR_BATCHES, sizeof *positions);
+    if (!buf || !sph || !tic || !tipn || !counts || !positions) {
+        free(parts); free(buf); free(sph); free(tic); free(tipn); free(counts); free(positions);
+        return -1;
+    }
     if (r->ti_slots) memcpy(r->ti_pal[li], palette, sizeof r->ti_pal[li]);
     L->dl_on = L->dl_pn = L->dl_vn = 0;
 
@@ -584,15 +615,24 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     for (pass = 0; pass < 2; pass++) {
         if (pass == 1) {
             size_t acc = 0;
-            for (b = 0; b < GLR_BATCHES; b++) { pos[b] = acc; acc += count[b]; }
+            for (b = 0; b < GLR_BATCHES; b++) {
+                positions[b] = acc;
+                positions[GLR_BATCHES + b] = acc + counts[b];
+                acc += counts[b] + counts[GLR_BATCHES + b];
+            }
             if (li == 1) r->pit_n = 0;
         }
-        for (pi = 0; pi < m->part_count; pi++) {
+        for (mi = 0; mi < meshes; mi++) {
+            const layer_mesh *entry = &parts[mi];
+            const int alternate = entry->count > 1 && entry->mesh != 0;
+            size_t *count = counts + (alternate ? GLR_BATCHES : 0);
+            size_t *pos = positions + (alternate ? GLR_BATCHES : 0);
+            pi = entry->pi;
             const mech3d_part *part = &m->parts[pi];
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
-            const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
+            const wtb_model *model = entry->model;
             const int ti = r->ti_slots && (part->ti || part->ti_model);
-            const wtb_object *o = model->object_count > 0 ? &model->objects[0] : NULL;
+            const wtb_object *o = &model->objects[entry->mesh];
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
              * red), others the layer's (world 8, dark red); an active building blue (DOS capture) */
@@ -602,7 +642,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             else if (part->objtype & 0x400) wire_code = 2;
             else if (part->objtype & 0x100) { int cn = (part->objtype & 0xf0) >> 4; wire_code = cn < 1 ? 1 : cn < 12 ? 3 : 2; }
             else if (part->wire_hi) wire_code = 1;
-            if (part->hidden || part->moving || part->facing || !o) continue;
             if (r->ti_slots && !r->dos && li == 0 && (part->objtype & 0xf0) == 0x70) continue;   /* TITANIUM: type 0x70 hidden at the start
                                                                          * (mercsw 0x1001bdbe -> 0x10049575), as DOS (glr_dos_list) */   /* moving: a path-carried world part, facing: a fire /
                                                                                  * smoke card - both drawn on the actor layer */
@@ -612,10 +651,20 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
              * bit 0x800) -> class 2; other objects (type 0 rocks, buildings) keep their textures */
             int notex_cls = (li == 1 && part->objtype == 0) || (part->objtype & 0x300) || (part->objtype & 0xf0) == 0x50 ? 1
                           : (part->objtype & 0x800) ? 2 : 0;
-            if (pass == 1) part_sphere(part, psph);
+            if (pass == 1 && !alternate) {
+                const wtb_object *sphere = model == &part->model || part->model.object_count == 0 ?
+                    &model->objects[entry->first] : &part->model.objects[0];
+                part_sphere(part, sphere, psph);
+            }
             /* the DOS draw list: every object the DOS program draws in a list - not the cockpit set (its own list, 0xa0),
              * nor a shadow piece */
-            const int dlp = pass == 1 && r->dos && !model->extended && !part->dos_pit && !part->shadow ? dl_add_part(L, part, o, pi) : -1;
+            const int in_list = pass == 1 && r->dos && !model->extended && !part->dos_pit && !part->shadow;
+            const int dlp = in_list ? dl_add_part(L, part, o, pi, entry->mesh, entry->count, entry->first) : -1;
+            if (in_list && dlp < 0) {
+                L->dl_on = L->dl_pn = L->dl_vn = 0;
+                free(parts); free(buf); free(sph); free(counts); free(positions); free(tic); free(tipn); free(tip);
+                return -1;
+            }
             for (k = 0; k < o->poly_count; k++) {
                 const wtb_poly *q = &o->polys[k];
                 float face[3], e1[3], e2[3], poly_col[3], ti_vmin;
@@ -1121,8 +1170,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         }
     }
     for (b = 0; b < GLR_BATCHES; b++) {
-        L->batch_count[b] = (int)count[b];
-        L->batch_first[b] = (int)(pos[b] - count[b]);
+        L->batch_base_count[b] = (int)counts[b];
+        L->batch_count[b] = (int)(counts[b] + counts[GLR_BATCHES + b]);
+        L->batch_first[b] = (int)(positions[b] - counts[b]);
     }
     if (bounds && n > 0) {
         for (a = 0; a < 3; a++) r->center[a] = (mn[a] + mx[a]) / 2;
@@ -1170,7 +1220,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         g_billboards = 0;
         for (b = 0; b < GLR_SLOTS; b++) g_billboards += (int)L->batch_count[GLR_B0 + b] / 6;
     }
-    free(buf); free(sph); free(count); free(pos); free(tic); free(tipn); free(tip);
+    free(parts); free(buf); free(sph); free(counts); free(positions); free(tic); free(tipn); free(tip);
     return 0;
 }
 
@@ -1351,6 +1401,12 @@ int glr_set_actors(glr *r, const mech3d *m, const uint8_t palette[256][3],
                    texture *const slots[GLR_SLOTS], int camo, int clan)
 {
     return set_layer(r, 1, m, palette, slots, camo, clan, 0);
+}
+
+void glr_set_dos_lod_hook(glr *r, void (*hook)(void *, int, int, int), void *context)
+{
+    r->dos_lod_hook = hook;
+    r->dos_lod_context = context;
 }
 
 void glr_set_titanium(glr *r, texture *const slots[GLR_SLOTS], const int camo[8])
@@ -1898,13 +1954,14 @@ static void dl_clip(dl_ctx *X, const dl_rec *A, const dl_rec *B, dl_rec *o)
     dl_project(X, o);
 }
 /* 0x3ffb0: 0 when the object's sphere may be seen (the far distance, the near and far depths, the side planes) */
-static int dl_cull(const dl_ctx *X, const int32_t s[4])
+static int dl_cull(const dl_ctx *X, const int32_t s[4], int32_t *depth)
 {
     int64_t d[3] = {s[0] - X->eye[0], s[1] - X->eye[1], s[2] - X->eye[2]}, f = X->farb + s[3], dist2, dep, e;
     int c;
     dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     if (dist2 - f * f >= 0 && (uint32_t)(dist2 - f * f) != 0) return 5;   /* (sub / sbb, then the low word: as written) */
     dep = dos_r29(X->raw[2][0] * d[0] + X->raw[2][1] * d[1] + X->raw[2][2] * d[2]);
+    if (depth) *depth = (int32_t)dep;
     if (dep + s[3] < X->near) return 4;
     if (dep - s[3] > X->far) return 5;
     for (c = 0; c < 2; c++) {
@@ -1916,6 +1973,23 @@ static int dl_cull(const dl_ctx *X, const int32_t s[4])
     }
     return 0;
 }
+
+static const glr_dobj *dl_first_mesh(const glr_dobj *root)
+{
+    return root->mesh_count > 1 ? root + root->first_mesh : root;
+}
+
+static const glr_dobj *dl_select_mesh(const glr_dobj *root, int32_t depth, int64_t scale)
+{
+    const glr_dobj *selected = dl_first_mesh(root);
+    for (int i = 0; i < root->mesh_count; i++) {
+        const glr_dobj *candidate = root + i;
+        if (candidate->selector > 0 && candidate->selector >= selected->selector &&
+            wtb_dos_lod_distance(candidate->selector, scale) <= depth) selected = candidate;
+    }
+    return selected;
+}
+
 typedef struct { int layer, poly; } dl_ent;
 static const glr *dl_sort_r;
 static int64_t dl_obj_link(const glr *r, int li, const glr_dobj *o)
@@ -2085,13 +2159,16 @@ static int glr_dos_split(const glr *r)
 
 /* the list for this frame and each listed polygon's depth (L->drank: GL NDC z; 3 for a polygon not listed) */
 static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3], const float eye_gl[3], int w, int h,
-                         const int sh[2], uint32_t zoom_raw, uint32_t zoom, uint32_t y_scale, int near4, float far_cm, const float *mvp, const float *view, int solo)
+                         const int sh[2], uint32_t zoom_raw, uint32_t zoom, uint32_t y_scale, int near4,
+                         float far_cm, const float *mvp, const float *view, int solo, int lod_quality)
 {
     static int *ord, ord_cap, *key, *id, kcap, *dbg_o, *skey, *sid, scap;
     static dl_ent *ent, *sent;
     int sky_k, sky_ne;
     dl_ctx X;
     const int first_layer = solo ? 1 : 0;
+    const int lod_width = w > 1024 ? 512 : w > 1 ? w / 2 : 1;
+    const int64_t lod_scale = (int64_t)zoom * lod_width / ((lod_quality > 0 ? lod_quality : 1) * 160);
     int li, k, no = 0, total_o = 0;
     double t0 = 0;
     static int timing = -1;
@@ -2141,7 +2218,9 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
             if (!(L->drank = malloc((size_t)L->drank_cap * sizeof *L->drank))) { L->drank_cap = 0; return; }
         }
         for (k = 0; k < L->dl_pn; k++) L->drank[k] = 3.0f;
-        for (k = 0; k < L->dl_on; k++) { ord[2 * no] = li; ord[2 * no + 1] = k; no++; }
+        for (k = 0; k < L->dl_on; k += L->dl_o[k].mesh_count) {
+            ord[2 * no] = li; ord[2 * no + 1] = k; no++;
+        }
     }
     dl_sort_r = r;
     qsort(ord, (size_t)no, 2 * sizeof *ord, dl_obj_cmp);
@@ -2161,8 +2240,10 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
         dl_ctx S = X;
         glr_layer *L = &r->layer[ord[2 * sky_k]];
         const glr_dobj *ob = &L->dl_o[ord[2 * sky_k + 1]];
+        int32_t depth;
         S.far = S.far4 = 0x7fffffff; S.farb = 0x7fffffff;
-        if (dl_cull(&S, ob->sph) == 0) {
+        if (dl_cull(&S, dl_first_mesh(ob)->sph, &depth) == 0) {
+            ob = dl_select_mesh(ob, depth, lod_scale);
             if (r->dl_stamp == INT_MAX) { int l2; for (l2 = 0; l2 < GLR_LAYERS; l2++) if (r->layer[l2].vc_stamp) memset(r->layer[l2].vc_stamp, 0, (size_t)r->layer[l2].vc_cap * sizeof(int)); r->dl_stamp = 0; }
             S.stamp = ++r->dl_stamp;
             dl_walk(&S, L, ord[2 * sky_k], ob, &skey, &sid, &sent, &scap);
@@ -2174,9 +2255,13 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
         for (k = 0; k < no && !X.abort; k++) {
             glr_layer *L = &r->layer[ord[2 * k]];
             const glr_dobj *ob = &L->dl_o[ord[2 * k + 1]];
+            int32_t depth;
             dbg_o[3 * k] = X.pool_hi; dbg_o[3 * k + 1] = X.ne; dbg_o[3 * k + 2] = -1;
             if (ob->skip || k == sky_k) continue;
-            if (dl_cull(&X, ob->sph) != 0) continue;
+            if (dl_cull(&X, dl_first_mesh(ob)->sph, &depth) != 0) continue;
+            ob = dl_select_mesh(ob, depth, lod_scale);
+            if (r->dos_rec && r->dos_lod_hook && ob->selector >= 0)
+                r->dos_lod_hook(r->dos_lod_context, ord[2 * k], ob->pi, ob->mesh);
             if (r->dl_stamp == INT_MAX) { int l2; for (l2 = 0; l2 < GLR_LAYERS; l2++) if (r->layer[l2].vc_stamp) memset(r->layer[l2].vc_stamp, 0, (size_t)r->layer[l2].vc_cap * sizeof(int)); r->dl_stamp = 0; }
             r->dl_stamp++;
             X.stamp = r->dl_stamp;
@@ -2224,7 +2309,8 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
                 fprintf(stderr, "dos list %d: sky object %d (%d entries); eye %lld %lld %lld, %d entries, %d multi, abort %d, over %d, painted %d, pool %d / %d\n", calls, sky_k, sky_ne, (long long)X.eye[0], (long long)X.eye[1], (long long)X.eye[2], X.ne, X.multi, X.abort, X.over, paint, X.pool_lo, X.pool_hi);
                 for (i2 = 0; i2 < no; i2++) {
                     const glr_dobj *o2 = &r->layer[ord[2 * i2]].dl_o[ord[2 * i2 + 1]];
-                    fprintf(stderr, "  obj %d: layer %d %-12s link %lld cull %d sph %d %d %d r %d", i2, ord[2 * i2], o2->name, (long long)dl_obj_link(r, ord[2 * i2], o2), dl_cull(&X, o2->sph), o2->sph[0], o2->sph[1], o2->sph[2], o2->sph[3]);
+                    const int32_t *sphere = dl_first_mesh(o2)->sph;
+                    fprintf(stderr, "  obj %d: layer %d %-12s link %lld cull %d sph %d %d %d r %d", i2, ord[2 * i2], o2->name, (long long)dl_obj_link(r, ord[2 * i2], o2), dl_cull(&X, sphere, NULL), sphere[0], sphere[1], sphere[2], sphere[3]);
                     if (i2 < k && dbg_o[3 * i2 + 2] == 0) fprintf(stderr, " records %d listed %d", dbg_o[3 * i2] / 32, dbg_o[3 * i2 + 1]);
                     fputc('\n', stderr);
                 }
@@ -2665,7 +2751,9 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                 int l2;
                 if (dl < 0) dl = getenv("MW2_DOS_LIST") ? atoi(getenv("MW2_DOS_LIST")) != 0 : 1;
                 if (dl && r->F.u_dos_order && r->F.u_dos && v->ortho_w <= 0)
-                    glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2, zoom_raw, zoom, dos_y_scale, r->F.u_dos_near, v->far_cull, mvp, view, v->solo);
+                    glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2,
+                                 zoom_raw, zoom, dos_y_scale, r->F.u_dos_near, v->far_cull, mvp, view, v->solo,
+                                 v->dos_lod_quality);
                 else for (l2 = 0; l2 < GLR_LAYERS; l2++) r->layer[l2].drank_n = r->layer[l2].dl_up = 0;
             }
         }
@@ -2674,6 +2762,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     glr_gl_check("sky and setup");
     for (int li = 0; li < GLR_LAYERS; li++) {
     const glr_layer *L = &r->layer[li];
+    const int *batch_count = L->dl_up ? L->batch_count : L->batch_base_count;
     glr_gl_check(li == 0 ? "before world layer" : "before layer 1+");
     if (v->solo && li == 0) continue;
     if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
@@ -2693,7 +2782,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             r->D.u_clip_pass = pass;
             r->prog = pass == 1 ? RB_PROG_WORLD_DOS : keep;
             for (s = 0; s <= GLR_SLOTS; s++) {
-                if (L->batch_count[s] <= 0) continue;
+                if (batch_count[s] <= 0) continue;
                 if (s < GLR_SLOTS) {
                     glr_bind(r->tex[s], minf, magf);
                     U2(r->D.u_texsize, (float)r->tex_w[s], (float)r->tex_h[s]);
@@ -2701,13 +2790,13 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                 } else {
                     r->D.u_textured = 0;
                 }
-                glr_draw_arrays(r, L->batch_first[s], L->batch_count[s]);
+                glr_draw_arrays(r, L->batch_first[s], batch_count[s]);
             }
         }
         r->prog = keep; r->D.u_clip_pass = 0;
     }
     for (s = 0; s < GLR_SLOTS; s++) {   /* the Titanium models' textures */
-        if (L->batch_count[GLR_TI + s] <= 0) continue;
+        if (batch_count[GLR_TI + s] <= 0) continue;
         /* an animated slot's current frame (the caller steps its table, glview scene_anim / c3d_ti_draw): uploaded when it
          * changed, so the static world layer's polygons animate too, not only the per-frame actor layer's */
         if (r->ti_slots && r->ti_slots[s] && r->tex_src[2 * GLR_SLOTS + s] != r->ti_slots[s]) upload_texture(r, 2 * GLR_SLOTS + s, r->ti_slots[s]);
@@ -2715,19 +2804,19 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         U2(r->D.u_texsize, (float)r->tex_w[2 * GLR_SLOTS + s], (float)r->tex_h[2 * GLR_SLOTS + s]);
         r->D.u_textured = 1;   /* per object class (u_notex, v_texsel = -class): mercsw keeps the bitmap of an
                                           * object whose type is not in the switch mask (0x1001b4fc) */
-        glr_draw_arrays(r, L->batch_first[GLR_TI + s], L->batch_count[GLR_TI + s]);
+        glr_draw_arrays(r, L->batch_first[GLR_TI + s], batch_count[GLR_TI + s]);
     }
     for (s = 0; s < GLR_SLOTS; s++) {   /* bank-0 billboards (colour type 3: scrub rocks, cacti), alpha-blended: the 3Dfx
                                          * engine draws them with flag 2 - SRC_ALPHA / ONE_MINUS_SRC_ALPHA, alpha test
                                          * ALWAYS, depth writes left on (0x10067240 with DAT_10265714 = 1); the ARGB1555
                                          * archives' one-bit alpha gives the same picture as a key */
         int blend = !v->wire;
-        if (L->batch_count[GLR_B0 + s] <= 0 || (v->wire && r->dos && r->dos_ie_tri)) continue;   /* (DOS image enhancement: GLR_WO instead) */
+        if (batch_count[GLR_B0 + s] <= 0 || (v->wire && r->dos && r->dos_ie_tri)) continue;   /* (DOS image enhancement: GLR_WO instead) */
         glr_bind(r->tex[GLR_SLOTS + s], minf, magf);
         U2(r->D.u_texsize, (float)r->tex_w[GLR_SLOTS + s], (float)r->tex_h[GLR_SLOTS + s]);
         r->D.u_textured = 1;
         if (blend) { rb_blend(RB_BLEND_ALPHA); r->D.u_blend = 1; }
-        glr_draw_arrays(r, L->batch_first[GLR_B0 + s], L->batch_count[GLR_B0 + s]);
+        glr_draw_arrays(r, L->batch_first[GLR_B0 + s], batch_count[GLR_B0 + s]);
         if (blend) { rb_blend(RB_BLEND_OFF); r->D.u_blend = 0; }
     }
     for (s = 0; s < GLR_SLOTS; s++) {   /* Titanium billboards (0x1004ef4c): the bitmap x the vertex colour 0xc8 (200 / 255),
@@ -2739,33 +2828,33 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                                          * not blend */
         const texture *bt = r->ti_bank0 ? r->ti_bank0[s] : NULL;
         int blend = bt && bt->type > 0 && !v->wire;
-        if (L->batch_count[GLR_TB + s] <= 0) continue;
+        if (batch_count[GLR_TB + s] <= 0) continue;
         glr_bind(r->tex[3 * GLR_SLOTS + s], minf, magf);
         U2(r->D.u_texsize, (float)r->tex_w[3 * GLR_SLOTS + s], (float)r->tex_h[3 * GLR_SLOTS + s]);
         r->D.u_textured = !(li == 0 ? v->notex_world : v->notex_actors);
         U3(r->D.u_tint, 200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f);
         if (blend) { rb_blend(RB_BLEND_ALPHA); rb_depth_write(0); r->D.u_blend = 1; }
-        glr_draw_arrays(r, L->batch_first[GLR_TB + s], L->batch_count[GLR_TB + s]);
+        glr_draw_arrays(r, L->batch_first[GLR_TB + s], batch_count[GLR_TB + s]);
         if (blend) { rb_blend(RB_BLEND_OFF); rb_depth_write(1); r->D.u_blend = 0; }
         if (r->tint_on && !r->dos) UV(r->D.u_tint, r->tint, 3); else U3(r->D.u_tint, 1, 1, 1);
     }
-    if (L->batch_count[GLR_SLOTS + 2] > 0) {   /* unlit plain colours (type 0: the laser bolts) */
+    if (batch_count[GLR_SLOTS + 2] > 0) {   /* unlit plain colours (type 0: the laser bolts) */
         r->D.u_textured = 0;
         r->D.u_unlit = 1;
-        glr_draw_arrays(r, L->batch_first[GLR_SLOTS + 2], L->batch_count[GLR_SLOTS + 2]);
+        glr_draw_arrays(r, L->batch_first[GLR_SLOTS + 2], batch_count[GLR_SLOTS + 2]);
         r->D.u_unlit = 0;
     }
-    if (L->batch_count[GLR_WO] > 0 && v->wire) {   /* DOS image enhancement: the billboards' own triangles */
+    if (batch_count[GLR_WO] > 0 && v->wire) {   /* DOS image enhancement: the billboards' own triangles */
         r->D.u_textured = 0;
-        glr_draw_arrays(r, L->batch_first[GLR_WO], L->batch_count[GLR_WO]);
+        glr_draw_arrays(r, L->batch_first[GLR_WO], batch_count[GLR_WO]);
     }
-    if (L->batch_count[GLR_SLOTS + 1] > 0 && !v->wire) {   /* shadows: the ground darkened, not painted over (3D editions'
+    if (batch_count[GLR_SLOTS + 1] > 0 && !v->wire) {   /* shadows: the ground darkened, not painted over (3D editions'
                                                          * flat shadow pieces - the dropship's, the buildings') */
         rb_blend(RB_BLEND_ALPHA);
         rb_depth_write(0);
         rb_depth_bias(1, -1.0f, -4.0f);
         r->D.u_shadow = 1;
-        glr_draw_arrays(r, L->batch_first[GLR_SLOTS + 1], L->batch_count[GLR_SLOTS + 1]);
+        glr_draw_arrays(r, L->batch_first[GLR_SLOTS + 1], batch_count[GLR_SLOTS + 1]);
         r->D.u_shadow = 0;
         rb_depth_bias(0, 0, 0);
         rb_depth_write(1);

@@ -82,5 +82,6 @@ void wtb_free(wtb_model *m);
  * view scale to depth (cm). A first selector of zero locks to that mesh. */
 int wtb_dos_lod_first(const wtb_model *model);
 int wtb_dos_lod_at(const wtb_model *model, int first, int32_t depth, int64_t scale);
+int32_t wtb_dos_lod_distance(int32_t selector, int64_t scale);
 
 #endif
