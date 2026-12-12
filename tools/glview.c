@@ -1904,11 +1904,16 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
     satmap_paint(g_sat, g_sat_pix, 0xef, sat_texture); /* DAT_000a77ec: the ground colour */
     if (!pl_out)   /* 0x120c0: the wedge at the torso's bearing (heading + twist), colour [11] = 1 */
         satmap_wedge(g_sat, g_sat_pix, (int32_t)lrintf((g_pl.heading + g_pl.twist) * 65536.0f), zoom, 1);
-    for (k = 0; k < (int)np; k++) {   /* the picture through the palette the HUD is drawn in (the time of day, the flash) */
-        const float *c = HP(g_sat_pix[k]);
-        g_sat_rgba[4 * k] = (uint8_t)lrintf(c[0] * 255.0f); g_sat_rgba[4 * k + 1] = (uint8_t)lrintf(c[1] * 255.0f);
-        g_sat_rgba[4 * k + 2] = (uint8_t)lrintf(c[2] * 255.0f); g_sat_rgba[4 * k + 3] = 255;
+    /* Convert the live HUD palette once for each DAC colour. */
+    uint8_t rgba[256][4];
+    for (k = 0; k < 256; k++) {
+        const float *c = HP(k);
+        for (int channel = 0; channel < 3; channel++)
+            rgba[k][channel] = (uint8_t)lrintf(c[channel] * 255.0f);
+        rgba[k][3] = 255;
     }
+    for (size_t i = 0; i < np; i++)
+        memcpy(g_sat_rgba + 4 * i, rgba[g_sat_pix[i]], 4);
     if (!g_sat_tex) { g_sat_tex = rb_tex_new(); rb_tex_filter(g_sat_tex, RB_NEAREST, RB_NEAREST); rb_tex_wrap(g_sat_tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE); }
     rb_tex_image(g_sat_tex, w, h, g_sat_rgba, 0);
     hud_begin(g_hud, w, h);
