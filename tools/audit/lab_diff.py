@@ -191,6 +191,23 @@ def port_jenner_jets(binary, game):
     return struct.unpack_from('<I', mek, 8)[0], saved_critical_layout(mek, 7000)
 
 
+def dos_executioner_masc(emu, meks):
+    dos_masses(emu, meks, 'exe00std')
+    widget, enabled = emu.alloc(44), emu.alloc(4)
+    emu.w32(widget + 36, enabled)
+    emu.w32(widget + 40, 5000)
+    emu.w32(enabled, 1)
+    emu.call(0x33c80, eax=widget)  # Toggle the fitted MASC off.
+    return dos_critical_layout(emu, 5000)
+
+
+def port_executioner_masc(binary, game):
+    chassis = ';'.join(f'{3 + 2 * k}:c' for k in range(6))  # Timber Wolf -> Executioner.
+    events = f'2:m 297 441;{chassis};17:m 65 412;18:c;21:m 70 213;22:c;26:m 455 102;27:c'
+    mek = port_edit(binary, game, 'exe00std', events, save_frame=34)
+    return saved_critical_layout(mek, 5000)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--game', required=True, help='the GBL install folder (MW2.PRJ)')
@@ -251,6 +268,7 @@ def main():
         for label, dos_edit, replay in (
             ('Raven slower engine', dos_raven_sinks, port_raven_sinks),
             ('Jenner IIC jump jet deletion', dos_jenner_jets, port_jenner_jets),
+            ('Executioner MASC removal', dos_executioner_masc, port_executioner_masc),
         ):
             expected = dos_edit(emu, meks)
             try:
@@ -258,7 +276,7 @@ def main():
             except (OSError, subprocess.SubprocessError) as ex:
                 ap.error(f'could not save {label}: {ex}')
             if expected == actual:
-                print(f'{label}: saved movement and critical slots match DOS')
+                print(f'{label}: saved values match DOS')
             else:
                 print(f'{label} differs (DOS/port): {expected}/{actual}')
                 bad += 1

@@ -936,6 +936,20 @@ static int ed_removable(uint16_t id)   /* items the player may move: not the str
 {
     return id && !(id >= 5300 && id < 6000 && !(id >= 5400 && id < 5500));
 }
+
+static void ed_toggle_masc(medit *e)
+{
+    /* Each MASC critical has its own number, so DOS (0x33c80) can place
+     * them independently and removes all of them when switching it off. */
+    if (e->masc) {
+        for (int k = 1; k <= e->masc; k++) ed_remove(e, (uint16_t)(5000 + k), 99);
+        e->masc = 0;
+        return;
+    }
+    e->masc = masc_tons((int)e->d.tonnage);
+    for (int k = 1; k <= e->masc; k++) ed_pool_add(e, (uint16_t)(5000 + k), 1);
+}
+
 static int ed_toggle_actuator(medit *e, int arm, int hand)   /* arm: location 4 (right, 5401 / 5451) or 5 (left, 5402 / 5452) */
 {   /* 0x300d0 / 0x30186: the lower arm always in slot 2, the hand in slot 3 - whatever is there goes to the unassigned
      * list; the two are independent (removing one leaves the other) */

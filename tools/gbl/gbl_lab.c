@@ -670,10 +670,7 @@ static void gl_cust_click(int x, int y, int double_click)
                     break;
                 }
         } else if (pg == 9) {
-            if (y >= 97 && y < 108) {
-                int t = masc_tons((int)e->d.tonnage);
-                if (e->masc) { ed_remove(e, 5001, 99); e->masc = 0; } else { ed_pool_add(e, 5001, t); e->masc = t; }
-            }
+            if (y >= 97 && y < 108) ed_toggle_masc(e);
             if (y >= 108 && y < 119) ed_toggle_actuator(e, 4, 0);
             if (y >= 119 && y < 130) ed_toggle_actuator(e, 4, 1);
             if (y >= 130 && y < 141) ed_toggle_actuator(e, 5, 0);
