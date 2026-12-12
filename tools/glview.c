@@ -179,7 +179,8 @@ enum target_filter { TARGET_ALL, TARGET_UNITS, TARGET_THINGS, TARGET_FILTER_COUN
 enum target_action { TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_FRIENDLY,
                      TARGET_NEAREST_ENEMY, TARGET_RETICLE, TARGET_CLEAR, TARGET_ACTION_COUNT };
 enum pilot_control { PILOT_NAV_PREVIOUS = TARGET_FILTER_COUNT * TARGET_ACTION_COUNT,
-                     PILOT_NAV_FIRST, PILOT_NAV_NEXT, PILOT_AUTOPILOT, PILOT_INSPECT };
+                     PILOT_NAV_FIRST, PILOT_NAV_NEXT, PILOT_AUTOPILOT, PILOT_INSPECT,
+                     PILOT_GROUP_MODE, PILOT_NEXT_GROUP };
 /* GAMEKEY.MAP and INPUT.MAP set the same DOS controller flags. A flag is consumed once per update. */
 static int pilot_control_first(uint32_t *handled, unsigned control)
 {
@@ -3474,8 +3475,16 @@ static int selected_weapon_group(void)
     return -1;
 }
 
-static void next_weapon_group(void)
+static void toggle_group_fire(uint32_t *handled)
 {
+    if (!pilot_control_first(handled, PILOT_GROUP_MODE)) return;
+    g_group_fire = !g_group_fire;
+    hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80);
+}
+
+static void next_weapon_group(uint32_t *handled)
+{
+    if (!pilot_control_first(handled, PILOT_NEXT_GROUP)) return;
     const int selected_group = selected_weapon_group();
     for (int step = 1; step <= 3; step++) {
         const int group = (selected_group + step) % 3;
@@ -7090,14 +7099,8 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && A("INSPECT_TARGET")) {
                     if (pilot_control_first(&handled_controls, PILOT_INSPECT)) inspect_now();
                 }
-                else if (g_world && A("TOGGLE_GROUP_FIRE")) {
-                    /* \ : chain fire <-> group fire - engine 0x100437d4 (DAT_1025a668 = chain): 0x10031870(7 or 6, 1),
-                     * message "Group fire" (voice 19) / "Chain fire" (18) with suffix 1 "engaged" (80) - both ways;
-                     * DOSBox YELLSCN1 (no sound): "Group fire engaged." then "Chain fire engaged." */
-                    g_group_fire = !g_group_fire;
-                    hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80);
-                }
-                else if (g_world && A("NEXT_WEAPON_GROUP")) next_weapon_group();
+                else if (g_world && A("TOGGLE_GROUP_FIRE")) toggle_group_fire(&handled_controls);   /* GBL 0x4741c sets input +0x2c. */
+                else if (g_world && A("NEXT_WEAPON_GROUP")) next_weapon_group(&handled_controls);   /* 0x47511 sets input +0x2b. */
                 else if (g_world && A("COCKPIT_VIEW") && !(g_sim_ok && g_sim.player_unit.destroyed)) {   /* action 9: not once dead (+0x14 & 2) */
                     /* GBL 0x46e00 case 9 (base DOS / 3Dfx 0x10037a96 alike): in the cockpit (camera mode 0, 0x39ec0) with the
                      * satellite map off (0x12370) -> 0x39e90(1, 1), mode 1: the external orbit (entered with message 0x11
@@ -7843,8 +7846,8 @@ int main(int argc, char **argv)
                                 case 0: if (g_sim.player_unit.weapon_count > 0) g_sel_weapon = weapon_next(&g_sim.player_unit, g_sel_weapon, UINT32_MAX);   /* panel order (0x10044030) */
                                         if (g_sfx) sfx_play(g_sfx, 0xfd, SFX_VOL(0x32), 0.0f);   /* engine 0x1001adf0: the selector click (0x1001ae5a / 0x1001ae96: volume 0x32, centred) */
                                         break;
-                                case 1: next_weapon_group(); break;
-                                case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
+                                case 1: next_weapon_group(&handled_controls); break;
+                                case 2: toggle_group_fire(&handled_controls); break;
                                 case 3: player_select_nav(&handled_controls, 1); break;
                                 case 4: player_select_nav(&handled_controls, -1); break;
                                 case 5: player_select_nav(&handled_controls, 0); break;

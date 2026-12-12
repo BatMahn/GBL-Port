@@ -154,17 +154,19 @@ def main():
         for action, key in (('advance_target', 'G'), ('advance_target', 'T'), ('reset_target', 'H'),
                             ('advance_nav', 'N'), ('previous_nav', 'Y'), ('reset_nav', 'P'),
                             ('autopilot', 'A'), ('reset_gamepiece', 'B'),
-                            ('previous_gamething', 'V')):
+                            ('previous_gamething', 'V'), ('weapon_cycle_group', 'Quote'),
+                            ('toggle_group_fire', 'BackSlash')):
             f.write('%s {\n\t+ keyboard\t%s\n}\n' % (action, key))
     out = run(inst, {
-        'MW2_AUTOPILOT': '4.65,0,-999,0,%s,1' % os.path.join(work, 'custom-input.ppm'),
+        'MW2_AUTOPILOT': '5.25,0,-999,0,%s,1' % os.path.join(work, 'custom-input.ppm'),
+        'MW2_GROUPS': '1:1;2:2;3:3',
         'MW2_HOLD': '0.25-0.4:t,0.60-0.75:g,0.95-1.1:h,1.3-1.45:p,1.65-1.8:n,1.95-2.1:y,2.55-2.7:p,2.9-3.05:a,'
-                    '3.25-3.4:g,3.65-3.8:v,4.05-4.2:b',
-        'MW2_KEYS': '0.25:t,1.65:n,2.25:n,2.9:a', 'MW2_STATE_DUMP': '/0.05',
+                    '3.25-3.4:g,3.65-3.8:v,4.05-4.2:b,4.6-4.75:quote,4.9-5.05:backslash',
+        'MW2_KEYS': '0.25:t,1.65:n,2.25:n,2.9:a,4.6:quote,4.9:backslash', 'MW2_STATE_DUMP': '/0.05',
         'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
     }, scene='MAROSCN1')
     states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
-    moments = (0.45, 0.8, 1.15, 1.55, 1.8, 2.15, 2.4, 2.75, 3.1, 3.5, 3.95, 4.35)
+    moments = (0.45, 0.8, 1.15, 1.55, 1.8, 2.15, 2.4, 2.75, 3.1, 3.5, 3.95, 4.35, 4.8, 5.1)
     frames = [next((state for state in states if float(state['t']) >= t), {}) for t in moments]
     targets = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[:3]]
     navs = [frame.get('nav') for frame in frames[3:8]]
@@ -176,9 +178,13 @@ def main():
           frames[8].get('autopilot') == '1' and frames[9].get('autopilot') == '0' and
           frames[9].get('nav') == '-1' and frames[9].get('tgt', '-1') != '-1',
           str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in frames[8:10]]))
-    filtered = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[10:]]
+    filtered = [(frame.get('tgt', '-1'), frame.get('thing', '-1')) for frame in frames[10:12]]
     check('INPUT.MAP can select structures and units independently',
           int(filtered[0][1]) >= 0 and filtered[0][0] == '-1' and filtered[1] == targets[0], str(filtered))
+    group_states = [(frame.get('curgrp', '-1'), frame.get('group', '-1')) for frame in frames[11:]]
+    check('Weapon group and fire mode change once with both maps bound',
+          int(group_states[0][0]) >= 0 and int(group_states[1][0]) == (int(group_states[0][0]) + 1) % 3 and
+          group_states[1][1] == '0' and group_states[2][1] == '1', str(group_states))
     os.remove(input_map)
     os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), input_map)
     gamekey = os.path.join(inst, 'GAMEKEY.MAP')
