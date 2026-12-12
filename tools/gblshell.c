@@ -1075,19 +1075,30 @@ static void prm_write(int state, int ctx, int flag, const char *scen)
  * the handoff files (FUN_0001d0b0 / FUN_0001ce30 / FUN_0001d430): USERSTAR.BWD (the friendly star), EN01..05STAR.BWD
  * (the enemy star, skill falling by file), INSTMAP1.BWD (camo; Combat Simulator only). Container as the base (lance.c);
  * the GPS record is 100 bytes in GBL: +54 name 1 (21 chars), +76 name 2 (21). */
+static uint32_t g_random_state;
+
+/* The Watcom generator shared by the pilot roster and Combat Simulator (0x4da67). */
+static void gbl_seed_random(void)
+{
+    g_random_state = (uint32_t)time(NULL);
+}
+
+static int gbl_random(int limit)
+{
+    g_random_state = g_random_state * 1103515245u + 12345u;
+    return (int)((g_random_state >> 16 & 0x7fffu) * (uint32_t)limit / 32767u);
+}
+
 static int g_skill_base = 8;   /* DAT_0007b728, overridden by the Combat Simulator's second SDSC */
-static uint32_t g_ia_random_state;
 static int g_ia_random_seeded;
 
-/* The shell's Watcom rand (0x4da67), scaled and truncated by 0x2cb90. */
-static int gbl_ia_random(int limit)
+static int gbl_ia_random(int limit)   /* The first simulator draw reseeds the generator (0x2cb90). */
 {
     if (!g_ia_random_seeded) {
-        g_ia_random_state = (uint32_t)time(NULL);
+        gbl_seed_random();
         g_ia_random_seeded = 1;
     }
-    g_ia_random_state = g_ia_random_state * 1103515245u + 12345u;
-    return (int)((g_ia_random_state >> 16 & 0x7fffu) * (uint32_t)limit / 32767u);
+    return gbl_random(limit);
 }
 
 /* The five enemy files each get a fresh star in the Combat Simulator (0x1d0b0). */
@@ -1502,7 +1513,6 @@ int main(int argc, char **argv)
         uint8_t b[0x40] = {0};
         if (f) { if (fread(b, 1, 0x40, f) >= 0x40) g_transitions = b[0x3c] | b[0x3d] << 8; fclose(f); }
     }
-    srand((unsigned)time(NULL));
     if (getenv("GBL_LAB_DUMP")) return gl_lab_dump(getenv("GBL_LAB_DUMP"));   /* TEST ONLY */
     if (getenv("GBL_PILOT")) { g_cur = atoi(getenv("GBL_PILOT")); if (pil() && pil()->in_use) g_gstar[0] = pil()->star; else g_cur = -1; }
     if (getenv("GBL_SCREEN")) { g_state = atoi(getenv("GBL_SCREEN")); g_ctx = getenv("GBL_CTX") ? atoi(getenv("GBL_CTX")) : 0; g_flag = 1; }

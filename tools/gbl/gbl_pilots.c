@@ -678,7 +678,7 @@ static int gbl_roster(void)
     st.entry_row = -1;
     gp_lom_init();
     gp_play_full("agball02");   /* the zoom into the orb (0x3b902) */
-    srand((unsigned)time(NULL));   /* 0x3b90c (INFERRED srand(time)) */
+    gbl_seed_random();   /* 0x3b90c, after the roster transition. */
     gbl_bg(18);   /* 0x80208 + ctx x 16 */
     pil_load();   /* FUN_0001dfe0 */
     g_cur = -1;
@@ -736,7 +736,7 @@ static int gbl_roster(void)
                         gp_cheat_flags(r->name, 1);
                         r->kills = r->hits = r->shots = r->unused24 = 0;
                         r->cur_fail = r->hall = r->deaths = 0;
-                        r->honor = (int32_t)lrint(1000.0 + (double)(rand() & 0x7fff) * (1.0 / 32767.0) * 1000.0);
+                        r->honor = 1000 + gbl_random(1000);   /* 0x3c0e4, truncating the scaled draw. */
                         for (i = 0; i < 10; i++) g_pil[i].selected = 0;
                         r->selected = 1;
                         st.en[10] = st.en[11] = 1;
