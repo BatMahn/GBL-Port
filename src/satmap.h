@@ -28,7 +28,7 @@ void    satmap_view(satmap *s, int w, int h, int mw, int32_t aspect, int32_t px,
  * place in the object list (the larger walked first, as glr's draw list); its model's level of detail by the camera */
 void    satmap_part(satmap *s, const mech3d_part *p, int kind, int side, int64_t link);
 /* sort and paint everything given since satmap_view into pix (w x h palette indices): the window filled with the ground
- * colour first (0x57978). bitmap resolves a DOS bank-0 slot for a type-3 card. */
+ * colour first (0x57978). bitmap resolves an indexed DOS texture by slot (bank 1 starts at 0x100). */
 void    satmap_paint(satmap *s, uint8_t *pix, int ground, const texture *(*bitmap)(int slot));
 /* the field-of-view wedge (0x120c0): two lines in colour col from the window's centre to its edge at the bearing
  * (heading + twist, 16.16 degrees) +- atan(1 / zoom) */

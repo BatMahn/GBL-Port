@@ -29,8 +29,7 @@
  *   each record back to the one before, then record 0 to the last, colour c & 0xff); type 4 - each record's shade 0x12790(z): ((range -
  *   (z >> 2) - DAT_000a59e0) << 16) / DAT_000a59e8 x 16, rounded, 0..15, in the row c & 0xf0, filled by the Gouraud filler
  *   0x5b5f7 (DAT_000a7964 = 1; its dither 0x7fff); type 3 - 0x3c420 (an overhead billboard's bitmap);
- *   others as 0x3c610 (type 1 flat, type 2 the outline; the textured types 5 - 7 are not reproduced: drawn flat in c &
- *   0xff, ASSUMED - none reach it in the GBL scenes checked).
+ *   others as 0x3c610 (type 1 flat, type 2 the outline, type 7 affine textures for unshaded fire and smoke).
  * One-record polygons are points (0x54df8, c & 0xff), two-record ones lines (0x54fa9), as 0x3d780 does for every view.
  * The fillers' rules are the ones the 3D view's exact fill uses (world.frag dos_gouraud / dos_gchain; 0x5a900 and 0x5b5f7
  * run under unicorn against them), the line 0x54fa9's (world_common.glsl dos_line_on), the paint's 2D cut 0x3de30 as
@@ -399,18 +398,28 @@ void satmap_line(uint8_t *pix, int w, int h, int x0, int y0, int x1, int y1, int
 /* an edge's x step (dx << 16) / rows, as the 32-bit registers hold it */
 static uint32_t xstep(int dx, int cnt) { return (uint32_t)w32(tdiv((int64_t)dx * 65536, cnt)); }
 /* one chain (dir -1 backward, + 1 forward) at row y: x, c (16.16) - world.frag dos_gchain */
-static void chain(const int V[][2], const int *C, int m, int top, int dir, int y, int ybot, int32_t *xo, int32_t *co)
+typedef struct { int start, end, height, row; } sat_edge;
+
+static sat_edge chain_edge(const int V[][2], int m, int top, int dir, int y, int ybot)
 {
     int a = top, b = (a + dir + m) % m, r0 = V[top][1], cnt, yq, g;
-    uint32_t t;
     for (g = 0; g < 20 && V[b][1] == V[a][1] && b != top; g++) { a = b; b = (a + dir + m) % m; }
     cnt = V[b][1] - V[a][1];
     yq = y == ybot && y > r0 ? y - 1 : y;
     for (g = 0; g < 20 && yq >= r0 + cnt && b != top; g++) { r0 += cnt; a = b; b = (a + dir + m) % m; cnt = V[b][1] - V[a][1]; if (cnt == 0) cnt = 1; }
     if (cnt == 0) cnt = 1;
-    t = (uint32_t)(y - r0);
-    *xo = (int32_t)((uint32_t)V[a][0] * 65536u + 0x8000u + t * xstep(V[b][0] - V[a][0], cnt));
-    *co = (int32_t)((uint32_t)(C[a] + 0x8000) + t * (uint32_t)w32(tdiv((int64_t)C[b] - C[a], cnt)));
+    return (sat_edge){a, b, cnt, y - r0};
+}
+
+static int32_t edge_x(const int V[][2], sat_edge e)
+{
+    return (int32_t)((uint32_t)V[e.start][0] * 65536u + 0x8000u +
+                     (uint32_t)e.row * xstep(V[e.end][0] - V[e.start][0], e.height));
+}
+
+static int32_t edge_attribute(int32_t a, int32_t b, sat_edge e)
+{
+    return w32((int64_t)a + 0x8000 + (int64_t)e.row * tdiv((int64_t)b - a, e.height));
 }
 /* 0x5a900 (dither 0: flat - every record the same colour here) and 0x5b5f7 (Gouraud, dither 0x7fff: the even pixel of a
  * pair from the span's own left end gets it, the odd one not, swapped every row from the polygon's top) */
@@ -423,8 +432,12 @@ static void fill(uint8_t *pix, int w, int h, const int V[][2], const int *C, int
         int32_t x1, c1, x2, c2, st;
         int x0, wd, a, b, k;
         const int r = y - V[top][1];
-        chain(V, C, m, top, -1, y, ybot, &x1, &c1);
-        chain(V, C, m, top, 1, y, ybot, &x2, &c2);
+        const sat_edge left = chain_edge(V, m, top, -1, y, ybot);
+        const sat_edge right = chain_edge(V, m, top, 1, y, ybot);
+        x1 = edge_x(V, left);
+        x2 = edge_x(V, right);
+        c1 = edge_attribute(C[left.start], C[left.end], left);
+        c2 = edge_attribute(C[right.start], C[right.end], right);
         if (x2 <= x1) { int32_t t = x1; x1 = x2; x2 = t; t = c1; c1 = c2; c2 = t; }
         x0 = x1 >> 16; wd = (x2 >> 16) - x0;
         st = wd ? w32(tdiv((int64_t)c2 - c1, (wd >> 1) > 1 ? (wd >> 1) : 1)) : 0;
@@ -533,6 +546,41 @@ static void paint_card(const satmap *s, uint8_t *pix, const int32_t R[24][7], co
     }
 }
 
+static void paint_affine(const satmap *s, uint8_t *pix, const int V[24][2], const int32_t R[24][7],
+                         int count, const texture *t)
+{
+    if (!t || !t->rgba || t->w < 1 || t->h < 1) return;
+    int top = 0, bottom = V[0][1];
+    for (int i = 1; i < count; i++) {
+        if (V[i][1] <= V[top][1]) top = i;
+        if (V[i][1] > bottom) bottom = V[i][1];
+    }
+    if (bottom == V[top][1]) return;
+    /* Type 7 uses 0x5ccc9: affine 16.16 U/V, rounded to the nearest texel. */
+    for (int y = V[top][1] > 0 ? V[top][1] : 0; y <= bottom && y < s->h; y++) {
+        sat_edge left = chain_edge(V, count, top, -1, y, bottom);
+        sat_edge right = chain_edge(V, count, top, 1, y, bottom);
+        int32_t lx = edge_x(V, left), rx = edge_x(V, right);
+        if (rx <= lx) {
+            const sat_edge tmp = left; left = right; right = tmp;
+            const int32_t x = lx; lx = rx; rx = x;
+        }
+        const int x0 = lx >> 16, x1 = rx >> 16, width = x1 - x0;
+        const int32_t u = edge_attribute(R[left.start][5], R[left.end][5], left);
+        const int32_t v = edge_attribute(R[left.start][6], R[left.end][6], left);
+        const int64_t du = tdiv((int64_t)edge_attribute(R[right.start][5], R[right.end][5], right) - u, width);
+        const int64_t dv = tdiv((int64_t)edge_attribute(R[right.start][6], R[right.end][6], right) - v, width);
+        uint8_t *row = pix + (size_t)y * (size_t)s->w;
+        for (int x = x0 > 0 ? x0 : 0; x <= x1 && x < s->w; x++) {
+            const unsigned tx = (unsigned)((u + du * (x - x0)) >> 16);
+            const unsigned ty = (unsigned)((v + dv * (x - x0)) >> 16);
+            if (tx >= (unsigned)t->w || ty >= (unsigned)t->h) continue;
+            const uint32_t texel = t->rgba[(size_t)ty * (size_t)t->w + tx];
+            if (texel >> 24) row[x] = (uint8_t)texel;
+        }
+    }
+}
+
 static void paint_one(const satmap *s, uint8_t *pix, const sat_ent *e, const texture *(*bitmap)(int slot))
 {
     int32_t R[24][7];
@@ -564,6 +612,13 @@ static void paint_one(const satmap *s, uint8_t *pix, const sat_ent *e, const tex
         for (i = 0; i < m; i++) C[i] = ((col & 0xf0) | shade(s, R[i][2])) << 16;
         fill(pix, s->w, s->h, (const int (*)[2])V, C, m, 0x7fff);
         return;
+    case 0x7000:
+        if ((col & 0xf00) == 0xf00) {
+            if (bitmap) paint_affine(s, pix, (const int (*)[2])V, (const int32_t (*)[7])R, m,
+                                     bitmap(0x100 | (col & 0xff)));
+            return;
+        }
+        /* fall through */
     default:   /* 0x3c610: type 1 flat (0x5a900); the textured types flat (ASSUMED) */
         for (i = 0; i < m; i++) C[i] = (col & 0xff) << 16;
         fill(pix, s->w, s->h, (const int (*)[2])V, C, m, 0);

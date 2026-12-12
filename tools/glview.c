@@ -1732,9 +1732,23 @@ static void sat_debris(satmap *map)
 static const texture *sat_texture(int slot)
 {
     const int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+    if (slot >= GLR_SLOTS) {
+        const int bank_slot = slot - GLR_SLOTS;
+        /* 0x387f9 starts authored DOS texture clocks at tick -1. */
+        const long ticks = (long)now + 1;
+        if (g_tex_kind == 3) {
+            const int f = c3d_frame_at(ticks, g_scene.nfr[bank_slot], g_scene.rate[bank_slot], g_scene.mode[bank_slot]);
+            return f ? g_scene.fr[bank_slot][f] : g_scene.slot[bank_slot];
+        }
+        const int f = c3d_frame_at(ticks, g_scene.dos_frames[bank_slot], g_scene.dos_rate[bank_slot], g_scene.dos_mode[bank_slot]);
+        const uint16_t cel = g_scene.dos_cels[bank_slot][f];
+        return cel ? fx_texture_for_look(cel, 1) : NULL;
+    }
     const int cel = g_fx_ok ? fx_slot_frame(&g_fxd, &g_fxw, slot, now) : -1;
     const texture *frame = fx_texture_for_look(cel, 1);
-    return frame ? frame : g_tex_kind == 3 ? g_scene.bank0[slot] : NULL;
+    if (frame) return frame;
+    if (g_tex_kind == 3) return g_scene.bank0[slot];
+    return g_scene.dos_bank0[slot] ? fx_texture_for_look(g_scene.dos_bank0[slot], 1) : NULL;
 }
 
 static void sat_effects(satmap *map)
@@ -2452,23 +2466,19 @@ static void scene_anim(glr *r)
     int i;
     long t = (long)((int64_t)g_sim.now * 182 / 1000);
     for (i = 0; c3d_ti && c3d_ti_have_scene && i < GLR_SLOTS; i++) {   /* the Titanium look's own table */
-        long st;
-        int f;
         if (c3d_ti_scene.nfr[i] < 2 || c3d_ti_scene.rate[i] <= 0 || c3d_ti_scene.mode[i] == 0) continue;
-        st = t / c3d_ti_scene.rate[i];
-        f = c3d_ti_scene.mode[i] == 2 && st >= c3d_ti_scene.nfr[i] ? 0 : (int)(st % c3d_ti_scene.nfr[i]);
+        const int f = c3d_frame_at(t, c3d_ti_scene.nfr[i], c3d_ti_scene.rate[i], c3d_ti_scene.mode[i]);
         if (c3d_ti_scene.fr[i][f]) c3d_ti_draw[i] = c3d_ti_scene.fr[i][f];
         if (getenv("MW2_ANIM_LOG") && i == (int)strtol(getenv("MW2_ANIM_LOG"), NULL, 0)) {   /* TEST hook: one slot's frame */
             static int last = -1;
             if (f != last) { last = f; printf("TIANIM t=%.3f slot %#x frame %d of %d rate %d\n", g_sim.now / 1000.0, i, f, c3d_ti_scene.nfr[i], c3d_ti_scene.rate[i]); }
         }
     }
+    /* The original DOS scenery table's initial timestamp is -1. */
+    const long scenery_ticks = t + (g_tex_kind == 3);
     for (i = 0; i < GLR_SLOTS; i++) {
-        long st;
-        int f;
         if (g_scene.nfr[i] < 2 || g_scene.rate[i] <= 0 || g_scene.mode[i] == 0) continue;
-        st = t / g_scene.rate[i];
-        f = g_scene.mode[i] == 2 && st >= g_scene.nfr[i] ? 0 : (int)(st % g_scene.nfr[i]);
+        const int f = c3d_frame_at(scenery_ticks, g_scene.nfr[i], g_scene.rate[i], g_scene.mode[i]);
         glr_slot_frame(r, i, g_scene.fr[i][f]);
         if (getenv("MW2_ANIM_LOG") && i == (int)strtol(getenv("MW2_ANIM_LOG"), NULL, 0)) {   /* TEST hook: one slot's frame */
             static int last = -1;

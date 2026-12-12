@@ -29,7 +29,17 @@ typedef struct {
      * (owned); rate in ticks a frame (0: still), mode 0 still / 1 loop / 2 once */
     int      nfr[GLR_SLOTS], rate[GLR_SLOTS], mode[GLR_SLOTS];
     texture *fr[GLR_SLOTS][BWD_TEXMAP_FRAMES];
+    /* Original CEL IDs for the DOS Satellite View under the Titanium look. */
+    uint16_t dos_bank0[GLR_SLOTS], dos_cels[GLR_SLOTS][BWD_TEXMAP_FRAMES];
+    int      dos_frames[GLR_SLOTS], dos_rate[GLR_SLOTS], dos_mode[GLR_SLOTS];
 } c3d_scene;
+
+static int c3d_frame_at(long ticks, int frames, int rate, int mode)
+{
+    if (frames < 2 || rate <= 0 || mode == 0) return 0;
+    const long step = ticks / rate;
+    return mode == 2 && step >= frames ? 0 : (int)(step % frames);
+}
 
 /* Textures come from `texs`: the DOS archive's palette-indexed CELs (kind 3), or the Titanium archive's (kind 5, the
  * TITANIUM look; c3d_ti is then the same archive opened beside, its hits / misses counted for the tests) */
@@ -118,6 +128,7 @@ static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const
         if (bwd_mission_load(models, name, &bm) == 0) {
             static int order[1024];
             int no = c3d_include_order(&bm, order, 1024), oi;
+            const int dos_cel_type = ati != 3 && models != texs ? prj_find_type(models, "CEL") : -1;
             for (k = 0; k < bm.record_count; k++)
                 for (c = 0; c < bm.records[k].chunk_count; c++) {
                     const bwd_chunk *ch = &bm.records[k].chunks[c];
@@ -146,6 +157,15 @@ static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const
                 maps++;
                 for (i = 0; i < GLR_SLOTS; i++)
                     if (map.present[i]) {
+                        if (dos_cel_type >= 0) {
+                            s->dos_frames[i] = map.frames[i];
+                            s->dos_rate[i] = map.rate[i];
+                            s->dos_mode[i] = map.mode[i];
+                            for (int f = 0; f < map.frames[i]; f++) {
+                                const int cel = prj_find_id(models, dos_cel_type, map.frame[i][f]);
+                                s->dos_cels[i][f] = cel > 0 && cel <= UINT16_MAX ? (uint16_t)cel : 0;
+                            }
+                        }
                         texture *t = c3d_texture(texs, ati, map.name[i], 0);
                         int f;
                         if (!t) continue;
@@ -160,6 +180,10 @@ static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const
                     }
                 for (i = 0; i < GLR_SLOTS; i++)   /* bank 0: only the scrub bitmaps matter here (effects load their own) */
                     if (map.b0_present[i]) {
+                        if (dos_cel_type >= 0) {
+                            const int cel = prj_find_id(models, dos_cel_type, map.b0_name[i]);
+                            s->dos_bank0[i] = cel > 0 && cel <= UINT16_MAX ? (uint16_t)cel : 0;
+                        }
                         texture *t = c3d_texture(texs, ati, map.b0_name[i], 1);
                         if (!t) continue;
                         if (s->bank0[i]) { tex_free(s->bank0[i]); free(s->bank0[i]); }
