@@ -1928,7 +1928,6 @@ def collision_lods(rep, rnd, n):
     e = gblemu.Emu()
     load_target_geometry_tables(e)
     e.stub(0x37a80, ret=1)  # All representations can be loaded.
-    e.stub(0x39ec0, ret=0)  # The cockpit player uses representation 4 and does not compete.
     camera, player = e.alloc(0xc0), e.alloc(0x100)
     units = [e.alloc(0x100) for _ in range(24)]
     e.w32(0xa795c, camera)
@@ -1939,7 +1938,7 @@ def collision_lods(rep, rnd, n):
     calc = lib('msim').shim_collision_lods
     I3 = ctypes.c_int32 * 3
     calc.argtypes = (ctypes.c_int, ctypes.c_int32, I3, ctypes.POINTER(I3),
-                     ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_ubyte))
+                     ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_ubyte))
     calc.restype = None
     for case in range(n * 4):
         scale = rnd.choice((32768, 65536, 131072, 209715, rnd.randint(32768, 0x100000)))
@@ -1947,7 +1946,16 @@ def collision_lods(rep, rnd, n):
         e.w32(camera + 0xb8, scale)
         for axis, value in enumerate(point):
             e.w32(camera + 4 * axis, value)
-        count = rnd.randint(1, len(units))
+        satellite = case % 2 == 1
+        # The overhead draw at 0x11a68 temporarily sets view mode 6. The
+        # player enters the ranking and competes for the detailed hulls.
+        e.stub(0x39ec0, ret=6 if satellite else 0)
+        player_pos = I3(point[0] + rnd.randint(-600, 600), point[1] - rnd.randint(1200, 150000),
+                        point[2] + rnd.randint(-600, 600))
+        for axis, value in enumerate(player_pos):
+            e.w32(player + 0x50 + 4 * axis, value)
+        e.w32(player + 0x1c, 0xff)
+        count = rnd.randint(0, len(units))
         e.w32(0xa6658, count + 1)
         positions = (I3 * count)()
         dead = (ctypes.c_ubyte * count)()
@@ -1964,8 +1972,11 @@ def collision_lods(rep, rnd, n):
             e.w16(unit + 0x14, dead[i] * 2)
             e.w32(unit + 0x1c, 0xff)
         e.call(0x37fa0)
-        actual = (ctypes.c_ubyte * count)()
-        calc(count, scale, I3(*point), positions, dead, actual)
+        actual = (ctypes.c_ubyte * (count + 1))()
+        calc(count, scale, I3(*point), positions, dead, player_pos if satellite else None, actual)
+        want_player = e.r32(player + 0x1c)
+        rep.check(actual[count] == want_player,
+                  f'case {case}, satellite {satellite}, player {tuple(player_pos)}: DOS {want_player}, port {actual[count]}')
         for i, unit in enumerate(units[:count]):
             original = e.r32(unit + 0x1c)
             rep.check(actual[i] == original,

@@ -1781,7 +1781,10 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
     }
     satmap_view(g_sat, w, h, mw, aspect, (int32_t)lrintf(px), (int32_t)lrintf(pz), 100000 >> g_sat_i, zoom, g_lodq,
                 g_sat_hmin - 1000, g_sat_hmax - (g_sat_hmin - 1000));
-    {
+    if (g_sim.player_satellite && !g_sim.no_col_lod) {
+        for (k = 0; k < g_actor_count && k < 64; k++) lod[k] = msim_unit_repr(&g_sim, k);
+        lod[64] = g_sim.player_sat_repr;
+    } else {
         const float cam[3] = {px, (float)(100000 >> g_sat_i), pz};
         sat_lods(cam, dos_lod_scale(w, camera_zoom), lod);
     }
@@ -7832,7 +7835,10 @@ int main(int argc, char **argv)
             /* cockpit: 90 degrees horizontal at 4:3 = 73.74 vertical (DOS, measured against the same scene); chase: 40 */
             if (g_world) v.vfov = g_cockpit ? 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_zoom) * 180.0f / 3.14159265f : 40.0f;   /* zoom_factor narrows the cockpit view */
             if (g_world && g_sim_ok && g_pl_ok && g_pilot) camera_modes(&v, !g_mm_depth && !g_paused);
-            if (g_sim_ok && v.free_cam && (frame_ms > 0 || !g_sim.cam_ok)) {
+            const int satellite = g_satmap && g_sim_kind == 3;
+            const int changed_satellite = satellite != g_sim.player_satellite ||
+                                          (satellite && g_sim.cam_eye[1] != (float)(100000 >> g_sat_i));
+            if (g_sim_ok && v.free_cam && (frame_ms > 0 || !g_sim.cam_ok || changed_satellite)) {
                 int width, height;
                 SDL_GetWindowSizeInPixels(win, &width, &height);
                 if (g_render_w) { width = g_render_w; height = g_render_h; }
@@ -7852,7 +7858,7 @@ int main(int argc, char **argv)
                     /* The normal view projects after its detail pass. The map
                      * projects first and relinks with its new scale (0x11a68). */
                     const float current = g_satmap && g_sim_kind == 3 ? dos_lod_scale(width, zoom) : scale;
-                    msim_view_lods(&g_sim, eye, g_satmap ? current : g_sim_b8 > 0 ? g_sim_b8 : scale);
+                    msim_view_lods(&g_sim, eye, g_satmap ? current : g_sim_b8 > 0 ? g_sim_b8 : scale, satellite);
                     g_sim_b8 = scale;
                 }
             }

@@ -9,6 +9,9 @@ static unsigned dos_roll(void *context, unsigned limit);
 static void ams_burst(void *context, const combat_unit *unit, const combat_weapon *weapon);
 static void on_location_lost(void *context, const combat_unit *unit, int location);
 static mech3d *player_hull(msim *s);
+static int player_hull_repr(const msim *s);
+static int player_view_repr(const msim *s);
+static const mech3d *player_repr_model(const msim *s, int repr);
 static int pose_unit_lod(msim *s, int actor, int repr);
 static int32_t sim_ticks(const msim *s);
 static int32_t target_fire_deadline(msim *s);
@@ -615,6 +618,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     pl_rec = s->player_skel;
     if (mech3d_load(a, s->player_skel, 0, &s->pl_mech) == 0 || (pl_rec = "TIMBRWLF", mech3d_load(a, pl_rec, 0, &s->pl_mech) == 0)) {
         s->pl_mech_ok = 1;
+        snprintf(s->player_model_skel, sizeof s->player_model_skel, "%s", pl_rec);
         mech3d_hit_weights(&s->pl_mech, s->player_unit.hit_w);
         /* in the cockpit view the player's object is switched to level of detail 4 (0x100267d0: camera mode 0,
          * 0x1002df50) and the swap (0x10026330 -> 0x10026430) takes the old pieces out of the collision list and
@@ -674,8 +678,8 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     s->minds = calloc((size_t)(count ? count : 1), sizeof *s->minds);
     s->arch = a;
     s->col_repr = calloc((size_t)(count ? count : 1), 1);
-    s->col_lod = calloc((size_t)(count ? count : 1), sizeof *s->col_lod);
-    s->col_lod_ok = calloc((size_t)(count ? count : 1), sizeof *s->col_lod_ok);
+    s->col_lod = calloc((size_t)count + 1, sizeof *s->col_lod);
+    s->col_lod_ok = calloc((size_t)count + 1, sizeof *s->col_lod_ok);
     s->no_col_lod = getenv("MW2_NO_COL_LOD") != NULL || getenv("MW2_NO_LOD") != NULL;   /* TEST ONLY */
     s->cmd = calloc((size_t)(count ? count : 1), sizeof *s->cmd);
     s->cmd_target = calloc((size_t)(count ? count : 1), sizeof *s->cmd_target);
@@ -1834,8 +1838,7 @@ void msim_follow_effect(const msim *s, int follow, int node, float pos[3])
 {
     if (follow < -1 || follow >= s->actor_count) return;
     if (node >= 0) {
-        const mech3d *model = follow >= 0 ? &s->actors[follow].mech :
-                              s->player_cockpit && s->pl_pit_ok ? &s->pl_pit : &s->pl_mech;
+        const mech3d *model = follow >= 0 ? &s->actors[follow].mech : player_repr_model(s, player_view_repr(s));
         for (int i = 0; i < model->part_count; i++) {
             const mech3d_part *part = &model->parts[i];
             if (part->node != node || part->hidden) continue;
@@ -1963,7 +1966,7 @@ static int init_detach_tree(struct detach_tree *tree, msim *s, int unit)
         if (s->player_unit.destroyed && !s->player_unit.intact_out && s->pl_wreck_ok) {
             pose_hull(&s->pl_wreck, &s->pl_mech);
             repr = 1;
-        } else repr = s->pl_pit_ok && s->player_cockpit ? 4 : 0;
+        } else repr = player_hull_repr(s);
     } else {
         repr = msim_unit_repr(s, unit);
         if (s->units[unit].destroyed && !s->units[unit].intact_out) {
@@ -3463,9 +3466,9 @@ void msim_free(msim *s)
     if (s->pl_mech_ok) mech3d_free(&s->pl_mech);
     if (s->pl_pit_ok) mech3d_free(&s->pl_pit);
     mech3d_free(&s->pl_wreck);
-    if (s->col_lod) {
+    if (s->col_lod && s->col_lod_ok) {
         int k, r;
-        for (k = 0; k < s->actor_count; k++) for (r = 0; r < 3; r++) if (s->col_lod_ok[k][r] == 1) mech3d_free(&s->col_lod[k][r]);
+        for (k = 0; k <= s->actor_count; k++) for (r = 0; r < 3; r++) if (s->col_lod_ok[k][r] == 1) mech3d_free(&s->col_lod[k][r]);
     }
     free(s->col_lod); s->col_lod = NULL; free(s->col_lod_ok); s->col_lod_ok = NULL; free(s->col_repr); s->col_repr = NULL;
     s->pl_pit_ok = 0;
@@ -3580,11 +3583,30 @@ static int lock_min(int w) { return w >= 0 && w < 35 ? sim_weapons[w].field3c : 
 #define LOCK_MIN_OF(w) lock_min(w)
 static void car_inc(msim *s, int off);
 
-/* the player's collision pieces: the cockpit set while the view is the cockpit (see msim_init), else the full model */
+static int player_view_repr(const msim *s)
+{
+    if (s->player_satellite) return s->player_sat_repr;
+    return s->pl_pit_ok && s->player_cockpit ? 4 : 0;
+}
+
+static int player_hull_repr(const msim *s)
+{
+    if (s->player_unit.destroyed && !s->player_unit.intact_out && s->pl_wreck_ok) return 1;
+    return player_view_repr(s);
+}
+
+static const mech3d *player_repr_model(const msim *s, int repr)
+{
+    if (repr == 4) return &s->pl_pit;
+    if (repr == 1) return &s->pl_wreck;
+    if ((repr == 2 || repr == 3) && s->col_lod) return &s->col_lod[s->actor_count][repr - 1];
+    return &s->pl_mech;
+}
+
+/* The previous DOS overhead draw installs the exterior hull used by the next ray pass. */
 static mech3d *player_hull(msim *s)
 {
-    if (s->player_unit.destroyed && !s->player_unit.intact_out && s->pl_wreck_ok) return &s->pl_wreck;
-    return s->pl_pit_ok && s->player_cockpit ? &s->pl_pit : &s->pl_mech;
+    return (mech3d *)player_repr_model(s, player_hull_repr(s));
 }
 /* an actor's pieces in the collision list: those of the representation it is drawn at (3Dfx 0x100267d0 picks it each frame,
  * 0x10026330 -> 0x10026430 swaps the node objects: 0x10029a00 takes the old pieces out of the list, 0x1000db80 /
@@ -3602,28 +3624,31 @@ const mech3d *msim_unit_hull(const msim *s, int k)
 const mech3d *msim_debris_model(const msim *s, const msim_debris *d)
 {
     const int r = d->repr, k = d->actor;
-    if (k < 0) {
-        if (r == 4) return &s->pl_pit;
-        if (r == 1) return &s->pl_wreck;
-        return &s->pl_mech;
-    }
+    if (k < 0) return player_repr_model(s, r);
     return r > 0 ? &s->col_lod[k][r - 1] : &s->actors[k].mech;
 }
 
 static int pose_unit_lod(msim *s, int k, int r)
 {
     if (!s->col_lod || !s->col_lod_ok) return 0;
-    const world_actor *ac = &s->actors[k];
+    const int slot = k < 0 ? s->actor_count : k;
+    const mech3d *base = k < 0 ? &s->pl_mech : &s->actors[k].mech;
+    const char *record = k < 0 ? s->player_model_skel : s->actors[k].skel;
     for (; r > 0; r--) {
-        mech3d *m = &s->col_lod[k][r - 1];
-        unsigned char *loaded = &s->col_lod_ok[k][r - 1];
+        if (k < 0 && r == 1) {
+            if (!s->pl_wreck_ok) continue;
+            pose_hull(&s->pl_wreck, base);
+            break;
+        }
+        mech3d *m = &s->col_lod[slot][r - 1];
+        unsigned char *loaded = &s->col_lod_ok[slot][r - 1];
         if (!*loaded && s->arch) {
-            *loaded = mech3d_load(s->arch, ac->skel, r, m) == 0 && m->part_count > 0 ? 1 : 2;
-            if (*loaded == 1) mech3d_use_skeleton(m, &ac->mech);
+            *loaded = mech3d_load(s->arch, record, r, m) == 0 && m->part_count > 0 ? 1 : 2;
+            if (*loaded == 1) mech3d_use_skeleton(m, base);
             else mech3d_free(m);
         }
         if (*loaded == 1) {
-            pose_hull(m, &ac->mech);
+            pose_hull(m, base);
             break;
         }
     }
@@ -3641,7 +3666,8 @@ static const mech3d *shot_unit_hull(msim *s, int unit)
 static void collision_lods(msim *s)
 {
     const int n = s->actor_count;
-    if (!s->col_repr || n <= 0) return;
+    const int first = s->player_satellite ? -1 : 0;
+    if ((n > 0 && !s->col_repr) || n <= first) return;
     const int32_t scale = s->cam_ok && s->cam_a0 > 0 ? (int32_t)lrintf(s->cam_a0 * 65536.0f) : 131072;
     const int32_t t0 = (int32_t)(((int64_t)scale * 3600 + 32768) >> 16);
     const int32_t t1 = (int32_t)(((int64_t)scale * 8500 + 32768) >> 16);
@@ -3650,18 +3676,20 @@ static void collision_lods(msim *s)
     const int32_t cx = (int32_t)lrintf(eye ? eye[0] : s->player[0]);
     const int32_t cy = (int32_t)lrintf(eye ? eye[1] : msim_unit_centre_y(s, -1));
     const int32_t cz = (int32_t)lrintf(eye ? eye[2] : s->player[2]);
-    int n1 = -1, n2 = -1, n3 = -1, cnt = 0;
+    const int unranked = -2;
+    int n1 = unranked, n2 = unranked, n3 = unranked, cnt = 0;
     int32_t hmin = t0;
-    for (int k = 0; k < n; k++) {
-        if (s->armed[k] && s->units[k].destroyed && !s->units[k].intact_out) {
-            s->col_repr[k] = 1;
+    for (int k = first; k < n; k++) {
+        unsigned char *repr = k < 0 ? &s->player_sat_repr : &s->col_repr[k];
+        if (k >= 0 && s->armed[k] && s->units[k].destroyed && !s->units[k].intact_out) {
+            *repr = 1;
             continue;
         }
         if (s->no_col_lod) {
-            s->col_repr[k] = 0;
+            *repr = 0;
             continue;
         }
-        const int32_t *pos = s->actors[k].mech.origin;
+        const int32_t *pos = k < 0 ? s->pl_mech.origin : s->actors[k].mech.origin;
         int32_t geometry[4];
         msim_target_geometry(pos[0] - cx, 0, pos[2] - cz, geometry);
         if (geometry[2] < hmin) {
@@ -3670,28 +3698,32 @@ static void collision_lods(msim *s)
             n2 = n1;
             n1 = k;
         }
-        s->col_repr[k] = 0xfe;
+        *repr = 0xfe;
     }
-    for (int k = 0; k < n; k++) {
-        if (s->col_repr[k] != 0xfe) continue;
-        const int32_t *pos = s->actors[k].mech.origin;
+    for (int k = first; k < n; k++) {
+        unsigned char *repr = k < 0 ? &s->player_sat_repr : &s->col_repr[k];
+        if (*repr != 0xfe) continue;
+        const int32_t *pos = k < 0 ? s->pl_mech.origin : s->actors[k].mech.origin;
         int32_t geometry[4];
         msim_target_geometry(pos[0] - cx, (int32_t)lrintf(msim_unit_centre_y(s, k)) - cy, pos[2] - cz, geometry);
         const int32_t distance = geometry[3];
-        if (k == n1 && distance < t0) s->col_repr[k] = 0;
-        else if (k == n2 || (k == n3 && distance < t1) || ((n2 < 0 || n3 < 0) && distance < t1 && cnt < 3)) {
-            s->col_repr[k] = 1;
+        if (k == n1 && distance < t0) *repr = 0;
+        else if (k == n2 || (k == n3 && distance < t1) || ((n2 == unranked || n3 == unranked) && distance < t1 && cnt < 3)) {
+            *repr = 1;
             cnt++;
-        } else s->col_repr[k] = distance >= t2 ? 3 : 2;
+        } else *repr = distance >= t2 ? 3 : 2;
     }
-    for (int k = 0; k < n && s->col_lod; k++)
-        s->col_repr[k] = (unsigned char)pose_unit_lod(s, k, s->col_repr[k]);
+    for (int k = first; k < n && s->col_lod && s->col_lod_ok; k++) {
+        unsigned char *repr = k < 0 ? &s->player_sat_repr : &s->col_repr[k];
+        *repr = (unsigned char)pose_unit_lod(s, k, *repr);
+    }
 }
-void msim_view_lods(msim *s, const float eye[3], float scale)
+void msim_view_lods(msim *s, const float eye[3], float scale, int satellite)
 {
     memcpy(s->cam_eye, eye, sizeof s->cam_eye);
     s->cam_a0 = scale;
     s->cam_ok = 1;
+    s->player_satellite = satellite && s->pl_mech_ok && !s->player_unit.destroyed;
     collision_lods(s);
 }
 
@@ -7209,7 +7241,10 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
             int q;
             if (k == self) continue;
             unsigned fly;
-            if (k < 0) { if (!s->pl_mech_ok || msim_wreck_scattered(s, k)) continue; mq = s->pl_pit_ok && s->player_cockpit ? &s->pl_pit : &s->pl_mech; }
+            if (k < 0) {
+                if (!s->pl_mech_ok || msim_wreck_scattered(s, k)) continue;
+                mq = player_repr_model(s, player_view_repr(s));
+            }
             else { if (s->scattered && s->scattered[k]) continue; mq = msim_unit_hull(s, k); }   /* blown apart: out of the list (0x20d60) */
             fly = s->fly_seen ? s->fly_seen[k + 1] : 0;   /* blown-off locations' pieces have left the list (0x10015be0 / 0x2c280) */
             for (q = 0; q < mq->part_count; q++) {
