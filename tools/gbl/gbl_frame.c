@@ -1084,7 +1084,7 @@ static void gbl_combat_variables(void)
  * the defaults merged, then the editor); ABORT (0, 444); the legend centred on 320 at 250 / 272 / 294.
  * FUN_00021d80 (ACCEPT, ACCEPT CONFIG AND EXIT): INPUT.MAP generated (FUN_00020b40; past the sim's limits "Error: Sim can
  * not|handle that many controls.#Ok" and nothing changes), input.map -> input.bak, the new one in; the configuration
- * saved as GIDDI\CONFIG<custom number>.CPC (FUN_000214a0(0)); "Cockpit Control Configured.#Ok". DOSBox: twelve runs of
+ * saved as GIDDI\CONFIG00.CPC (FUN_000214a0(0)); "Cockpit Control Configured.#Ok". DOSBox: twelve runs of
  * the original (tests/gbl/cockpit/), the port's INPUT.MAP and CONFIG00.CPC identical (make check: test_cockpitcfg).
  *
  * The editor (table 0x7b8e4): lines; GAME CONTROLS (175, 110) grey, the page name (285, 110) grey ("Page One" .. "Page
@@ -1117,15 +1117,26 @@ static cc_drivers g_ccdv;
 static cc_config g_cccfg;
 static int g_ccsel[CC_MAXDEV], g_cccustom, g_ccshown, g_ccdirty;
 
-static const char *gbl_cc_giddi(void) { static char p[1100]; snprintf(p, sizeof p, "%s", gpath("GIDDI")); return p; }
-static void gbl_cc_cpc_path(int n, char *p, size_t cap)   /* giddi\config%02d.cpc, in the case the folder has it */
+static const char *gbl_cc_giddi(void)
 {
-    FILE *f;
-    snprintf(p, cap, "%s/CONFIG%02d.CPC", gbl_cc_giddi(), n);
-    if ((f = fopen(p, "rb"))) { fclose(f); return; }
-    snprintf(p, cap, "%s/config%02d.cpc", gbl_cc_giddi(), n);
-    if ((f = fopen(p, "rb"))) { fclose(f); return; }
-    snprintf(p, cap, "%s/CONFIG%02d.CPC", gbl_cc_giddi(), n);
+    static char path[1100];
+    if (dp_resolve("GIDDI/KEYBOARD.DLL", path, sizeof path) == 0)
+        *strrchr(path, '/') = 0;   /* The writable GIDDI overlay may contain only CPC files. */
+    else snprintf(path, sizeof path, "%s", gpath("GIDDI"));
+    return path;
+}
+
+static int gbl_cc_cpc_path(int n, char *path, size_t cap, int write)
+{
+    char file[24], dir[1100];
+    snprintf(file, sizeof file, "GIDDI/CONFIG%02d.CPC", n);
+    if (!write) return dp_resolve(file, path, cap);
+    if (dp_resolve_in(g_dir, file, path, cap) == 0) return 0;
+    if (dp_resolve_in(g_dir, "GIDDI", dir, sizeof dir) != 0) {
+        if (snprintf(dir, sizeof dir, "%s/GIDDI", g_dir) >= (int)sizeof dir) return -1;
+        if (mkdir(dir, 0755) != 0 && dp_resolve_in(g_dir, "GIDDI", dir, sizeof dir) != 0) return -1;
+    }
+    return snprintf(path, cap, "%s/%s", dir, file + 6) < (int)cap ? 0 : -1;
 }
 static int gbl_cc_count(void) { int k, n = 0; for (k = 0; k < CC_MAXDEV; k++) n += g_ccsel[k] != 0; return n; }
 /* FUN_00020ee0 (+ the shown driver: the last binding's device) */
@@ -1141,8 +1152,10 @@ static void gbl_cc_load(int n)
     char p[1200];
     cc_config c;
     g_cccustom = n;
-    gbl_cc_cpc_path(n, p, sizeof p);
-    if (cc_load(&c, p, &g_ccdv) == 0) { g_cccfg = c; gbl_cc_select(); }
+    if (gbl_cc_cpc_path(n, p, sizeof p, 0) == 0 && cc_load(&c, p, &g_ccdv) == 0) {
+        g_cccfg = c;
+        gbl_cc_select();
+    }
 }
 
 static void gbl_cc_warn_conflict(void)
@@ -1163,17 +1176,29 @@ static int gbl_cc_write(void)
     char path[1100], bak[1100], p[1200];
     FILE *f;
     if (!n) { gbl_frame_dialog("Error: Sim can not|handle that many controls.#Ok", 0); return -1; }
-    snprintf(path, sizeof path, "%s/INPUT.MAP", g_dir);
-    snprintf(bak, sizeof bak, "%s/INPUT.BAK", g_dir);
-    remove(bak);
-    rename(path, bak);                               /* input.map -> input.bak, as the original */
-    if (!(f = fopen(path, "wb")) || fwrite(out, 1, n, f) != n) { if (f) fclose(f); rename(bak, path); return -1; }
-    fclose(f);
-    gbl_cc_cpc_path(g_cccustom, p, sizeof p);
-    cc_save(&g_cccfg, p, &g_ccdv);
+    if (gbl_cc_cpc_path(0, p, sizeof p, 1) != 0) goto save_error;
+    const int have_map = dp_resolve_in(g_dir, "INPUT.MAP", path, sizeof path) == 0;
+    if (!have_map) snprintf(path, sizeof path, "%s/INPUT.MAP", g_dir);
+    if (dp_resolve_in(g_dir, "INPUT.BAK", bak, sizeof bak) != 0) snprintf(bak, sizeof bak, "%s/INPUT.BAK", g_dir);
+    if (have_map) {
+        remove(bak);
+        if (rename(path, bak) != 0) goto save_error;
+    }
+    f = fopen(path, "wb");
+    if (!f) goto restore_map;
+    const int wrote_map = fwrite(out, 1, n, f) == n;
+    if (fclose(f) != 0 || !wrote_map || cc_save(&g_cccfg, p, &g_ccdv) != 0) {
+        remove(path);
+        goto restore_map;
+    }
     gbl_cc_warn_conflict();
     gbl_frame_dialog("Cockpit Control Configured.#Ok", 0);
     return 0;
+restore_map:
+    if (have_map) rename(bak, path);
+save_error:
+    gbl_frame_dialog("Error saving configuration.#Ok", 0);
+    return -1;
 }
 
 /* the editor's hit test on a widget (FUN_00034320) */
@@ -1349,16 +1374,15 @@ static void gbl_cc_editor(void)
                     memset(g_cccfg.name, 0, sizeof g_cccfg.name);   /* (sprintf: the bytes after it stay - ASSUMED cleared) */
                     snprintf(g_cccfg.name, sizeof g_cccfg.name, "Custom Config #%d", k + 1);
                 }
-                gbl_cc_cpc_path(k + 1, p, sizeof p);
-                if (cc_save(&g_cccfg, p, &g_ccdv) == 0) {
+                if (gbl_cc_cpc_path(k + 1, p, sizeof p, 1) == 0 && cc_save(&g_cccfg, p, &g_ccdv) == 0) {
                     snprintf(m, sizeof m, "Configuration %d Saved.#Ok", k + 1);
                     gbl_frame_dialog(m, 0);
                     gbl_cc_warn_conflict();
-                }
+                } else gbl_frame_dialog("Error saving configuration.#Ok", 0);
             }
         }
         if (gbl_cc_in(mx, my, 0, 418, gtext_w(GF_DEFAULT, "RESET DEFAULTS"))) cc_merge_defaults(&g_cccfg, gbl_cc_giddi(), &g_ccdv, g_ccsel);
-        else if (gbl_cc_in(mx, my, 0, 440, gtext_w(GF_DEFAULT, "ACCEPT CONFIG AND EXIT"))) { gbl_cc_write(); done = 1; }
+        else if (gbl_cc_in(mx, my, 0, 440, gtext_w(GF_DEFAULT, "ACCEPT CONFIG AND EXIT"))) done = gbl_cc_write() == 0;
         else if (gbl_cc_in(mx, my, 0, 462, gtext_w(GF_DEFAULT, "ABORT"))) done = 1;
     }
 }
