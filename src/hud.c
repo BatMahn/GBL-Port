@@ -113,6 +113,55 @@ static uint32_t *scale3x(const uint32_t *in, int aw, int ah)
     return out;
 }
 
+/* Each sum occupies twelve bits, enough for nine 8-bit channels. The top
+ * field counts the contributors, including opaque black. */
+static uint64_t bleed_texel(const uint8_t *p, int propagate)
+{
+    if (p[3] != 255 && !(propagate && (p[0] | p[1] | p[2]))) return 0;
+    return (UINT64_C(1) << 36) | ((uint64_t)p[2] << 24) |
+           ((uint64_t)p[1] << 12) | p[0];
+}
+
+static uint64_t bleed_column(const uint8_t *rgba, size_t stride, int y, int height, int propagate)
+{
+    uint64_t sum = bleed_texel(rgba, propagate);
+    if (y > 0) sum += bleed_texel(rgba - stride, propagate);
+    if (y + 1 < height) sum += bleed_texel(rgba + stride, propagate);
+    return sum;
+}
+
+static void bleed_sprite(uint8_t *rgba, int width, int height, int propagate)
+{
+    const size_t stride = (size_t)width * 4;
+    for (int y = 0; y < height; y++) {
+        uint8_t *row = rgba + (size_t)y * stride;
+        for (int x = 0; x < width;) {
+            uint8_t *p = row + (size_t)x * 4;
+            if (p[3] == 255 || (propagate && (p[0] | p[1] | p[2]))) {
+                x++;
+                continue;
+            }
+            uint64_t left = x > 0 ? bleed_column(p - 4, stride, y, height, propagate) : 0;
+            uint64_t centre = bleed_column(p, stride, y, height, propagate);
+            do {
+                const uint64_t right = x + 1 < width ? bleed_column(p + 4, stride, y, height, propagate) : 0;
+                const uint64_t sum = left + centre + right;
+                const unsigned n = (unsigned)(sum >> 36);
+                if (n != 0) {
+                    for (int channel = 0; channel < 3; channel++)
+                        p[channel] = (uint8_t)((unsigned)((sum >> (12 * channel)) & 4095u) / n);
+                    /* The second pass can now see the RGB of this transparent texel. */
+                    if (propagate) centre += bleed_texel(p, propagate);
+                }
+                left = centre;
+                centre = right;
+                x++;
+                p += 4;
+            } while (x < width && p[3] != 255 && !(propagate && (p[0] | p[1] | p[2])));
+        }
+    }
+}
+
 /* the sprite's indices through the current palette into texture `tex` (the Scale3x upscale, see bind_sprite) */
 static void upload_sprite(const hud *h, const uint8_t *pix, const uint8_t *mask, int w, int hg, int from, int to, unsigned tex)
 {
@@ -132,24 +181,9 @@ static void upload_sprite(const hud *h, const uint8_t *pix, const uint8_t *mask,
         up = (uint8_t *)scale3x((const uint32_t *)rgba, w, hg);
         if (up) { free(rgba); rgba = up; tw = w * 3; th = hg * 3; }
     }
-    {   /* bleed colour into transparent texels so bilinear edges don't darken (alpha stays 0) */
-        int x, y, pass;
-        for (pass = 0; pass < 2; pass++)
-            for (y = 0; y < th; y++)
-                for (x = 0; x < tw; x++) {
-                    uint8_t *t = rgba + ((size_t)y * (size_t)tw + (size_t)x) * 4;
-                    int dx, dy, n = 0, acc[3] = {0, 0, 0};
-                    if (t[3] == 255 || (pass == 1 && (t[0] | t[1] | t[2]))) continue;
-                    for (dy = -1; dy <= 1; dy++)
-                        for (dx = -1; dx <= 1; dx++) {
-                            const uint8_t *q;
-                            if (x + dx < 0 || y + dy < 0 || x + dx >= tw || y + dy >= th) continue;
-                            q = rgba + ((size_t)(y + dy) * (size_t)tw + (size_t)(x + dx)) * 4;
-                            if (q[3] == 255 || (pass == 1 && (q[0] | q[1] | q[2]))) { acc[0] += q[0]; acc[1] += q[1]; acc[2] += q[2]; n++; }
-                        }
-                    if (n) { t[0] = (uint8_t)(acc[0] / n); t[1] = (uint8_t)(acc[1] / n); t[2] = (uint8_t)(acc[2] / n); }
-                }
-    }
+    /* Bleed RGB into transparent texels to preserve the filtered edges. */
+    bleed_sprite(rgba, tw, th, 0);
+    bleed_sprite(rgba, tw, th, 1);
     rb_tex_image(tex, tw, th, rgba, 0);
     free(rgba);
 }
