@@ -3032,12 +3032,23 @@ static int nav_step(int cur, int dir)
     }
     return -1;
 }
+
+static void player_cancel_autopilot(void)
+{
+    g_autopilot = 0;
+    if (g_ap_avoiding) g_throttle = g_ap_saved_thr;
+    hud_message_v2("Autopilot disengaged.", 65, 84);
+}
+
 /* GBL 0x24fc0 reads the position and heading after the movement pass. */
 static int32_t player_nav_drive(int32_t now, float feet)
 {
     int nav = g_nav_sel >= 0 && g_nav_sel < g_sim.nav_count && g_nav_sel < 256 ? g_nav_sel : -1;
     if (nav < 0) {
-        for (nav = 0; nav < g_sim.nav_count && nav < 256 && (g_nav_seen[nav] || !g_sim.navs[nav].selectable); nav++) {}
+        /* GBL 0x24ff3 replaces the targeting selection, also clearing it when every nav is visited. */
+        g_tgt_sel = g_tgt_thing = -1;
+        g_tgt_any = 0;
+        for (nav = 0; nav < g_sim.nav_count && nav < 256 && (g_sim.navs[nav].visited || !g_sim.navs[nav].selectable); nav++) {}
         if (nav >= g_sim.nav_count || nav >= 256) return g_ap_turn;
         g_nav_sel = nav;
     }
@@ -6638,7 +6649,11 @@ int main(int argc, char **argv)
                     }
                     /* one selector (+0xdc): a unit or thing taken - or none left by Ctrl+t / a cycle that found nothing -
                      * replaces a selected nav point (q taking nothing and e finding nothing leave it) */
-                    if (A("RESET_TARGETTING") || (A("TARGET_AT_RETICLE") ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1)) g_nav_sel = -1;
+                    if (A("RESET_TARGETTING") || (A("TARGET_AT_RETICLE") ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1)) {
+                        g_nav_sel = -1;
+                        /* GBL 0x2a3d1 / 0x2ae7a: selecting a combat target requests manual disengagement. */
+                        if (g_autopilot && (g_tgt_sel >= 0 || g_tgt_thing >= 0)) player_cancel_autopilot();
+                    }
                 }
                 else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT")) && g_sim.nav_count > 0) {
                     /* nothing selected yet (the player's selector +0xdc = 0x1000 at the mission load, 0x100235e0
@@ -6668,9 +6683,8 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && (A("SHUTDOWN_MECH") || A("STARTUP_MECH")) && g_pilot)
                     msim_player_toggle_power(&g_sim);
                 else if (g_world && g_sim_ok && A("TOGGLE_AUTOPILOT") && g_pilot) {
-                    g_autopilot = !g_autopilot;   /* 0x1001a4b5: toggles whether or not there is a nav (none: no steering) */
-                    if (!g_autopilot && g_ap_avoiding) g_throttle = g_ap_saved_thr;
-                    hud_message_v2(g_autopilot ? "Autopilot engaged." : "Autopilot disengaged.", 65, g_autopilot ? 80 : 84);
+                    if (g_autopilot) player_cancel_autopilot();
+                    else { g_autopilot = 1; hud_message_v2("Autopilot engaged.", 65, 80); }
                 }
                 else if (g_world && (A("INFRARED") || A("ENHANCED_VISION")) && g_pilot) {
                     vision_toggle(A("INFRARED") ? VISION_AMPLIFY : VISION_ENHANCE, 0);
@@ -7111,11 +7125,8 @@ int main(int argc, char **argv)
                     int prp = 0;
                     float axp = g_im_ok && g_im_dev.pad ? im_axis(&g_im, "legs_pan_delta", ks, 4, &prp) : 0;
                     if (prp && fabsf(axp) >= 1e-7f) { prt = 1; axt = axp; }
-                    if (g_autopilot && !offline && (H("legs_pan_minus") || H("legs_pan_plus") || (prt && fabsf(axt) >= 1e-7f) || g_feet_to_torso)) {
-                        g_autopilot = 0;
-                        if (g_ap_avoiding) g_throttle = g_ap_saved_thr;
-                        hud_message_v2("Autopilot disengaged.", 65, 84);
-                    }
+                    if (g_autopilot && !offline && (H("legs_pan_minus") || H("legs_pan_plus") || (prt && fabsf(axt) >= 1e-7f) || g_feet_to_torso))
+                        player_cancel_autopilot();
                 }
                 if (!g_autopilot) {   /* 0x1001a180: autopilot off -> input +0xc = the pilot's +0x10. +0x17a is written only by
                                        * the autopilot (0x24ca0) and the unit record comes from a pool, not cleared: its value

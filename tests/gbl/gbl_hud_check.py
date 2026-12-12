@@ -51,7 +51,7 @@ def userstar(path, skel, mek, bwd_id, mek_id):
 def run(inst, extra, titanium=None, scene='BASSSCN1', startup=False):
     e = {k: v for k, v in os.environ.items() if not k.startswith('MW2_')}
     e.update({'MW2_INSTALL_DIR': inst, 'MW2_CD_DIR': os.path.join(GAME, 'cd'), 'MW2_CD_DATA': 'GBL',
-              'MW2_EDITION': 'dos', 'SDL_VIDEODRIVER': 'offscreen', 'SDL_AUDIODRIVER': 'dummy',
+              'MW2_EDITION': 'dos', 'SDL_VIDEODRIVER': 'offscreen', 'SDL_AUDIO_DRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy',
               'MW2_SIZE': '640x480', 'MW2_AUTOPILOT': '1.5,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm')})
     if not startup:
         e['MW2_NO_STARTUP'] = '1'
@@ -149,6 +149,20 @@ def main():
     os.remove(os.path.join(inst, 'USERSTAR.BWD'))
     os.remove(os.path.join(inst, 'INPUT.MAP'))
     os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), os.path.join(inst, 'INPUT.MAP'))
+    out = run(inst, {
+        'MW2_AUTOPILOT': '2.45,0,-999,0,%s,1' % os.path.join(work, 'autopilot.ppm'),
+        'MW2_KEYS': '0.9:t,1.2:a,2:t', 'MW2_STATE_DUMP': '/0.05',
+        'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    }, scene='MAROSCN1')
+    states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
+    selections = [next((state for state in states if float(state['t']) >= t), {}) for t in (1.05, 1.5, 2.2)]
+    first, flying, final = selections
+    check('autopilot and combat targeting share one selector',
+          first.get('autopilot') == '0' and int(first.get('tgt', '-1')) >= 0 and
+          flying.get('autopilot') == '1' and int(flying.get('nav', '-1')) >= 0 and
+          flying.get('tgt') == '-1' and flying.get('thing') == '-1' and
+          final.get('autopilot') == '0' and final.get('nav') == '-1' and int(final.get('tgt', '-1')) >= 0,
+          str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in selections]))
     out = run(inst, {
         'MW2_TEST_TARGET': '0', 'MW2_TEST_PASSIVE': '1',
         'MW2_KEYS': '0.1:f8,0.25:f5,0.5:f4,0.85:ctrl+z,1.06:shift+2,1.1:backslash',
