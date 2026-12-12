@@ -6,12 +6,12 @@
  * references are in range). Each object:
  *
  *   0x00  "WTBO"
- *   0x04  u32 ?
+ *   0x04  u32 checksum
  *   0x08  char name[16]   each byte negated, e.g. "tw1_hips"
  *   0x18  u16 vertex_count
  *   0x1A  u16 polygon_count
- *   0x1C  u16 flags       low bits ?, 0x1000 / 0x2000 seen on multi-object
- *                         records (meaning unconfirmed)
+ *   0x1C  u16 flags       DOS 0x1000 starts meshes with distance selectors;
+ *                         0x2000 instead starts separate attachment nodes.
  *   0x1E  u16 ?
  *   0x20  vertex_count x { i32 x, i32 y, i32 z, u16 a, u16 b }   (a, b: unknown)
  *   then  polygon_count records, FIXED size by vertex count (this is how the
@@ -60,9 +60,7 @@ typedef struct {
 typedef struct {
     char        name[17];
     uint16_t    flags;
-    uint32_t    lod;       /* DOS layout: the u32 at +4 - the object's level-of-detail distance (cm x the view's +0xb8 scale):
-                            * a record's objects are its levels of detail, the walk (GBL 0x3d830) takes the next one while
-                            * this one's distance is reached (ASSUMED: the +4 word is the level record's [0]) */
+    int32_t     dos_lod;   /* numeric name suffix for a DOS LOD mesh, -1 otherwise */
     wtb_vertex *verts;
     int         vert_count;
     wtb_poly   *polys;
@@ -78,5 +76,11 @@ typedef struct {
 /* Parse a POLY payload. Returns 0 on success, -1 if malformed. */
 int  wtb_parse(const uint8_t *data, size_t len, wtb_model *out);
 void wtb_free(wtb_model *m);
+
+/* File-order indices for an object's first and distance-selected DOS meshes.
+ * GBL 0x38da0 sorts by selector; 0x3d830 compares rounded selector * 16.16
+ * view scale to depth (cm). A first selector of zero locks to that mesh. */
+int wtb_dos_lod_first(const wtb_model *model);
+int wtb_dos_lod_at(const wtb_model *model, int first, int32_t depth, int64_t scale);
 
 #endif

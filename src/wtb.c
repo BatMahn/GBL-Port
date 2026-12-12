@@ -37,7 +37,7 @@ static int parse_object(const uint8_t *d, size_t len, size_t *off, wtb_object *o
     o->vert_count = rd16(d + p + 0x18);
     o->poly_count = rd16(d + p + 0x1A);
     o->flags = rd16(d + p + 0x1C);
-    o->lod = rd32(d + p + 4);
+    o->dos_lod = -1;
     p += 0x20;
 
     if ((size_t)o->vert_count * vsize > len - p) return -1;
@@ -88,6 +88,7 @@ static int parse_object(const uint8_t *d, size_t len, size_t *off, wtb_object *o
 static int parse_all(const uint8_t *data, size_t len, wtb_model *out, int ext)
 {
     size_t off = 0;
+    int lods = 0, attachments = 0;
     memset(out, 0, sizeof *out);
     out->extended = ext;
     while (off < len) {
@@ -99,7 +100,18 @@ static int parse_all(const uint8_t *data, size_t len, wtb_model *out, int ext)
             wtb_free(out);
             return -1;
         }
-        out->object_count++;
+        wtb_object *object = &out->objects[out->object_count++];
+        if (!ext) {
+            /* GBL 0x50e60 keeps these flags for the rest of the record. */
+            if (object->flags & 0x2000) attachments = 1;
+            else if (object->flags & 0x1000) lods = 1;
+            if (lods && !attachments) {
+                const char *suffix = strchr(object->name, '_');
+                const long selector = suffix && suffix[1] >= '0' && suffix[1] <= '9'
+                                    ? strtol(suffix + 1, NULL, 10) : 0;
+                object->dos_lod = selector > INT32_MAX ? INT32_MAX : (int32_t)selector;
+            }
+        }
     }
     return out->object_count > 0 ? 0 : -1;
 }
@@ -109,6 +121,29 @@ int wtb_parse(const uint8_t *data, size_t len, wtb_model *out)
 {
     if (parse_all(data, len, out, 0) == 0) return 0;
     return parse_all(data, len, out, 1);
+}
+
+int wtb_dos_lod_first(const wtb_model *model)
+{
+    int first = 0;
+    if (model->extended || model->object_count < 2 || model->objects[0].dos_lod < 0) return first;
+    for (int i = 1; i < model->object_count && model->objects[i].dos_lod >= 0; i++)
+        if (model->objects[i].dos_lod < model->objects[first].dos_lod) first = i;
+    return first;
+}
+
+int wtb_dos_lod_at(const wtb_model *model, int first, int32_t depth, int64_t scale)
+{
+    if (model->object_count < 2 || model->objects[first].dos_lod <= 0) return first;
+    int best = first;
+    for (int i = 0; i < model->object_count && model->objects[i].dos_lod >= 0; i++) {
+        const int32_t selector = model->objects[i].dos_lod;
+        const int64_t product = scale * selector;
+        const int64_t threshold = (product >> 16) + ((product >> 15) & 1);
+        if (threshold <= depth && (selector > model->objects[best].dos_lod ||
+            (selector == model->objects[best].dos_lod && i > best))) best = i;
+    }
+    return best;
 }
 
 void wtb_free(wtb_model *m)

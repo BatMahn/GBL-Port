@@ -27,6 +27,8 @@ void    satmap_view(satmap *s, int w, int h, int mw, int32_t aspect, int32_t px,
 /* one object (a part) into the walk: kind SATMAP_*, side 0 friendly / 1 enemy / 2 neutral (units and things); link: its
  * place in the object list (the larger walked first, as glr's draw list); its model's level of detail by the camera */
 void    satmap_part(satmap *s, const mech3d_part *p, int kind, int side, int64_t link);
+/* Optional notification when a visible object's authored DOS mesh is selected. */
+void    satmap_set_lod_hook(satmap *s, void (*hook)(void *, const mech3d_part *, int), void *context);
 /* sort and paint everything given since satmap_view into pix (w x h palette indices): the window filled with the ground
  * colour first (0x57978). bitmap resolves an indexed DOS texture by slot (bank 1 starts at 0x100). */
 void    satmap_paint(satmap *s, uint8_t *pix, int ground, const texture *(*bitmap)(int slot));

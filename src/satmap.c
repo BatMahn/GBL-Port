@@ -34,7 +34,7 @@
  * The fillers' rules are the ones the 3D view's exact fill uses (world.frag dos_gouraud / dos_gchain; 0x5a900 and 0x5b5f7
  * run under unicorn against them), the line 0x54fa9's (world_common.glsl dos_line_on), the paint's 2D cut 0x3de30 as
  * rb_gl12_world.c's dos_clip2d (with the map's shifts 3 / 3).
- * The levels of detail of the world's objects take the WTBO +4 word as the level record's distance (wtb.h).
+ * The levels of detail of world objects follow their authored WTBO name suffixes (wtb.h).
  */
 #include "satmap.h"
 #include "glr.h"
@@ -62,6 +62,8 @@ struct satmap {
     int *key, *id, kcap;
     int stat[2];
     int32_t map_pitch_cos, map_pitch_sin;
+    void (*lod_hook)(void *, const mech3d_part *, int);
+    void *lod_context;
     /* per object: its vertices' world integers, camera z and record */
     int32_t (*wv)[3]; int32_t *vz; int *vrec; int vcap;
 };
@@ -124,6 +126,12 @@ void satmap_part(satmap *s, const mech3d_part *p, int kind, int side, int64_t li
     s->obj[s->nobj].p = p; s->obj[s->nobj].kind = kind; s->obj[s->nobj].side = side; s->obj[s->nobj].link = link;
     s->obj[s->nobj].order = s->nobj;
     s->nobj++;
+}
+
+void satmap_set_lod_hook(satmap *s, void (*hook)(void *, const mech3d_part *, int), void *context)
+{
+    s->lod_hook = hook;
+    s->lod_context = context;
 }
 
 static int obj_cmp(const void *a, const void *b)   /* the walk: the larger link first, then the later given */
@@ -222,7 +230,8 @@ static void map_vertex(const satmap *s, const mech3d_part *p, const wtb_vertex *
 static int walk(satmap *s, const sat_obj *ob, int *multi)
 {
     const mech3d_part *p = ob->p;
-    const wtb_object *o0 = &p->model.objects[0], *o;
+    const int first_mesh = wtb_dos_lod_first(&p->model);
+    const wtb_object *o0 = &p->model.objects[first_mesh], *o;
     const int objtype = ob->kind ? (ob->kind | (p->objtype & 0xf0)) : p->objtype;
     int32_t sph[4];
     int64_t mn[3] = {0, 0, 0}, mx[3] = {0, 0, 0}, d[3];
@@ -263,18 +272,11 @@ static int walk(satmap *s, const sat_obj *ob, int *multi)
     t = t < 1 ? s->ylo - t : t - s->yhi;
     if (sph[3] < t) return 1;
     s->stat[0]++;
-    /* 0x3d830: the level of detail - from the first, on while the current one's distance x +0xb8 is reached */
-    li = 0;
-    if (p->model.objects[0].lod != 0) {
-        int cur = 0, prev = 0;
-        for (;;) {
-            if (cur >= p->model.object_count) { li = prev; break; }
-            if (r16(s->b8 * (int64_t)p->model.objects[cur].lod) > depth) { li = prev; break; }
-            prev = cur; cur++;
-        }
-    }
+    li = wtb_dos_lod_at(&p->model, first_mesh, depth, s->b8);
+    if (s->lod_hook && p->model.object_count > 1 && o0->dos_lod >= 0)
+        s->lod_hook(s->lod_context, p, li);
     o = &p->model.objects[li];
-    if (li != 0) {
+    if (li != first_mesh) {
         if (s->vcap < o->vert_count) {
             int nc = o->vert_count + 256;
             free(s->wv); free(s->vz); free(s->vrec);
