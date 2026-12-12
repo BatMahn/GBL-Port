@@ -773,14 +773,15 @@ def scenery_convergence(rep, rnd, n):
             for obj, z, r in ((screen, screen_z, 447), (target, target_z, radius)):
                 for axis, value in enumerate((0, 600, z, r)):
                     e.w32(obj + 0x34 + axis * 4, value)
-            for solid in (0, 1):
-                e.w32(screen + 0x24, 1 if solid else 4)
+            for obstacle in (0, 1, 2):
+                e.w32(screen + 0x24, (4, 1, 6)[obstacle])
+                e.w16(screen + 2, 0x50 if obstacle == 2 else 0)
                 e.call(0x1daf0, eax=segment, edx=0, ebx=600, ecx=0, stack=(0, 0, 65536, 150000))
                 found = e.call(0x1c640, eax=segment, edx=hit, ebx=-1)
                 expected = e.rs32(segment + 0x30) if found and e.r32(hit) == target else -1
-                actual = run(solid, screen_z, target_z, radius)
+                actual = run(obstacle, screen_z, target_z, radius)
                 rep.check(actual == expected,
-                          f'target at {target_z}, screen at {screen_z}, solid={solid}: DOS {expected}, port {actual}')
+                          f'target at {target_z}, screen at {screen_z}, obstacle={obstacle}: DOS {expected}, port {actual}')
 
 
 @test

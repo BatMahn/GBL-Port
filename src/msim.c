@@ -3759,6 +3759,8 @@ static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb,
                         int projectile_step, const int32_t aim_direction16[3], float contact[3]);
 static int shot_debris(const msim *s, const float o[3], const float dv[3], float *nearest, float contact[3]);
 static int shot_thing(const msim *s, int part);
+static int32_t debris_entry(const msim *s, const int32_t start[3], const int32_t delta[3],
+                            int32_t length, int *hit);
 static int32_t dos_hull_entry(const mech3d *m, const int32_t start[3], const int32_t delta[3],
                               int32_t length, unsigned gone, int *group, int *node);
 static int projectile_hull_hit(const mech3d *m, const float o[3], const float d[3],
@@ -3793,6 +3795,16 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
         if (hit < best) {
             hitq = q;
             best = hit;
+        }
+    }
+    if (s->debris_count) {
+        int piece;
+        const int32_t entry = debris_entry(s, start, delta, DOS_AIM_LENGTH, &piece);
+        /* Detached parts are reinserted at the head as class 0x50 objects.
+         * They can stop convergence, but 0x544ee accepts only units and things. */
+        if (piece >= 0 && entry <= best) {
+            best = entry;
+            hitq = -2;
         }
     }
     float portion = best == INT32_MAX ? 2.0f : (float)best / DOS_AIM_LENGTH;
