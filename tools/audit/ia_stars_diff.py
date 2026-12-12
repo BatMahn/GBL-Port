@@ -4,6 +4,7 @@
 The native Linux shell runs in a temporary game directory with a fixed wall
 clock and skips launching the simulation. Each of the nine scenarios and
 three difficulty settings must produce byte-identical enemy star files.
+Also check short difficulty files that still contain the difficulty byte.
 """
 import argparse
 import os
@@ -120,6 +121,7 @@ def main():
     brfs, ids = prj_records(game_prj, "BWD"), symbols(game_prj)
     cd = args.game.resolve().parent / "cd"
     mismatches = 0
+    difficulty_cases = ((0, 8), (1, 8), (2, 8), (2, 6), (0, 7))
     with tempfile.TemporaryDirectory(prefix="gbl-ia-clock-") as directory:
         clock_code = Path(directory) / "clock.c"
         clock_code.write_text(
@@ -133,15 +135,15 @@ def main():
         clock = Path(directory) / "clock.so"
         subprocess.run(["cc", "-shared", "-fPIC", str(clock_code), "-o", str(clock)], check=True)
         for seed in SEEDS:
-            for difficulty in range(3):
-                settings = bytes((0, 0, 1, 1, 1, difficulty, 0, 0))
+            for difficulty, config_size in difficulty_cases:
+                settings = bytes((0, 0, 1, 1, 1, difficulty, 0, 0))[:config_size]
                 scenario, expected = dos_stars(emu, brfs, ids, seed, settings)
                 launched, actual = port_stars(args.bin.resolve(), cd, clock, seed, settings)
                 bad = [name for name in FILES if expected[name] != actual[name]]
                 if launched != scenario or bad:
                     mismatches += 1
-                    print(f"Seed {seed}, difficulty {difficulty}, DOS {scenario}, port {launched}, differing files {bad}")
-    print(f"{len(SEEDS) * 3} Combat Simulator launches compared, {mismatches} differ")
+                    print(f"Seed {seed}, difficulty {difficulty} ({config_size} bytes), DOS {scenario}, port {launched}, differing files {bad}")
+    print(f"{len(SEEDS) * len(difficulty_cases)} Combat Simulator launches compared, {mismatches} differ")
     return 1 if mismatches else 0
 
 

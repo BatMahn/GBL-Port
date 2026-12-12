@@ -1211,7 +1211,7 @@ static int gbl_launch(const char *scen, int ret_state)
         FILE *f = dp_fopen("MW2DIF.CFG", "rb");
         uint8_t dif[8] = {0};
         gbl_star rolled = {0};
-        if (f) { if (fread(dif, 1, 8, f) == 8) d = dif[5]; fclose(f); }
+        if (f) { if (fread(dif, 1, sizeof dif, f) > 5) d = dif[5]; fclose(f); }
         for (k = 1; k <= 5; k++) {
             int sk = g_skill_base - (d == 0 ? 1 : d == 2 ? 3 : 2) - (k - 1);
             const gbl_star *enemy = &g_gstar[1];
