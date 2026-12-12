@@ -5352,6 +5352,13 @@ static void cell_add(cell_t *c, int v)
     c->idx[c->n++] = v;
 }
 
+static void scenery_hulls_free(scenery_hull *hulls, int count)
+{
+    if (!hulls) return;
+    for (int part = 0; part < count; part++) free(hulls[part].faces);
+    free(hulls);
+}
+
 static void terrain_free(terrain_t *t)
 {
     int i;
@@ -5360,8 +5367,7 @@ static void terrain_free(terrain_t *t)
     free(t->thing_of); free(t->stamp);
     for (i = 0; t->ccell && i < t->gw * t->gh; i++) free(t->ccell[i].idx);
     free(t->ccell); free(t->co); free(t->cp); free(t->qn); free(t->qidx);
-    for (i = 0; t->scenery && i < t->nparts; i++) free(t->scenery[i].faces);
-    free(t->scenery);
+    scenery_hulls_free(t->scenery, t->nparts);
     free(t->mov); free(t->mov_box); free(t);
 }
 
@@ -5711,7 +5717,7 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         const wtb_object *o;
         cobj_t *c;
         float bmn[3] = {3.4e38f, 3.4e38f, 3.4e38f}, bmx[3] = {-3.4e38f, -3.4e38f, -3.4e38f}, lmn[3] = {3.4e38f, 3.4e38f, 3.4e38f}, lmx[3] = {-3.4e38f, -3.4e38f, -3.4e38f}, r2 = 0, l2 = 0;
-        if (p->coll < 0 || p->coll > 9 || p->coll == 4 || p->hidden || p->model.object_count < 1 || p->model.objects[0].vert_count < 1) continue;
+        if (p->coll < 0 || p->coll > 9 || p->coll == 4 || p->hidden || p->model.object_count < 1) continue;
         int first = 0;
         if (p->coll == 7 && p->model.object_count > 1) {
             first = wtb_dos_lod_first(&p->model);
@@ -5857,6 +5863,43 @@ static void terrain_next_stamp(terrain_t *t)
         t->stamp_now = 0;
     }
     t->stamp_now++;
+}
+
+/* Apply the DOS scenery depth and sphere gate while the Titanium look paints its own models. */
+void msim_dos_scenery_view(msim *s, const float eye[3], const int64_t rows[3][3],
+                           const int32_t focal[2], int near, int far, int32_t scale)
+{
+    const terrain_t *t = s->terrain;
+    if (!t || !t->scenery) return;
+    const int32_t side[2] = {
+        (int32_t)llround(hypot(65536.0, focal[0])),
+        (int32_t)llround(hypot(65536.0, focal[1]))
+    };
+    for (int i = 0; i < t->nco; i++) {
+        const cobj_t *entry = &t->co[i];
+        const scenery_hull *hull = &t->scenery[entry->part];
+        if (!hull->count || s->world->parts[entry->part].hidden) continue;
+        float box[6], sphere[4];
+        if (!cobj_now(s, entry, box, sphere)) continue;
+        int64_t delta[3], distance_squared = 0;
+        for (int axis = 0; axis < 3; axis++) {
+            delta[axis] = (int32_t)lrintf(sphere[axis]) - (int32_t)lrintf(eye[axis]);
+            distance_squared += delta[axis] * delta[axis];
+        }
+        const int32_t radius = (int32_t)sphere[3];
+        const int64_t distance_limit = (int64_t)far + radius;
+        if (far > 0 && distance_squared > distance_limit * distance_limit) continue;
+        int32_t camera[3];
+        for (int j = 0; j < 3; j++)
+            camera[j] = (int32_t)((rows[j][0] * delta[0] + rows[j][1] * delta[1] +
+                                   rows[j][2] * delta[2] + (1 << 28)) >> 29);
+        const int32_t depth = camera[2];
+        if (depth + radius < near || (far > 0 && depth - radius > far)) continue;
+        if (llabs(camera[0]) * focal[0] - (int64_t)depth * 65536 > (int64_t)side[0] * radius ||
+            llabs(camera[1]) * focal[1] - (int64_t)depth * 65536 > (int64_t)side[1] * radius) continue;
+        const wtb_model *model = &s->world->parts[entry->part].model;
+        msim_dos_scenery_lod(s, entry->part, wtb_dos_lod_at(model, wtb_dos_lod_first(model), depth, scale));
+    }
 }
 
 /* Fixed entries in the cells crossed by the segment and moving entries, in list order. */
@@ -7063,15 +7106,20 @@ void msim_set_world(msim *s, const mech3d *world)
         buildings_init(s, world);
     }
     terrain_t *old_terrain = s->terrain;
-    terrain_t *new_terrain = terrain_build(world, s->clist_seq, s->clist_seq_n);
-    s->terrain = new_terrain;
-    if (s->world == world && old_terrain && new_terrain &&
-        old_terrain->scenery && new_terrain->scenery && old_terrain->nparts == new_terrain->nparts) {
-        for (int part = 0; part < new_terrain->nparts; part++)
-            if (old_terrain->scenery[part].count)
-                msim_dos_scenery_lod(s, part, old_terrain->scenery[part].mesh);
+    const int old_count = old_terrain ? old_terrain->nparts : 0;
+    scenery_hull *old_scenery = NULL;
+    if (old_terrain && s->world == world && old_count == world->part_count) {
+        old_scenery = old_terrain->scenery;
+        old_terrain->scenery = NULL;
     }
     terrain_free(old_terrain);
+    terrain_t *new_terrain = terrain_build(world, s->clist_seq, s->clist_seq_n);
+    s->terrain = new_terrain;
+    if (old_scenery && new_terrain && new_terrain->scenery) {
+        for (int part = 0; part < old_count; part++)
+            if (old_scenery[part].count) msim_dos_scenery_lod(s, part, old_scenery[part].mesh);
+    }
+    scenery_hulls_free(old_scenery, old_count);
     if (getenv("MW2_CLIST_TRACE") && s->terrain && ((terrain_t *)s->terrain)->nco > 0) {   /* TEST ONLY: the list's head */
         const terrain_t *tt = (const terrain_t *)s->terrain;
         int q;

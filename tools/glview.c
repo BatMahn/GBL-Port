@@ -1773,6 +1773,47 @@ static void sat_effects(satmap *map)
     }
 }
 
+typedef struct {
+    int first, count, capacity;
+    int *parts;
+} moving_scenery_layer;
+
+static void viewport_scenery_lod(void *context, int layer, int part, int mesh)
+{
+    const moving_scenery_layer *moving = context;
+    if (layer == 0) {
+        msim_dos_scenery_lod(&g_sim, part, mesh);
+    } else if (layer == 1 && part >= moving->first && part - moving->first < moving->count) {
+        msim_dos_scenery_lod(&g_sim, moving->parts[part - moving->first], mesh);
+    }
+}
+
+static void titanium_scenery_lod(const glr_view *v, int width, int height, float zoom)
+{
+    if (!v->free_cam || width < 2 || height < 2) return;
+    const int hw = width / 2, hh = height / 2;
+    const int32_t raw_zoom = (int32_t)lrintf(fminf(16.0f, fmaxf(0.5f, zoom)) * 65536.0f);
+    const int32_t aspect = v->dos_vga ? 0xd555 : 0xffff;
+    const int32_t y_zoom = (int32_t)(((int64_t)raw_zoom * aspect + 32768) >> 16);
+    const int32_t focal[2] = {raw_zoom, (int32_t)((int64_t)y_zoom * hw / hh)};
+    const int near = (int)(((int64_t)raw_zoom * (hw < 512 ? hw : 512)) >> 17) + 1;
+    const int32_t scale = (int32_t)lrintf(dos_lod_scale(width, zoom) * 65536.0f);
+    int64_t rows[3][3];
+    glr_dos_cam_rows(v->look_yaw, v->look_pitch, v->look_roll, rows);
+    msim_dos_scenery_view(&g_sim, v->eye, (const int64_t (*)[3])rows, focal, near, (int)v->far_cull, scale);
+}
+
+static void sat_scenery_lod(void *context, const mech3d_part *part, int mesh)
+{
+    msim *s = context;
+    const uintptr_t first = (uintptr_t)s->world->parts;
+    const uintptr_t address = (uintptr_t)part;
+    if (part->coll != 7 || address < first) return;
+    const uintptr_t offset = address - first;
+    if (offset / sizeof *part < (uintptr_t)s->world->part_count && offset % sizeof *part == 0)
+        msim_dos_scenery_lod(s, (int)(offset / sizeof *part), mesh);
+}
+
 static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *eye)
 {
     const int mw = !dos_vga && (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;
@@ -1793,6 +1834,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
         if (!g_sat_pix || !g_sat_rgba) { free(g_sat_pix); free(g_sat_rgba); g_sat_pix = g_sat_rgba = NULL; g_sat_cap = 0; return; }
         g_sat_cap = np;
     }
+    satmap_set_lod_hook(g_sat, g_sim_kind == 3 && g_sim.world ? sat_scenery_lod : NULL, &g_sim);
     satmap_view(g_sat, w, h, mw, aspect, (int32_t)lrintf(px), (int32_t)lrintf(pz), 100000 >> g_sat_i, zoom, g_lodq,
                 g_sat_hmin - 1000, g_sat_hmax - (g_sat_hmin - 1000));
     if (g_sim.player_satellite && !g_sim.no_col_lod) {
@@ -6322,6 +6364,7 @@ int main(int argc, char **argv)
     glr_view v;
     int ati, mi = 0, ni = 0, camo = 0, clan = 0, running = 1, dragging = 0, msaa = 1, w, h, exit_code = 0;
     int dos_native;
+    moving_scenery_layer moving_scenery = {0};
     const char *rec = argc > 4 ? argv[4] : MECHS[0], *mission = argc > 5 ? argv[5] : MISSIONS[0];
 
     if (argc < 4 || (strcmp(argv[3], "dos") != 0 && strcmp(argv[3], "titanium") != 0)) { fprintf(stderr, "usage: %s MW2.PRJ TEXTURES.PRJ dos|titanium [RECORD MISSION]\n", argv[0]); return 2; }
@@ -7902,6 +7945,7 @@ int main(int argc, char **argv)
                 total += g_sim.shot_count + g_sim.debris_count;   /* projectiles in flight, debris */
                 memset(&all, 0, sizeof all);
                 all.parts = malloc((size_t)(total ? total : 1) * sizeof *all.parts);
+                moving_scenery.count = 0;
                 for (k = 0; all.parts && k < g_actor_count; k++) {
                     int q;
                     if (g_sim.scattered && g_sim.scattered[k]) continue;   /* a wreck blown apart (msim scatter_wrecks): its pieces fly as debris */
@@ -8029,9 +8073,25 @@ int main(int argc, char **argv)
                     mech3d_part *grown;
                     for (q = 0; q < g_sim.world->part_count; q++) nm += g_sim.world->parts[q].moving && !g_sim.world->parts[q].hidden;
                     if (nm && (grown = realloc(all.parts, (size_t)(total + nm) * sizeof *all.parts))) {
-                        all.parts = grown; total += nm;
-                        for (q = 0; q < g_sim.world->part_count; q++)
-                            if (g_sim.world->parts[q].moving && !g_sim.world->parts[q].hidden) { all.parts[all.part_count] = g_sim.world->parts[q]; all.parts[all.part_count].moving = 0; all.parts[all.part_count].dos_link = dos_link_world(q); ie_world_colour(&all.parts[all.part_count++]); }
+                        all.parts = grown;
+                        total += nm;
+                        if (nm > moving_scenery.capacity) {
+                            int *parts = realloc(moving_scenery.parts, (size_t)nm * sizeof *parts);
+                            if (parts) {
+                                moving_scenery.parts = parts;
+                                moving_scenery.capacity = nm;
+                            }
+                        }
+                        moving_scenery.first = all.part_count;
+                        for (q = 0; q < g_sim.world->part_count; q++) {
+                            const mech3d_part *part = &g_sim.world->parts[q];
+                            if (!part->moving || part->hidden) continue;
+                            if (nm <= moving_scenery.capacity) moving_scenery.parts[moving_scenery.count++] = q;
+                            all.parts[all.part_count] = *part;
+                            all.parts[all.part_count].moving = 0;
+                            all.parts[all.part_count].dos_link = dos_link_world(q);
+                            ie_world_colour(&all.parts[all.part_count++]);
+                        }
                     }
                 }
                 if (all.parts && g_sim.world) {
@@ -8689,7 +8749,12 @@ int main(int argc, char **argv)
             sat_draw(w, h, v.dos_vga, g_camode ? g_cam_zoom : g_zoom, g_drone_map_camera ? v.eye : NULL);
         } else {
             g_sat_drawn = 0;
+            if (g_world && g_sim_ok && g_sim_kind == 3) {
+                if (g_tex_kind == 3) glr_set_dos_lod_hook(r, viewport_scenery_lod, &moving_scenery);
+                else titanium_scenery_lod(&v, w, h, g_camode ? g_cam_zoom : g_cockpit ? g_zoom : 1.0f);
+            }
             glr_draw(r, &v, w, h);
+            glr_set_dos_lod_hook(r, NULL, NULL);
         }
         perf_mark(1);
         if (getenv("MW2_DOS_DEBUG")) {   /* (MW2_DOS_DEBUG: the DOS-vs-GL corner offsets over a 16 x 12 grid, every 2 s) */
@@ -10134,6 +10199,7 @@ int main(int argc, char **argv)
     }
     speech_reset();
     sfx_destroy(g_sfx);
+    free(moving_scenery.parts);
     glr_destroy(r);
     syskeys_update(0);   /* the system's shortcuts back (atexit too, for the other ways out) */
     rb_quit();

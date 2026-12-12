@@ -618,7 +618,7 @@ def scenery_lod_contact(rep, rnd, n):
     e.stub(0x3ec8e)
     I2 = ctypes.c_int32 * 2
     run = lib('msim').shim_scenery_lod
-    run.argtypes = (I2, I2, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_int32)
+    run.argtypes = (I2, I2, ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_int32, ctypes.c_int)
     for _ in range(n * 4):
         heights = [rnd.randint(700, 1500), rnd.randint(1750, 2200)]
         sizes = [rnd.randint(25, 225), rnd.randint(250, 350)]
@@ -640,10 +640,11 @@ def scenery_lod_contact(rep, rnd, n):
         e.w32(seg + 0x34, 0)
         e.call(0x1dbb0, eax=seg)
         expected = e.rs32(seg + 0x10) if e.call(0x1f310, eax=obj, edx=seg) else -1
-        for moving, rebuild in ((0, 0), (1, 0), (0, 1)):
-            actual = run(I2(*heights), I2(*sizes), depth, scale, moving, rebuild, x)
+        for moving, rebuild, direct_view in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
+            actual = run(I2(*heights), I2(*sizes), depth, scale, moving, rebuild, x, direct_view)
             rep.check(actual == expected,
-                      f'camera {depth}, threshold {threshold}, ray x {x}, moving {moving}, rebuild {rebuild}: DOS {expected}, port {actual}')
+                      f'camera {depth}, threshold {threshold}, ray x {x}, moving {moving}, rebuild {rebuild}, '
+                      f'direct view {direct_view}: DOS {expected}, port {actual}')
 
 @test
 def projectile_scenery(rep, rnd, n):

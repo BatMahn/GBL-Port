@@ -469,6 +469,8 @@ int  msim_contact_retest(const float p1[3], const float q[3], float rr, float pr
 float msim_contact_bounce_speed(const float v[3], const float other[3]);
 /* Publish the authored mesh selected by this view for a solid world part. */
 void msim_dos_scenery_lod(msim *s, int part, int mesh);
+void msim_dos_scenery_view(msim *s, const float eye[3], const int64_t rows[3][3],
+                          const int32_t focal[2], int near, int far, int32_t scale);
 /* The representation actor k is drawn and collided at (0-3; see col_repr), posed as the unit. */
 void msim_view_lods(msim *s, const float eye[3], float scale, int satellite);
 int  msim_unit_repr(const msim *s, int k);
