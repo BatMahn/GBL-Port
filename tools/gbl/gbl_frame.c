@@ -862,7 +862,7 @@ static const char *gpu_backend_text(int gpu)
 }
 static void gbl_combat_variables(void)
 {
-    uint8_t snd[0x40], dif[8], snd0[0x40], dif0[8];
+    uint8_t snd[0x40] = {0}, dif[8] = {0, 0, 1, 1, 1, 1, 0, 0}, snd0[0x40], dif0[8];
     FILE *f;
     portcfg pc, pc0;
     int i, nmodes = 0, mi = -1, grey;
@@ -876,11 +876,12 @@ static void gbl_combat_variables(void)
     static const int SY[3] = {128, 152, 176}, SO[3] = {0x0c, 0x04, 0x08};
     static uint8_t *sl_shp;
     static long sl_len = -1;
-    memset(snd, 0, sizeof snd); memset(dif, 0, sizeof dif);   /* ASSUMED defaults when a file is missing (base port's) */
-    wr32(snd + 0x0c, 65536); wr32(snd + 0x04, 65536); wr32(snd + 0x08, 65536);
+    /* The original reads over the static defaults at 0x7e7c4 and 0x7e804. */
+    for (i = 0; i <= 0x0c; i += 4) wr32(snd + i, 65536);
+    wr32(snd + 0x10, 15);
     for (i = 0x14; i <= 0x24; i += 4) wr32(snd + i, 1);
+    wr32(snd + 0x28, 8);
     wr32(snd + 0x3c, 1);
-    dif[4] = 1; dif[5] = 1; dif[3] = 1;
     if ((f = dp_fopen("MW2SND.CFG", "rb"))) { if (fread(snd, 1, sizeof snd, f)) {} fclose(f); }
     if ((f = dp_fopen("MW2DIF.CFG", "rb"))) { if (fread(dif, 1, sizeof dif, f)) {} fclose(f); }
     memcpy(snd0, snd, sizeof snd); memcpy(dif0, dif, sizeof dif);
