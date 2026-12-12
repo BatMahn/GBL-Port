@@ -245,12 +245,20 @@ static const mek_weapon GL_WTAB[35] = {
     {"Inferno SSRM-2",          2,  -2, -1,   4,   8,  497,  100,  1,  50},
     {"ARROW IV",               10, -20, -1,  -1,  -1, 1000, 1200, 12,   5}};
 static const mek_weapon *gl_wp(int w) { return w >= 0 && w < 35 ? &GL_WTAB[w] : NULL; }
-static const char *gl_item_name(uint32_t id, char *b, size_t n)
+static const char *gl_item_name(const mek_def *d, uint32_t id, char *b, size_t n)
 {
     const mek_weapon *w;
-    /* a weapon's criticals carry its instance: "Machine Gun #1" (MEASURED D2_cust_crit.png); ammo as the base (ASSUMED) */
     if (id && id < 5000 && id % 100 && (w = gl_wp((int)(id / 100)))) { snprintf(b, n, "%s #%u", w->name, (unsigned)(id % 100)); return b; }
-    if (id >= 10000 && id < 13500 && (id - 10000) % 100 && (w = gl_wp((int)((id - 10000) / 100)))) { snprintf(b, n, "%s ammo", w->name); return b; }
+    const int link = id >= 10000 ? ed_ammo_link(d, id) : -1;
+    if (link >= 0) {
+        const int wid = d->items[link].linked_id;
+        if (wid > 0 && (w = gl_wp(wid / 100))) {
+            int bin = 1;
+            for (int k = d->item_count; k < link; k++) if (d->items[k].linked_id == wid) bin++;
+            snprintf(b, n, "Ammo (%s #%d) #%d", w->name, wid % 100, bin);
+            return b;
+        }
+    }
     return mek_item_name(id, b, n);
 }
 /* WEAPONS TABLE 0x82a28: 35 rows 11 px apart from y 86, no group gaps; 30 Nuke only with DAT_000a9bd0 (DOOMSDAY),
@@ -359,10 +367,11 @@ static void gl_add_ammo(medit *e, int item)   /* FUN_000332b0: 10 bins a weapon,
     const mek_weapon *w = gl_wp((int)(id / 100));
     if (!w || w->ammo_per_ton <= 0 || d->item_count + d->link_count >= MEK_MAX_ITEMS) return;
     if (d->link_count >= 25 || ed_ammo_bins(e, id) >= 10 || e->npool >= 78) return;
-    d->items[d->item_count + d->link_count].id = 10000 + id;
+    const uint16_t token = ed_ammo_token(e, id);
+    d->items[d->item_count + d->link_count].id = token;
     d->items[d->item_count + d->link_count].linked_id = (int32_t)id;
     d->link_count++;
-    ed_pool_add(e, (uint16_t)(10000 + id), 1);
+    ed_pool_add(e, token, 1);
 }
 static void gl_add_weapon(medit *e, int w)   /* ADD WEAPON: the weapon, plus a ton of its ammo when it uses any */
 {
@@ -812,14 +821,14 @@ static void gl_cust_draw(int mx, int my)
         char nb[64];
         int g = 0, j;
         gl_w(224, 64, LOC_NAME[e->crit_loc]);
-        for (k = 0; k < L->slot_count; k++) gl_g(224, 79 + 11 * k, L->slots[k] ? gl_item_name(L->slots[k], nb, sizeof nb) : "-");
+        for (k = 0; k < L->slot_count; k++) gl_g(224, 79 + 11 * k, L->slots[k] ? gl_item_name(&e->d, L->slots[k], nb, sizeof nb) : "-");
         gl_g(444, 64, "UNASSIGNED CRITICALS");
         for (j = 0; j < e->npool; j++) {
             int first = 1, q, cnt = 0;
             for (q = 0; q < j; q++) if (e->pool[q] == e->pool[j]) first = 0;
             if (!first) continue;
             for (q = 0; q < e->npool; q++) if (e->pool[q] == e->pool[j]) cnt++;
-            snprintf(t, sizeof t, "%s (%d)", gl_item_name(e->pool[j], nb, sizeof nb), cnt);
+            snprintf(t, sizeof t, "%s (%d)", gl_item_name(&e->d, e->pool[j], nb, sizeof nb), cnt);
             if (mx >= 440 && mx <= 626 && my >= 86 + 11 * g && my < 97 + 11 * g) gl_w(444, 86 + 11 * g, t); else gl_g(444, 86 + 11 * g, t);
             g++;
         }
@@ -837,6 +846,7 @@ static int gl_cust_save(void)
     medit *e = &gl_E;
     mek_mass mm;
     static uint8_t buf[8192];
+    mek_def design;
     char dir[1100], path[1200], nm[16];
     size_t n;
     FILE *f;
@@ -847,9 +857,11 @@ static int gl_cust_save(void)
     for (s = 100; s < 200 && gl_var[s][0]; s++) {}
     if (s >= 200) { gbl_frame_dialog("Error: Too many mechs|of this variant to save.#Ok", 0); return 0; }
     snprintf(nm, sizeof nm, "%s%02dusr", GBL_MECHS[gl_m].code, s - 100);   /* "%s%02dusr.mek": the first design is 00 */
-    memset(e->d.config_raw, 0, sizeof e->d.config_raw);
-    snprintf(e->d.config_name, sizeof e->d.config_name, "User Variant #%d", s - 99);
-    n = mek_write(&e->d, buf, sizeof buf);
+    design = e->d;
+    memset(design.config_raw, 0, sizeof design.config_raw);
+    snprintf(design.config_name, sizeof design.config_name, "User Variant #%d", s - 99);
+    ed_renumber_ammo_links(&design);
+    n = mek_write(&design, buf, sizeof buf);
     if (gl_mekdir(dir, sizeof dir) != 0) { snprintf(dir, sizeof dir, "%s/mek", g_dir); mkdir(dir, 0755); }   /* fopen fails -> mkdir("mek") */
     snprintf(path, sizeof path, "%s/%s.mek", dir, nm);
     if (!n || !(f = fopen(path, "wb"))) { gbl_frame_dialog("Error saving 'Mech.#Ok", 0); return 1; }

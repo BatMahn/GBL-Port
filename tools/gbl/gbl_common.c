@@ -730,32 +730,102 @@ static void ed_trim_armor(medit *e)   /* FUN_0002bbd0: take points off until the
     }
 }
 static int ed_loc_max(const medit *e, int l) { return l == MEK_HEAD ? 9 : 2 * (int)e->d.loc[l].internal; }
+static int ed_ammo_link(const mek_def *d, uint32_t token)
+{
+    for (int k = d->item_count; k < d->item_count + d->link_count; k++)
+        if (d->items[k].id == token) return k;
+    return -1;
+}
+
+/* Keep a separate token per bin in the editor. The DOS save path at
+ * 0x389c3 then numbers the file's links consecutively within each type. */
+static uint16_t ed_ammo_token(const medit *e, uint32_t wid)
+{
+    unsigned token = 10001 + (wid / 100) * 100;
+    while (ed_ammo_link(&e->d, token) >= 0 || ed_count(e, (uint16_t)token))
+        token++;
+    return (uint16_t)token;
+}
+
+/* Earlier custom variants could store the same token for every bin of a
+ * weapon. Preserve the first slot and assign later occurrences in order. */
+static void ed_split_ammo_tokens(medit *e)
+{
+    mek_def *d = &e->d;
+    for (int k = d->item_count; k < d->item_count + d->link_count; k++) {
+        const uint32_t token = d->items[k].id;
+        const int32_t wid = d->items[k].linked_id;
+        if (token < 10000 || token > UINT16_MAX || ed_ammo_link(d, token) == k || wid <= 0 || wid >= 5000)
+            continue;
+        const uint16_t replacement = ed_ammo_token(e, (uint32_t)wid);
+        int seen = 0;
+        d->items[k].id = replacement;
+        for (int l = 0; l < MEK_LOC_COUNT && seen < 2; l++)
+            for (int slot = 0; slot < d->loc[l].slot_count; slot++)
+                if (d->loc[l].slots[slot] == token && ++seen == 2) {
+                    d->loc[l].slots[slot] = replacement;
+                    break;
+                }
+    }
+}
+
+static void ed_renumber_ammo_links(mek_def *d)
+{
+    uint32_t old[MEK_MAX_ITEMS];
+    for (int k = d->item_count; k < d->item_count + d->link_count; k++) {
+        const int wid = d->items[k].linked_id;
+        old[k] = d->items[k].id;
+        if (wid <= 0 || wid >= 5000) continue;
+        uint32_t token = 10001u + (uint32_t)(wid / 100) * 100u;
+        for (int j = d->item_count; j < k; j++)
+            if (d->items[j].linked_id > 0 && d->items[j].linked_id / 100 == wid / 100) token++;
+        d->items[k].id = token;
+    }
+    for (int l = 0; l < MEK_LOC_COUNT; l++)
+        for (int slot = 0; slot < d->loc[l].slot_count; slot++) {
+            const uint16_t token = d->loc[l].slots[slot];
+            if (token < 10000) continue;
+            for (int k = d->item_count; k < d->item_count + d->link_count; k++)
+                if (old[k] == token) {
+                    d->loc[l].slots[slot] = (uint16_t)d->items[k].id;
+                    break;
+                }
+        }
+}
+
 static void ed_init(medit *e, const mek_def *d)
 {
     memset(e, 0, sizeof *e);
     e->d = *d;
+    ed_split_ammo_tokens(e);
     e->halftons = (int)(armor_tons(ed_armor_alloc(e), ed_ferro(e)) * 2.0 + 0.5);   /* as the shell's load (nearest half ton) */
     e->sel_fit = e->sel_table = e->sel_pool = -1;
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
     { mek_mass mm; mek_masses(&e->d, &mm); e->dbl = mm.dbl; }
 }
-/* the shell's limits (0x2efdc..): 10 weapons, 10 ammo bins a weapon, 25 bins in all, 78 unassigned entries */
+/* GBL allows 14 weapons, 10 ammo bins per weapon, 25 in all, and 78 unassigned items. */
 static int ed_ammo_bins(const medit *e, uint32_t wid)
 {
     int k, n = 0;
     for (k = e->d.item_count; k < e->d.item_count + e->d.link_count; k++) if (e->d.items[k].linked_id == (int32_t)wid) n++;
     return n;
 }
+static void ed_drop_ammo_link(medit *e, int k)
+{
+    mek_def *d = &e->d;
+    const uint16_t token = (uint16_t)d->items[k].id;
+    memmove(d->items + k, d->items + k + 1, (size_t)(d->item_count + d->link_count - k - 1) * sizeof d->items[0]);
+    d->link_count--;
+    ed_remove(e, token, 99);
+}
+
 static void ed_del_ammo(medit *e, uint32_t wid)
 {
     mek_def *d = &e->d;
-    int k;
-    for (k = d->item_count + d->link_count - 1; k >= d->item_count; k--)
+    for (int k = d->item_count + d->link_count - 1; k >= d->item_count; k--)
         if (d->items[k].linked_id == (int32_t)wid) {
-            memmove(d->items + k, d->items + k + 1, (size_t)(d->item_count + d->link_count - k - 1) * sizeof d->items[0]);
-            d->link_count--;
-            ed_remove(e, (uint16_t)(10000 + wid), 1);
+            ed_drop_ammo_link(e, k);
             return;
         }
 }
@@ -763,8 +833,8 @@ static void ed_del_weapon(medit *e, int item)
 {
     mek_def *d = &e->d;
     uint32_t id = d->items[item].id;
-    int k;
-    for (k = 0; k < 40; k++) ed_del_ammo(e, id);
+    for (int k = d->item_count + d->link_count - 1; k >= d->item_count; k--)
+        if (d->items[k].linked_id == (int32_t)id) ed_drop_ammo_link(e, k);
     ed_remove(e, (uint16_t)id, 99);
     memmove(d->items + item, d->items + item + 1, (size_t)(d->item_count + d->link_count - item - 1) * sizeof d->items[0]);
     d->item_count--;
