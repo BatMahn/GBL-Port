@@ -809,7 +809,7 @@ static const char *gbl_frame_mission_title(int i)
  *   9 INVULNERABILITY 416 MW2DIF +1, 10 UNLIMITED AMMO 436 MW2DIF +0 (0x268b0: byte != 0 "ON (Dishonorable)" else ~OFF)
  *   11 NO COLLISION DAMAGE 456 MW2DIF +3 (0x26900, the other way round: byte == 0 "ON (Dishonorable)", else ~OFF)
  *   13-15 MUSIC / EFFECTS / VOICE sliders at (335, 128 / 152 / 176) 285x21: MW2SND +0xc / +4 / +8, 16.16 (0x26ab0 /
- *   0x26b20: knob at x + 15 + v - 7, v = level >> 8; a click sets v = mouse x - (x + 15), 0..256).
+ *   0x26b20: knob at x + 15 + v - 7, v = level >> 8; click and drag sets v = mouse x - (x + 15), 0..256).
  * Leaves on Esc or the right button only (`while (FUN_0002e280(evq) != 3)`, FUN_0003b1e0 break; base: any key), then
  * writes both files back (MW2SND 0x40 bytes, MW2DIF 8).
  * The port's own settings, as the base port's combat_variables() has them: RENDERER (y 239) and TEXTURES (y 258) rows
@@ -865,7 +865,8 @@ static void gbl_combat_variables(void)
     uint8_t snd[0x40] = {0}, dif[8] = {0, 0, 1, 1, 1, 1, 0, 0}, snd0[0x40], dif0[8];
     FILE *f;
     portcfg pc, pc0;
-    int i, nmodes = 0, mi = -1, grey;
+    int i, nmodes = 0, mi = -1, grey, slider = -1;
+    int64_t slider_preview = 0;
     struct { int w, h; } modes[64];
     gbl_frame_logo logo;
     /* rows: the original's (DIFFICULTY and HEAT TRACKING 20 px up, see above), then the port's RENDERER, TEXTURES */
@@ -1046,13 +1047,26 @@ static void gbl_combat_variables(void)
                 }
                 }
             }
-            for (i = 0; i < 3; i++)   /* MUSIC / EFFECTS / VOICE (0x26b20) */
+            slider = -1;
+            for (i = 0; i < 3; i++)
                 if (x >= 335 && x < 335 + 285 && y >= SY[i] && y < SY[i] + 21) {
-                    int xc = x - (335 + 15);
-                    xc = xc < 0 ? 0 : xc > 256 ? 256 : xc;
-                    wr32(snd + SO[i], xc << 8);
+                    slider = i;
+                    slider_preview = (int32_t)rd32(snd + SO[i]);
+                    break;
                 }
         }
+        if (slider >= 0 && (in->lclick || in->ldown)) {   /* MUSIC / EFFECTS / VOICE (0x26b20) */
+            int xc = in->mx - (335 + 15), level;
+            xc = xc < 0 ? 0 : xc > 256 ? 256 : xc;
+            level = xc << 8;
+            wr32(snd + SO[slider], level);
+            /* A move of ten detents previews the same sample with the new slider's volume (0x3a47d). */
+            if (slider_preview - level >= 2560 || level - slider_preview >= 2560) {
+                gsnd_play(119, (50 * xc) >> 8, 0);
+                slider_preview = level;
+            }
+        }
+        if (!in->ldown) slider = -1;
     }
     gbl_frame_logo_close(&logo);
     if (memcmp(snd, snd0, sizeof snd) || memcmp(dif, dif0, sizeof dif) || !g_headless) {   /* both written back on exit */
