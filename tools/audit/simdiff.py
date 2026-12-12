@@ -1107,6 +1107,43 @@ def chunk_lifetime(rep, rnd, n):
 
 
 @test
+def detached_lifetime(rep, rnd, n):
+    """A detached part gets its last bounce before expiry and stays during mission end."""
+    e = gblemu.Emu()
+    e.call(0x4aed0)
+    obj, shape = e.alloc(0x80), e.alloc(0x80)
+    piece, body = 0x10eff4, 0x10df74
+    e.w32(TICKS, 10)
+    e.w32(shape + 0x38, 2)
+    e.stub(0x1e150, ret=shape)
+    e.stub(0x1c370)
+    e.stub(0x2c280)
+    I4 = ctypes.c_int32 * 4
+    run = lib('msim').shim_detached_lifetime
+    run.argtypes = (ctypes.c_int32, ctypes.c_int, I4)
+    run.restype = None
+    for now in (3639, 3640, 3641, 3900):
+        for ending in (0, 1):
+            e.w32(NOW, now)
+            e.w32(0xa669c, ending)
+            e.w32(0xaf960, 0)
+            e.w8(piece, 1)
+            e.w32(piece + 1, obj)
+            e.w32(body + 1, obj)
+            e.w32(body + 5, 65536)
+            e.w32(body + 9, -65536)
+            e.w32(body + 29, -1940)
+            e.w32(obj + 0x30, 0)
+            for i, value in enumerate((1 << 29, 0, 0, 0, 1 << 29, 0, 0, 0, 1 << 29)):
+                e.w32(obj + 0xc + 4 * i, value)
+            e.call(0x2bac0)
+            expected = (e.r8(piece), int(e.r32(body + 1) != 0), e.r32(0xaf960), e.rs32(obj + 0x30))
+            result = I4()
+            run(now, ending, result)
+            rep.check(tuple(result) == expected, (now, ending, expected, tuple(result)))
+
+
+@test
 def blast_order(rep, rnd, n):
     """Area damage runs in XPLO pool order even if impacts arrived in a different order."""
     e = gblemu.Emu()

@@ -222,6 +222,18 @@ void shim_chunk_lifetime(int32_t result[10])
     for (int axis = 0; axis < 3; axis++) result[7 + axis] = (int32_t)chunk->p[axis];
 }
 
+void shim_detached_lifetime(int32_t now, int ending, int32_t result[4])
+{
+    msim sim = {.now = (now * 1000 + 181) / 182, .ending = ending, .debris_count = 1,
+                .debris = {{.kind = 2, .p = {0, 2, 0}, .v = {1, -1, 0}, .moving = 1,
+                            .until = 3640, .rotation = {1 << 29, 0, 0, 0, 1 << 29, 0, 0, 0, 1 << 29}}}};
+    debris_step(&sim, 10);
+    result[0] = sim.debris_count;
+    result[1] = sim.debris_count && sim.debris[0].moving;
+    result[2] = (int32_t)sim.dos_rng_index;
+    result[3] = (int32_t)sim.debris[0].p[0];
+}
+
 int shim_debris_contact(const int32_t start[3], const int32_t delta[3],
                         const int32_t centre[3], int32_t radius, int32_t out[3])
 {

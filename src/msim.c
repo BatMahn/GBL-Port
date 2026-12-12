@@ -2120,17 +2120,10 @@ static void debris_step(msim *s, int32_t ticks)
     const int32_t now = sim_ticks(s);
     const int32_t fall = debris_gravity(s) * ticks;
     msim_debris *bodies[DEBRIS_MOTION_SLOTS] = {0};
-    int kept = 0;
     for (int i = 0; i < s->debris_count; i++) {
-        const msim_debris *d = &s->debris[i];
-        if (d->kind >= 2 && now > d->until) {
-            continue;
-        }
-        if (kept != i) s->debris[kept] = *d;
-        if (d->moving) bodies[d->motion_slot] = &s->debris[kept];
-        kept++;
+        msim_debris *d = &s->debris[i];
+        if (d->moving) bodies[d->motion_slot] = d;
     }
-    s->debris_count = kept;
     for (int slot = 0; slot < DEBRIS_MOTION_SLOTS; slot++) {
         msim_debris *d = bodies[slot];
         if (!d) continue;
@@ -2172,6 +2165,17 @@ static void debris_step(msim *s, int32_t ticks)
         }
         if (rest) d->moving = 0;
     }
+    /* 0x2bac0 steps every body before aging out detached geometry.
+     * Once the mission ends, detached geometry stays through the outro. */
+    if (s->ending) return;
+    int kept = 0;
+    for (int i = 0; i < s->debris_count; i++) {
+        const msim_debris *d = &s->debris[i];
+        if (d->kind >= 2 && now > d->until) continue;
+        if (kept != i) s->debris[kept] = *d;
+        kept++;
+    }
+    s->debris_count = kept;
 }
 
 static void car_inc(msim *s, int off);
