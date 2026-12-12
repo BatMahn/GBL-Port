@@ -1765,6 +1765,66 @@ static const texture *sat_texture(int slot)
     return g_scene.dos_bank0[slot] ? fx_texture_for_look(g_scene.dos_bank0[slot], 1) : NULL;
 }
 
+static void fx_mesh(const fx_live *e, fx_map_card *card, mech3d_part *part, wtb_object *object)
+{
+    *object = (wtb_object){.verts = card->corners, .vert_count = card->vert_count,
+                          .polys = card->polygons, .poly_count = card->poly_count, .dos_lod = -1};
+    *part = (mech3d_part){
+        .model = {.objects = object, .object_count = 1},
+        .objtype = card->objtype, .dos_sort = card->sortkey, .dos_link = e->dos_link << 8,
+        .facing = (card->objtype & 0xf0) == 0x10 || (card->objtype & 0xf0) == 0x60,
+        .has_rot = e->has_rot
+    };
+    for (int axis = 0; axis < 3; axis++) part->pos[axis] = (int32_t)lrintf(e->pos[axis]);
+    if (e->has_rot) memcpy(part->rot, e->rot, sizeof part->rot);
+}
+
+static void fx_test_spawn(void)
+{
+    /* TEST hook: type[:secs[:n]]. Place the first n - 1 effects behind the
+     * player so the one ahead of the cockpit occupies pool slot n - 1. */
+    static int done;
+    const char *spec = getenv("MW2_FX_TEST");
+    if (done || !spec) return;
+    const char *at = strchr(spec, ':'), *cnt = at ? strchr(at + 1, ':') : NULL;
+    if (g_sim.now < (at ? (int32_t)(atof(at + 1) * 1000.0) : 1000)) return;
+    const float heading = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;
+    const float dx = sinf(heading), dz = cosf(heading), y = g_sim.player_unit.y + 950.0f;
+    const int count = cnt ? atoi(cnt + 1) : 1, type = (int)strtol(spec, NULL, 16);
+    for (int q = 1; q < count; q++) {
+        const float behind[3] = {(float)g_pl.origin[0] - dx * 20000.0f, y,
+                                 (float)g_pl.origin[2] - dz * 20000.0f - (float)q * 1000.0f};
+        on_effect(NULL, type, behind, fx_sound(type));
+    }
+    const float ahead[3] = {(float)g_pl.origin[0] + dx * 3000.0f, y, (float)g_pl.origin[2] + dz * 3000.0f};
+    on_effect(NULL, type, ahead, fx_sound(type));
+    for (int q = 0; q < FX_LIVE; q++) if (g_fxw.e[q].alive && g_fxw.e[q].type == type)
+        printf("FXTEST type %x slot %d at %.0f,%.0f\n", type, g_fxw.e[q].slot,
+               (double)g_fxw.e[q].pos[0], (double)g_fxw.e[q].pos[2]);
+    done = 1;
+}
+
+static void fx_prepare_frame(void)
+{
+    const int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+    fx_update(&g_fxw, now);
+    if (!g_sim_ok) return;
+    /* A restart still counts when its projectile expired before the draw. */
+    if (g_sim.fxw) {
+        for (int k = 0; k < (int)(sizeof g_fxw.epoch / sizeof g_fxw.epoch[0]); k++) {
+            if (g_sim.fxw->mode[k] && g_sim.fxw->epoch[k] >= g_fxw.epoch[k]) {
+                g_fxw.epoch[k] = g_sim.fxw->epoch[k];
+                g_fxw.mode[k] = g_sim.fxw->mode[k];
+            }
+        }
+    }
+    for (int k = 0; k < FX_LIVE; k++) {
+        fx_live *e = &g_fxw.e[k];
+        if (e->alive && e->follow >= -1)
+            msim_follow_effect(&g_sim, e->follow, e->follow_node, e->pos);
+    }
+}
+
 static void sat_effects(satmap *map)
 {
     static mech3d_part parts[FX_LIVE];
@@ -1774,17 +1834,39 @@ static void sat_effects(satmap *map)
         if (!e->alive || e->slot < 0 || e->slot >= 32) continue;
         fx_map_card *card = &g_fxd.map_card[e->type][e->slot];
         if (card->poly_count == 0) continue;
-        objects[i] = (wtb_object){.verts = card->corners, .vert_count = card->vert_count,
-                                .polys = card->polygons, .poly_count = card->poly_count};
-        mech3d_part *part = &parts[i];
-        part->model = (wtb_model){.objects = &objects[i], .object_count = 1};
-        part->objtype = card->objtype;
-        part->dos_sort = card->sortkey;
-        part->facing = (card->objtype & 0xf0) == 0x10 || (card->objtype & 0xf0) == 0x60;
-        for (int axis = 0; axis < 3; axis++) part->pos[axis] = (int32_t)lrintf(e->pos[axis]);
-        part->has_rot = e->has_rot;
-        if (e->has_rot) memcpy(part->rot, e->rot, sizeof part->rot);
-        satmap_part(map, part, SATMAP_WORLD, 2, e->dos_link << 8);
+        fx_mesh(e, card, &parts[i], &objects[i]);
+        satmap_part(map, &parts[i], SATMAP_WORLD, 2, parts[i].dos_link);
+    }
+}
+
+/* The live death and jet cards are ordinary textured polygons in the DOS
+ * painter, like the terrain's fire cards. */
+static void dos_affine_effects(mech3d *scene, int capacity, const float eye[3], uint8_t listed[FX_LIVE])
+{
+    static wtb_object shapes[FX_LIVE];
+    int n = 0, indices[FX_LIVE];
+    for (int i = 0; i < FX_LIVE; i++) {
+        const fx_live *e = &g_fxw.e[i];
+        if (!e->alive || e->slot < 0 || e->slot >= 32) continue;
+        const fx_map_card *card = &g_fxd.map_card[e->type][e->slot];
+        if (card->poly_count > 0 && (card->polygons[0].color & 0xff00) == 0x7f00 &&
+            g_scene.slot[card->polygons[0].color & 0xff]) indices[n++] = i;
+    }
+    if (n == 0) return;
+    mech3d_part *grown = realloc(scene->parts, (size_t)(capacity + n) * sizeof *grown);
+    if (!grown) return;
+    scene->parts = grown;
+    for (int j = 0; j < n; j++) {
+        const int i = indices[j];
+        const fx_live *e = &g_fxw.e[i];
+        mech3d_part *part = &scene->parts[scene->part_count++];
+        fx_mesh(e, &g_fxd.map_card[e->type][e->slot], part, &shapes[i]);
+        if (part->facing) {
+            part->has_rot = part->facing = 0;
+            part->yaw = mech3d_heading(eye[0] - (float)part->pos[0], eye[2] - (float)part->pos[2]);
+        }
+        ie_world_colour(part);
+        listed[i] = 1;
     }
 }
 
@@ -2540,6 +2622,15 @@ static void scene_anim(glr *r)
     /* The original DOS scenery table's initial timestamp is -1. */
     const long scenery_ticks = t + (g_tex_kind == 3);
     for (i = 0; i < GLR_SLOTS; i++) {
+        /* XPLO restarts the same bank-1 CEL slots the scene painter uses. */
+        if (g_tex_kind == 3 && g_fx_ok && g_fxw.mode[GLR_SLOTS + i]) {
+            const int cel = fx_slot_frame(&g_fxd, &g_fxw, GLR_SLOTS + i, (int32_t)t);
+            const texture *frame = fx_texture_for_look(cel, 1);
+            if (frame) {
+                glr_slot_frame(r, i, frame);
+                continue;
+            }
+        }
         if (g_scene.nfr[i] < 2 || g_scene.rate[i] <= 0 || g_scene.mode[i] == 0) continue;
         const int f = c3d_frame_at(scenery_ticks, g_scene.nfr[i], g_scene.rate[i], g_scene.mode[i]);
         glr_slot_frame(r, i, g_scene.fr[i][f]);
@@ -6647,6 +6738,7 @@ int main(int argc, char **argv)
         running = 0;
     }
     while (running) {
+        uint8_t listed_fx[FX_LIVE] = {0};
         SDL_Event e;
         int reload = 0;
         uint32_t handled_controls = 0;
@@ -7986,6 +8078,10 @@ int main(int argc, char **argv)
                     g_sim_b8 = scale;
                 }
             }
+            if (g_fx_ok) {
+                fx_test_spawn();
+                fx_prepare_frame();
+            }
             all.parts = NULL;
             g_pit_first = -1;
             dos_links_frame(r);   /* the DOS draw list's object order */
@@ -8124,7 +8220,9 @@ int main(int argc, char **argv)
                     }
                     if (pp.model.object_count < 1) continue;
                     if (d->kind < 2 && tipool) { static int said; if (!said) { said = 1; printf("titanium: debris chunk drawn as pool model %s\n", pp.model_name); } }
-                    pp.dos_link = d->kind == 3 ? dos_link_world(d->part) : ((int64_t)1 << 40) + ((int64_t)k << 8);
+                    if (d->kind < 2) pp.dos_link = d->dos_link << 8;
+                    else if (d->kind == 3) pp.dos_link = dos_link_world(d->part);
+                    else pp.dos_link = ((int64_t)1 << 40) + ((int64_t)k << 8);
                     all.parts[all.part_count++] = pp;
                 }
                 if (all.parts && g_sim.paths && g_sim.world) {   /* world parts carried by path tasks (PTBL): as placed now */
@@ -8194,6 +8292,10 @@ int main(int argc, char **argv)
                             all.part_count++;
                         }
                     }
+                }
+                if (g_tex_kind == 3 && g_fx_ok && all.parts) {
+                    const float *eye = (g_camode == 3 || g_camode == 4) ? g_cam_eye : v.eye;
+                    dos_affine_effects(&all, total, eye, listed_fx);
                 }
                 g_pit_first = all.part_count;   /* the cockpit piece goes last (left out of viewport views) */
                 if (!show_pl && VIEW_IN_COCKPIT && !g_satmap && g_pl_ok && all.parts && !g_sim.player_unit.destroyed) {
@@ -8387,48 +8489,14 @@ int main(int argc, char **argv)
             int q = atoi(getenv("MW2_DEBUG_KILL"));
             if (q >= 0 && q < g_actor_count) g_sim.units[q].destroyed = 1;
         }
-        if (g_world && g_fx_ok && getenv("MW2_FX_TEST")) {   /* test: spawn an effect 30 m ahead of the player at 1 s ("type[:secs[:n]]":
-                                                                * n - 1 of the type first, 200 m behind the player, so the
-                                                                * shown one takes pool slot n - 1) */
-            static int done;
-            const char *at = strchr(getenv("MW2_FX_TEST"), ':'), *cnt = at ? strchr(at + 1, ':') : NULL;
-            if (!done && g_sim.now >= (at ? (int32_t)(atof(at + 1) * 1000.0) : 1000)) {
-                float h = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;
-                float p[3] = {(float)g_pl.origin[0] + sinf(h) * 3000.0f, g_sim.player_unit.y + 950.0f, (float)g_pl.origin[2] + cosf(h) * 3000.0f};
-                int q, nq = cnt ? atoi(cnt + 1) : 1, ty = (int)strtol(getenv("MW2_FX_TEST"), NULL, 16);
-                for (q = 1; q < nq; q++) {
-                    float pb[3] = {(float)g_pl.origin[0] - sinf(h) * 20000.0f, g_sim.player_unit.y + 950.0f, (float)g_pl.origin[2] - cosf(h) * 20000.0f - (float)q * 1000.0f};
-                    on_effect(NULL, ty, pb, fx_sound(ty));
-                }
-                on_effect(NULL, ty, p, fx_sound(ty));
-                for (q = 0; q < FX_LIVE; q++) if (g_fxw.e[q].alive && g_fxw.e[q].type == ty) printf("FXTEST type %x slot %d at %.0f,%.0f\n", ty, g_fxw.e[q].slot, (double)g_fxw.e[q].pos[0], (double)g_fxw.e[q].pos[2]);
-                done = 1;
-            }
-        }
         if (g_world && g_fx_ok) {   /* live weapon effects as camera-facing cards */
             static glr_sprite spr[GLR_MAX_SPRITES];
             int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
             int k, n = 0;
-            fx_update(&g_fxw, now);
-            /* Use the simulation's texture restarts, including shots whose
-             * projectile pool slot was freed before this frame was drawn. */
-            if (g_sim_ok && g_sim.fxw) {
-                for (k = 0; k < (int)(sizeof g_fxw.epoch / sizeof g_fxw.epoch[0]); k++)
-                    if (g_sim.fxw->mode[k] && g_sim.fxw->epoch[k] >= g_fxw.epoch[k]) {
-                        g_fxw.epoch[k] = g_sim.fxw->epoch[k];
-                        g_fxw.mode[k] = g_sim.fxw->mode[k];
-                    }
-            }
-            /* Place an attached fire on the same piece as its damage area. */
-            for (k = 0; g_sim_ok && k < FX_LIVE; k++) {
-                fx_live *e = &g_fxw.e[k];
-                if (!e->alive || e->follow < -1) continue;
-                msim_follow_effect(&g_sim, e->follow, e->follow_node, e->pos);
-            }
             for (k = 0; k < FX_LIVE && n < GLR_MAX_SPRITES; k++) {
                 const fx_live *e = &g_fxw.e[k];
                 texture *t;
-                if (!e->alive || !(t = fx_texture(fx_frame(&g_fxd, &g_fxw, e, now)))) continue;
+                if (listed_fx[k] || !e->alive || !(t = fx_texture(fx_frame(&g_fxd, &g_fxw, e, now)))) continue;
                 memcpy(spr[n].pos, e->pos, sizeof spr[n].pos);
                 spr[n].quad = 0; spr[n].ti = 0;
                 int cs = e->slot >= 0 && e->slot < FX_CARD_SLOTS ? e->slot : 0;   /* the pool slot's own model (MZL0_2 / _3: one polygon) */
