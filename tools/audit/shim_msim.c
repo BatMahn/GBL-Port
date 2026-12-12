@@ -198,6 +198,30 @@ void shim_debris_motion(int32_t y, int32_t radius, const int32_t movement[6], in
     result[15] = d->moving;
 }
 
+void shim_chunk_lifetime(int32_t result[10])
+{
+    fx_defs defs = {0};
+    defs.slots[0x0b] = 1;
+    msim s = {.now = 1000, .fxd = &defs, .debris_count = 1, .debris = {{
+        .kind = 0, .part = 0, .p = {0, 2, 0}, .v = {0, -1, 0}, .moving = 1, .motion_slot = 5,
+        .until = 182, .rotation = {0, 0, 1 << 29, 0, 1 << 29, 0, -(1 << 29), 0, 0}
+    }}};
+    msim_debris *chunk = &s.debris[0];
+    effect_step(&s, 10);
+    debris_step(&s, 10);
+    result[0] = chunk->until != 0;
+    result[1] = s.debris_count == 1 && chunk->moving;
+    result[2] = s.dos_rng_index;
+    result[3] = (int32_t)lrintf(chunk->v[1] * 65536.0f);
+
+    const float impact[3] = {10, 20, 30};
+    spawn_debris(&s, 1, impact);
+    result[4] = s.debris_count;
+    result[5] = chunk->motion_slot;
+    result[6] = chunk->rotation[2];
+    for (int axis = 0; axis < 3; axis++) result[7 + axis] = (int32_t)chunk->p[axis];
+}
+
 int shim_debris_contact(const int32_t start[3], const int32_t delta[3],
                         const int32_t centre[3], int32_t radius, int32_t out[3])
 {

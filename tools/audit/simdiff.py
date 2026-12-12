@@ -1068,6 +1068,45 @@ def debris_motion(rep, rnd, n):
 
 
 @test
+def chunk_lifetime(rep, rnd, n):
+    """An expired XPLO chunk keeps bouncing and can restart in its existing motion slot."""
+    e = gblemu.Emu()
+    e.call(0x4aed0)
+    obj, shape, config = e.alloc(0x80), e.alloc(0x80), e.alloc(16)
+    xp = 0x16af50
+    body = 0x10df74 + 33 * 5
+    e.w32(0xa5c94, config)
+    e.w32(0xa5bd8, 1940)
+    e.w32(0xa5bdc, 65536)
+    e.w32(TICKS, 10)
+    e.w32(xp, obj)
+    e.w32(xp + 0x14, 10)
+    e.w32(xp + 0x18, 1)
+    e.w32(xp + 0x24, 0x0b)
+    e.w32(body + 1, obj)
+    e.w32(body + 9, -65536)
+    e.w32(body + 29, -1940)
+    e.w32(shape + 0x38, 2)
+    for i, value in enumerate((0, 0, 1 << 29, 0, 1 << 29, 0, -(1 << 29), 0, 0)):
+        e.w32(obj + 0xc + 4 * i, value)
+    e.stub(0x1e150, ret=shape)
+    e.stub(0x1c370)
+    e.call(0x52670)
+    e.call(0x2bcb0, eax=5)
+    expected = [e.r32(xp + 0x18), int(e.r32(body + 1) == obj), e.r32(0xaf960), e.rs32(body + 9)]
+    e.call(0x52dd0, eax=10, edx=20, ebx=30, ecx=1)
+    active = [i for i in range(128) if e.r32(0x10df75 + i * 33) == obj]
+    expected.extend((len(active), active[0], e.rs32(obj + 0x14), *(e.rs32(obj + 0x30 + i * 4) for i in range(3))))
+    I10 = ctypes.c_int32 * 10
+    run = lib('msim').shim_chunk_lifetime
+    run.argtypes = (I10,)
+    run.restype = None
+    actual = I10()
+    run(actual)
+    rep.check(list(actual) == expected, f'DOS {expected}, port {list(actual)}')
+
+
+@test
 def blast_order(rep, rnd, n):
     """Area damage runs in XPLO pool order even if impacts arrived in a different order."""
     e = gblemu.Emu()

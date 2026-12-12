@@ -1703,7 +1703,7 @@ static void sat_lods(const float cam[3], float b8, int out[65])
 static int debris_pose(const msim_debris *d, const mech3d_part pool[PROJ_SLOTS], mech3d_part *part)
 {
     if (d->kind < 2) {
-        if (!g_proj_ok) return 0;
+        if (!g_proj_ok || !d->until) return 0;
         *part = pool[7 + d->kind];
     } else {
         const mech3d *model = d->kind == 2 ? msim_debris_model(&g_sim, d) : g_sim.world;

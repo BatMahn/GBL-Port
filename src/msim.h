@@ -28,7 +28,7 @@ typedef struct {
     int     repr;            /* the hull representation when the part came off */
     float   p[3], v[3];      /* cm, cm/tick */
     float   spin[3];         /* degrees/tick */
-    int32_t until;           /* ticks */
+    int32_t until;           /* ticks; zero when an effect chunk is hidden */
     int     moving, motion_slot;
     int32_t hp;              /* detached hull damage in 16.16, zero still intact */
     int32_t sphere[4];       /* local bounding sphere for ground contact and detached-part hits */

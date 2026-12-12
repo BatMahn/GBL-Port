@@ -1463,12 +1463,15 @@ enum { DEBRIS_MOTION_SLOTS = 128, DEBRIS_PART_SLOTS = 128 };
  * piece frees this slot while its separate geometry stays visible. */
 static int launch_debris(msim *s, msim_debris *d, int32_t until)
 {
-    unsigned char used[DEBRIS_MOTION_SLOTS] = {0};
-    for (int i = 0; i < s->debris_count; i++)
-        if (s->debris[i].moving) used[s->debris[i].motion_slot] = 1;
-    int slot = 0;
-    while (slot < DEBRIS_MOTION_SLOTS && used[slot]) slot++;
-    if (slot == DEBRIS_MOTION_SLOTS) return 0;
+    int slot = d->motion_slot;
+    if (!d->moving) {
+        unsigned char used[DEBRIS_MOTION_SLOTS] = {0};
+        for (int i = 0; i < s->debris_count; i++)
+            if (s->debris[i].moving) used[s->debris[i].motion_slot] = 1;
+        slot = 0;
+        while (slot < DEBRIS_MOTION_SLOTS && used[slot]) slot++;
+        if (slot == DEBRIS_MOTION_SLOTS) return 0;
+    }
 
     const int32_t scaled_gravity = debris_gravity(s) * 1024 / 0x794;
     const int32_t divisor = scaled_gravity > 0 ? scaled_gravity : 1;
@@ -1543,22 +1546,27 @@ static void spawn_debris(msim *s, int count, const float p[3])
     /* (not gated by CHUNKY EXPLOSIONS: the engine reads that only when instantiating GT 0x8000 debris nodes, 0x100254ad) */
     int32_t now = (int32_t)((int64_t)s->now * 182 / 1000);
     const int slots = s->fxd && s->fxd->slots[0x0b] < 32 ? s->fxd->slots[0x0b] : 32;
-    uint32_t used = 0;
+    msim_debris *chunks[32] = {0};
     for (int k = 0; k < s->debris_count; k++) {
-        const msim_debris *d = &s->debris[k];
-        if (d->kind < 2 && (unsigned)d->part < 32) used |= 1u << d->part;
+        msim_debris *d = &s->debris[k];
+        if (d->kind < 2 && (unsigned)d->part < 32) chunks[d->part] = d;
     }
-    /* MW2_SHT1 has 32 chunk objects, separate from their shared motion slots. */
-    for (int slot = 0; slot < slots && count > 0 && s->debris_count < MSIM_MAX_DEBRIS; slot++) {
-        if (used & (1u << slot)) continue;
-        msim_debris *d = &s->debris[s->debris_count++];
-        *d = (msim_debris){.kind = slot & 1, .part = slot,
-                          .rotation = {1 << 29, 0, 0, 0, 1 << 29, 0, 0, 0, 1 << 29}};
-        if (s->fxd) memcpy(d->sphere, s->fxd->chunk_sphere[slot], sizeof d->sphere);
+    /* 0x52dd0 can restart an expired chunk whose motion is still live.
+     * 0x2b690 reuses its body and keeps the object's current rotation. */
+    for (int slot = 0; slot < slots && count > 0; slot++) {
+        msim_debris *d = chunks[slot];
+        if (d && d->until) continue;
+        if (!d) {
+            if (s->debris_count == MSIM_MAX_DEBRIS) continue;
+            d = &s->debris[s->debris_count++];
+            *d = (msim_debris){.kind = slot & 1, .part = slot,
+                              .rotation = {1 << 29, 0, 0, 0, 1 << 29, 0, 0, 0, 1 << 29}};
+            if (s->fxd) memcpy(d->sphere, s->fxd->chunk_sphere[slot], sizeof d->sphere);
+        }
         memcpy(d->p, p, sizeof d->p);
         if (!launch_debris(s, d, now + fx_duration(0x0b))) {
-            s->debris_count--;
-            break;
+            if (!chunks[slot]) s->debris_count--;
+            continue;
         }
         d->dos_link = ++s->clist_next;
         count--;
@@ -1908,6 +1916,10 @@ static void effect_step(msim *s, int32_t frame_ticks)
     cheat_blast_step(s, frame_ticks);
     scenery_fire_heat(s, frame_ticks);
     gbl_area_damage(s, frame_ticks);
+    /* 0x528cc releases the visual slot. 0x2bcb0 keeps moving the body until rest. */
+    const int32_t now = sim_ticks(s);
+    for (int i = 0; i < s->debris_count; i++)
+        if (s->debris[i].kind < 2 && s->debris[i].until <= now) s->debris[i].until = 0;
     s->fx_stepped = 1;
 }
 
@@ -2111,7 +2123,7 @@ static void debris_step(msim *s, int32_t ticks)
     int kept = 0;
     for (int i = 0; i < s->debris_count; i++) {
         const msim_debris *d = &s->debris[i];
-        if (now > d->until || (now == d->until && d->kind < 2)) {
+        if (d->kind >= 2 && now > d->until) {
             continue;
         }
         if (kept != i) s->debris[kept] = *d;
