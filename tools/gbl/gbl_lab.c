@@ -648,11 +648,7 @@ static void gl_cust_click(int x, int y, int double_click)
             }
         } else if (pg == 3) {
             int per = e->dbl ? 2 : 1;
-            if (y >= 97 && y < 108) {
-                int cnt = (int)e->d.heat_sinking / per;
-                for (k = 1; k < 99; k++) ed_remove(e, (uint16_t)(6000 + k), 9);
-                e->dbl = !e->dbl; e->d.heat_sinking = (uint32_t)(cnt * (e->dbl ? 2 : 1)); ed_sync_sinks(e);
-            }
+            if (y >= 97 && y < 108) ed_toggle_sink_type(e);
             if (y >= 130 && y < 141) { e->d.heat_sinking += (uint32_t)per; ed_sync_sinks(e); }
             if (y >= 141 && y < 152 && (int)e->d.heat_sinking / per > 10) { e->d.heat_sinking -= (uint32_t)per; ed_sync_sinks(e); }
         } else if (pg == 4) {
@@ -1010,12 +1006,13 @@ static int gbl_mech_lab(void)
             case 4: gsnd_play(0x76, 0x32, 0); gl_prev_variant(); break;
             case 5: {   /* CUSTOMIZE: the next free user slot names the design */
                 int s;
+                mek_mass mm;
                 for (s = 100; s < 200 && gl_var[s][0]; s++) {}
                 if (s >= 200) { gbl_frame_dialog("Error: Too many mechs|of this variant to save.#Ok", 0); break; }
                 if (!gl_have) break;
                 gl_cust_slot = s;
-                ed_init(&gl_E, &gl_d);
-                { mek_mass mm; gl_masses(&gl_E.d, &mm); gl_E.dbl = mm.dbl; }   /* ed_init's double-sink guess with the new weapons' mass */
+                gl_masses(&gl_d, &mm);
+                ed_init(&gl_E, &gl_d, mm.dbl);
                 gl_E.page = 0;
                 cust = 1;
                 gl_show(0, 0); gl_show(4, 0); gl_show(0x10, 0);

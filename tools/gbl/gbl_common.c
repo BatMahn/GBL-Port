@@ -652,6 +652,7 @@ typedef struct {
     int      armor_loc, crit_loc, sel_fit, sel_table, sel_pool;
     int      masc;                /* tons */
     int      dbl;                 /* double heat sinks (else single: 1 slot, dissipation 1 each) */
+    int      external_sinks;      /* DOS also counts sinks with no corresponding criticals in the design */
 } medit;
 /* MW2SHELL's location names (0x7f57c), used by index as they stand: 1 Right Torso, 3 Left Torso, 4 Right Arm, 5 Left Arm,
  * 6 Right Leg, 7 Left Leg (the engine's "... Selected" list agrees). mek.h's MEK_RT / MEK_LT etc. name the other way round. */
@@ -695,13 +696,33 @@ static int ed_is_xl(const medit *e)
     for (k = 0; k < e->d.loc[MEK_RT].slot_count; k++) if (e->d.loc[MEK_RT].slots[k] == 5850) return 1;
     return 0;
 }
-static void ed_sync_sinks(medit *e)   /* heat sinks beyond the engine's capacity (rating / 25) take 2 slots each if double, else 1 */
+static int ed_external_sinks(const medit *e)
 {
-    int per = e->dbl ? 2 : 1, need = (int)e->d.heat_sinking / per - ed_rating(e) / 25, have = 0, k;
-    if (need < 0) need = 0;
-    for (k = 1; k < 99; k++) if (ed_count(e, (uint16_t)(6000 + k))) have++;
-    while (have < need) { ed_pool_add(e, ed_free_id(e, 6000), per); have++; }
-    while (have > need) { for (k = 98; k >= 1; k--) if (ed_count(e, (uint16_t)(6000 + k))) { ed_remove(e, (uint16_t)(6000 + k), 9); break; } have--; }
+    const int per = e->dbl ? 2 : 1;
+    const int rating = ed_rating(e);
+    const int need = (int)e->d.heat_sinking / per - (rating < 400 ? rating : 400) / 25;
+    return need > 0 ? need : 0;
+}
+
+static void ed_sync_sinks(medit *e)
+{
+    /* FASTER/SLOWER and ADD/DELETE only touch the change in the DOS count
+     * (0xabe88). Stock designs such as Raven omit pre-existing criticals. */
+    const int need = ed_external_sinks(e), per = e->dbl ? 2 : 1;
+    for (int k = e->external_sinks; k > need; k--) ed_remove(e, (uint16_t)(6000 + k), 9);
+    for (int k = e->external_sinks + 1; k <= need; k++) ed_pool_add(e, (uint16_t)(6000 + k), per);
+    e->external_sinks = need;
+}
+
+static void ed_toggle_sink_type(medit *e)
+{
+    /* Changing type unassigns every external sink (0x32170). */
+    const int count = (int)e->d.heat_sinking / (e->dbl ? 2 : 1);
+    for (int k = 1; k <= e->external_sinks; k++) ed_remove(e, (uint16_t)(6000 + k), 9);
+    e->dbl = !e->dbl;
+    const int per = e->dbl ? 2 : 1;
+    e->d.heat_sinking = (uint32_t)(count * per);
+    for (int k = 1; k <= e->external_sinks; k++) ed_pool_add(e, (uint16_t)(6000 + k), per);
 }
 static int ed_armor_alloc(const medit *e)
 {
@@ -793,7 +814,7 @@ static void ed_renumber_ammo_links(mek_def *d)
         }
 }
 
-static void ed_init(medit *e, const mek_def *d)
+static void ed_init(medit *e, const mek_def *d, int double_sinks)
 {
     memset(e, 0, sizeof *e);
     e->d = *d;
@@ -802,7 +823,8 @@ static void ed_init(medit *e, const mek_def *d)
     e->sel_fit = e->sel_table = e->sel_pool = -1;
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
-    { mek_mass mm; mek_masses(&e->d, &mm); e->dbl = mm.dbl; }
+    e->dbl = double_sinks;
+    e->external_sinks = ed_external_sinks(e);
 }
 /* GBL allows 14 weapons, 10 ammo bins per weapon, 25 in all, and 78 unassigned items. */
 static int ed_ammo_bins(const medit *e, uint32_t wid)

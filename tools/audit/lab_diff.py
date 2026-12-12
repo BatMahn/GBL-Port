@@ -133,7 +133,7 @@ def dos_item_delete(emu, meks, name, weapon, action):
                        bytes(emu.uc.mem_read(0xa9ad4, 8 * links)))
 
 
-def port_item_delete(binary, game, name, events):
+def port_edit(binary, game, name, events, save_frame=22):
     source = Path(game).resolve()
     with tempfile.TemporaryDirectory(prefix='gbl-lab-editor-') as directory:
         root = Path(directory)
@@ -145,9 +145,31 @@ def port_item_delete(binary, game, name, events):
         env = dict(os.environ, MW2_CONFIG=str(cfg), SDL_VIDEODRIVER='offscreen',
                    SDL_AUDIO_DRIVER='dummy', SDL_AUDIODRIVER='dummy', MW2_SFX_WAV=os.devnull,
                    GBL_SCREEN='9', GBL_CTX='2',
-                   GBL_EVENTS=events + ';22:m 68 429;23:c;40:q', GBL_MAX_FRAMES='45')
+                   GBL_EVENTS=events + f';{save_frame}:m 68 429;{save_frame + 1}:c;{save_frame + 18}:q',
+                   GBL_MAX_FRAMES=str(save_frame + 23))
         subprocess.run([binary, directory], env=env, check=True, timeout=20, capture_output=True)
-        return item_layout((install / 'mek' / f'{name[:5]}usr.mek').read_bytes())
+        return (install / 'mek' / f'{name[:5]}usr.mek').read_bytes()
+
+
+def dos_raven_sinks(emu, meks):
+    dos_masses(emu, meks, 'rvn00std')
+    emu.call(0x311b0)  # Engine Slower.
+    emu.w32(0xabf7c, 3)  # Left Torso.
+    emu.call(0x338b0, eax=emu.alloc(40))  # Assign the first unassigned critical.
+    slots = [(loc, slot, token) for loc in range(8) for slot in range(12)
+             if 6000 < (token := emu.r32(0xabf80 + 48 * loc + 4 * slot)) < 6100]
+    return emu.r32(0xabed0), slots
+
+
+def port_raven_sinks(binary, game):
+    chassis = ';'.join(f'{3 + 2 * k}:c' for k in range(10))  # Timber Wolf -> Raven.
+    events = (f'2:m 297 441;{chassis};24:m 65 412;25:c;28:m 460 177;29:c;'
+              '32:m 65 266;33:c;36:m 351 280;37:c;40:m 456 90;41:c')
+    mek = port_edit(binary, game, 'rvn00std', events, save_frame=44)
+    slots = [(loc, slot, token) for loc in range(8)
+             for slot, token in enumerate(struct.unpack_from('<12H', mek, 36 + 40 * loc))
+             if 6000 < token < 6100]
+    return struct.unpack_from('<I', mek, 4)[0], slots
 
 
 def main():
@@ -155,7 +177,7 @@ def main():
     ap.add_argument('--game', required=True, help='the GBL install folder (MW2.PRJ)')
     ap.add_argument('--bin', default='./gbl')
     ap.add_argument('--elf', default=os.environ.get('GBL_SHELL_ELF', '/home/claude/gbl/re/shellgbl.elf'))
-    ap.add_argument('--editor', action='store_true', help='also compare weapon and ammo deletions in saved MEKs')
+    ap.add_argument('--editor', action='store_true', help='also compare Mech Lab edits in saved MEKs')
     ap.add_argument('names', nargs='*')
     a = ap.parse_args()
     meks = prj_records(os.path.join(a.game, 'MW2.PRJ'), 'MEK')
@@ -197,7 +219,7 @@ def main():
         for label, name, weapon, action, events in cases:
             expected = dos_item_delete(emu, meks, name, weapon, action)
             try:
-                actual = port_item_delete(os.path.abspath(a.bin), a.game, name, events)
+                actual = item_layout(port_edit(os.path.abspath(a.bin), a.game, name, events))
             except (OSError, subprocess.SubprocessError) as ex:
                 ap.error(f'could not exercise the port Mech Lab: {ex}')
             if expected == actual:
@@ -207,6 +229,16 @@ def main():
                     if dos_value != port_value:
                         print(f'{label} differs in {part} (DOS/port): {dos_value}/{port_value}')
                 bad += 1
+        expected = dos_raven_sinks(emu, meks)
+        try:
+            actual = port_raven_sinks(os.path.abspath(a.bin), a.game)
+        except (OSError, subprocess.SubprocessError) as ex:
+            ap.error(f'could not save the edited Raven after assigning one sink: {ex}')
+        if expected == actual:
+            print('Raven slower engine: saved movement and heat sink criticals match DOS')
+        else:
+            print(f'Raven slower engine differs (DOS/port): {expected}/{actual}')
+            bad += 1
     return 1 if bad else 0
 
 
