@@ -190,6 +190,9 @@ def main():
             # Customize Timber Wolf and delete the first of two machine guns.
             ('Timber Wolf weapon deletion', 'tbr00std', 1001, 0x32f50,
              '6:m 65 412;7:c;10:m 70 190;11:c;14:m 230 155;15:c;18:m 233 267;19:c'),
+            # The DOS fitted row's second click invokes the same deletion.
+            ('Timber Wolf double-click deletion', 'tbr00std', 1001, 0x32f50,
+             '6:m 65 412;7:c;10:m 70 190;11:c;14:m 230 155;15:c;17:c'),
         ]
         for label, name, weapon, action, events in cases:
             expected = dos_item_delete(emu, meks, name, weapon, action)

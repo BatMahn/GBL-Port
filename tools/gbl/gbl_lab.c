@@ -598,7 +598,21 @@ static void gl_diag_draw(int sel)
  * AMMO / WEAPON INFO block 4 lines lower (MEASURED D2_cust_weapons.png: ADD WEAPON y 251, WEAPON INFO 284, Type 306) */
 static medit gl_E;
 static int gl_cust_slot;   /* the user slot the design will take (100..199) */
-static void gl_cust_click(int x, int y)
+
+static void gl_delete_fitted_weapon(medit *e)
+{
+    ed_del_weapon(e, e->sel_fit);
+    e->sel_fit = -1;
+    for (int k = 0; k < e->d.item_count; k++) {
+        const uint32_t id = e->d.items[k].id;
+        if (id < 5000 && gl_wp((int)(id / 100))) {
+            e->sel_fit = k;
+            break;
+        }
+    }
+}
+
+static void gl_cust_click(int x, int y, int double_click)
 {
     medit *e = &gl_E;
     mek_mass mm;
@@ -665,7 +679,14 @@ static void gl_cust_click(int x, int y)
             if (y >= 197 && y < 212) { if (x < 566 && L->armor > 0) L->armor--; else if (x >= 566 && torso && L->rear_armor > 0) L->rear_armor--; }
         } else if (pg == 7 || pg == 8) {   /* the WEAPONS TABLE (click 0x33810, sound 0x52 DAT_000acfd0) */
             int list[35], n = gl_wtable(list);
-            for (k = 0; k < n; k++) if (y >= 86 + 11 * k && y < 97 + 11 * k) { e->sel_table = k; gsnd_play(0x52, 0x28, 0); }
+            for (k = 0; k < n; k++)
+                if (y >= 86 + 11 * k && y < 97 + 11 * k) {
+                    if (double_click && e->sel_table == k) gl_add_weapon(e, list[k]);
+                    e->sel_table = k;
+                    e->sel_fit = -1;   /* the original shares selection between the table and the fitted list (0xabf78) */
+                    gsnd_play(0x52, 0x28, 0);
+                    break;
+                }
         } else if (pg == 9) {
             if (y >= 97 && y < 108) {
                 int t = masc_tons((int)e->d.tonnage);
@@ -701,19 +722,17 @@ static void gl_cust_click(int x, int y)
             for (k = 0; k < e->d.item_count && nw < GL_MAXW; k++) {
                 const uint32_t id = e->d.items[k].id;
                 if (id >= 5000 || !gl_wp((int)(id / 100))) continue;
-                if (y >= 86 + 11 * nw && y < 97 + 11 * nw) e->sel_fit = k;
+                if (y >= 86 + 11 * nw && y < 97 + 11 * nw) {
+                    e->sel_table = -1;
+                    if (double_click && e->sel_fit == k) gl_delete_fitted_weapon(e);   /* click callback 0x337d0 */
+                    else e->sel_fit = k;
+                    break;
+                }
                 nw++;
             }
             if (y >= 251 && y < 262 && x < 322 && e->sel_table >= 0 && e->sel_table < n) gl_add_weapon(e, list[e->sel_table]);   /* ADD WEAPON */
             if (y >= 251 && y < 262 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) gl_add_ammo(e, e->sel_fit);   /* ADD AMMO */
-            if (y >= 262 && y < 273 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) {
-                ed_del_weapon(e, e->sel_fit);
-                e->sel_fit = -1;
-                for (k = 0; k < e->d.item_count; k++) {
-                    const uint32_t id = e->d.items[k].id;
-                    if (id < 5000 && gl_wp((int)(id / 100))) { e->sel_fit = k; break; }
-                }
-            }   /* DELETE WEAPON */
+            if (y >= 262 && y < 273 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) gl_delete_fitted_weapon(e);   /* DELETE WEAPON */
             if (y >= 262 && y < 273 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_ammo(e, e->d.items[e->sel_fit].id);          /* DELETE AMMO */
         } else if (pg == 10) {
             mek_loc *L = &e->d.loc[e->crit_loc];
@@ -930,7 +949,7 @@ static int gbl_mech_lab(void)
     gl_voice_play();
     while (ret == -1) {
         gbl_input *in;
-        int h;
+        int h, double_click;
         char t[96];
         for (k = 0; k < 10; k++) en[k] = cust ? (k == 7 || k == 8) : (k != 7 && k != 8 && !(lock && (k == 1 || k == 2)));
         en[9] = !cust && gl_vs >= 100 && gl_custom[gl_vs - 100];
@@ -976,6 +995,7 @@ static int gbl_mech_lab(void)
         gbl_draw_cursor(g_in.mx, g_in.my);
         in = gbl_frame();
         if (in->quit) { ret = -3; break; }
+        double_click = in->lclick && gp_dbl_click(in);
         h = gh_hit(HOT, 10, en, in->mx, in->my);
         if (in->lclick && h >= 0) {
             switch (h) {
@@ -1027,7 +1047,7 @@ static int gbl_mech_lab(void)
                 }
                 break;
             }
-        } else if (in->lclick && cust) gl_cust_click(in->mx, in->my);
+        } else if (in->lclick && cust) gl_cust_click(in->mx, in->my, double_click);
         if (ret == -1) {
             int r = gbl_global_menu();   /* FUN_00026f10 every pass (local_64 == -1) */
             if (r != -1) ret = r;
