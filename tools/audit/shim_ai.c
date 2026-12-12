@@ -220,6 +220,21 @@ int shim_contact_pick(int contact, int reverse, int jump_man, int man, int *ends
     *ends = contact_rule(&m, &v);
     return choose_manoeuvre(&m, &v);
 }
+
+int shim_manoeuvre_landing_pick(int previous, unsigned roll, int queued, int fuel, int standing, float limit)
+{
+    ai_mind mind;
+    const ai_view view = {.can_jump = fuel >= 6, .height = standing ? 0.0f : 1.0f,
+                          .twist_limit = limit, .pilot_level = 1};
+    ai_init(&mind, 0);
+    ai_set_class(&mind, 1, 50);
+    ai_gbl_profile(&mind, 100, NULL, NULL, NULL);
+    mind.roll = deadline_roll;
+    mind.roll_context = &roll;
+    mind.prev_man = previous;
+    mind.queue5 = queued;
+    return choose_manoeuvre(&mind, &view);
+}
 /* manoeuvre 1's slot pick (flank_pick) for a bearing off the target's facing, rand(2) result r2 and the counters */
 int shim_flank_pick(float rel, int r2, const int *own, const int *tgt)
 { ai_mind m; ai_init(&m, 0); return flank_pick(&m, rel, r2, own, tgt); }

@@ -1627,6 +1627,41 @@ def contact_rule(rep, rnd, n):
                               'contact %d reverse %d +0x194 %d man %d: dos pick %d end %d, port pick %d end %d' % (contact, rev, j, man, dos, dend, prt, ends.value))
 
 @test
+def ai_landing_manoeuvre_pick(rep, rnd, n):
+    """Match the post-jump choice on the ground and the narrow-traverse choice."""
+    e = gblemu.Emu()
+    actor, controller = e.alloc(0x200), e.alloc(0x112)
+    e.w32(actor, 1)
+    e.w32(actor + 0x20, controller)
+    e.w16(actor + 0x14a, 0x201)
+    e.w32(actor + 0x1ac, 0xa6e78)
+    e.w32(controller + 0xf0, 1)
+    e.stub(0x22b50)
+    choose = lib('ai').shim_manoeuvre_landing_pick
+    choose.argtypes = (ctypes.c_int, ctypes.c_uint) + (ctypes.c_int,) * 3 + (ctypes.c_float,)
+    for roll in range(3):
+        e.stub(0x4af60, ret=roll)
+        e.w8(actor + 0x171, 4)
+        for queued in (0, 1):
+            for standing in (0, 1):
+                for fuel in (0, 5, 6, 1820):
+                    e.w32(actor + 0x182, queued)
+                    e.w32(actor + 0x78, standing)
+                    e.w32(controller + 0xc4, fuel)
+                    e.w32(controller + 0xe4, 90 << 16)
+                    expected = e.call(0x2cb80, eax=actor)
+                    actual = choose(4, roll, queued, fuel, standing, 90)
+                    rep.check(actual == expected, (roll, queued, standing, fuel, expected, actual))
+    e.stub(0x4af60)
+    e.w8(actor + 0x171, 11)   # Its only follow-up is manoeuvre 3.
+    for limit in (0, 1, 9, 10, 90, 360):
+        e.w32(controller + 0xe4, limit << 16)
+        expected = e.call(0x2cb80, eax=actor)
+        actual = choose(11, 0, 0, 10, 1, limit)
+        rep.check(actual == expected, (limit, expected, actual))
+
+
+@test
 def flank_pick(rep, rnd, n):
     """GBL 0x2e9f0 (manoeuvre 1's slot: the sector of the attacker's bearing off the target's facing - 0x233f0 stubbed with
     the angle - and the counters +0x1a0..+0x1a7: the front case on the attacker's OWN record, the others on the target's)

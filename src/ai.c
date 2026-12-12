@@ -373,8 +373,8 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
             if (!jets_ok(v, 20.0f) || !level_lt4) continue;                       /* re-roll the same row */
             if (v->twist_limit < 360.0f && fabsf(wrap180(v->enemy_bearing - v->heading)) > v->twist_limit) pick = 0;
         }
-        if (pick == 3 && v->twist_limit > 0 && v->twist_limit < 10.0f) pick = 2;  /* engine override */
-        if ((pick == 5 || pick == 9) && !v->can_jump) pick = 0;                   /* port: no jets / fuel */
+        if (pick == 3 && v->twist_limit < 10.0f) pick = 2;  /* GBL 0x2ce24 */
+        if (pick == 5 && v->height <= 0.0f) pick = 0;      /* GBL 0x2ce3d: the unit has landed */
         return pick;
     }
     return 0;
