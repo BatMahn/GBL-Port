@@ -2647,7 +2647,7 @@ static void camera_modes(glr_view *v, int advancing)
  * voice and the same second (or none) drops the new one when the limit is -1, or when it is the limit-th such (asm
  * 0x1003135b: 0xffff -> drop). The end sequence's flush (0x10031640(1), 264 ticks in) drops queued entries below 0x50,
  * cuts a playing one below 0x50, and from then on nothing is posted (DAT_1024f6c4). */
-static const short VQ_TBL[][3] = {   /* 0x1024e6a8 (the later of two records for one voice wins: 64 -> limit -1) */
+static const short VQ_TBL[][3] = {   /* GBL 0xa878c (the later of two records for one voice wins: 64 -> limit -1) */
     {3,80,-1}, {4,80,-1}, {5,80,-1}, {9,80,-1}, {12,80,-1}, {14,80,1}, {15,80,1}, {16,80,-1}, {62,80,-1}, {64,80,-1},
     {68,80,-1}, {75,80,-1}, {88,80,-1}, {89,80,-1}, {90,80,-1}, {91,80,-1}, {92,80,-1}, {93,80,-1}, {95,80,-1},
     {96,80,-1}, {97,80,-1}, {98,80,-1}, {99,80,-1}, {100,80,-1}, {101,80,-1}, {102,80,-1}, {103,80,-1}, {104,80,-1},
@@ -2772,9 +2772,10 @@ static void speech_drain(void)
                 g_speech_phase = line->voice > 0 && line->suffix > 0 ? SPEECH_FIRST : SPEECH_LAST;
                 return;
             }
-        } else if (speech_is_file(line)) {
-            if (speech_play_file(line->name)) { g_speech_phase = SPEECH_LAST; return; }
-        } else if (line->text[0]) hud_message_ex(line->text, 0x71c, 0x32);
+        } else if (speech_is_file(line) && speech_play_file(line->name)) {
+            g_speech_phase = SPEECH_LAST;
+            return;
+        }
         /* 0x42909 immediately advances past a line that could not start. */
         speech_pop();
     }
@@ -2820,14 +2821,13 @@ static void on_radio_msg(void *user, const char *sound, const char *text)
         const size_t limit = sizeof line.text - 1;
         const size_t len = strlen(text) < limit ? strlen(text) : limit;
         snprintf(line.text, sizeof line.text, "%.*s%s", (int)len, text, len < limit ? "." : "");
-        if (g_sfx && !g_voice_off && sound && sound[0] && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
+        if (g_sfx && !g_voice_off && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
     }
     if (line.name[0] || line.text[0]) speech_post(&line);
 }
 
 static void hud_message_v2(const char *m, int voice, int suffix)
 {
-    const size_t len = strlen(m);
     speech_line line = {.voice = voice > 0 ? voice : 0, .suffix = suffix > 0 ? suffix : 0,
                         .priority = voice > 0 ? vq_rec(voice, 1) : -1};
     if (getenv("MW2_STATE_DUMP")) {
@@ -2836,7 +2836,9 @@ static void hud_message_v2(const char *m, int voice, int suffix)
     }
     if (!line.voice && !line.suffix) { hud_message_ex(m, 0x16c, 0x32); return; }
     const size_t limit = sizeof line.text - 1;
-    snprintf(line.text, sizeof line.text, "%.*s%s", (int)limit, m, len && len < limit && m[len - 1] != '.' ? "." : "");
+    const size_t len = strnlen(m, limit);
+    memcpy(line.text, m, len);
+    if (len && len < limit && m[len - 1] != '.') line.text[len] = '.';
     if (g_sfx && !g_voice_off && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
     speech_post(&line);
 }
@@ -5852,8 +5854,11 @@ static void test_node_ok(const char *r)
 }
 static void test_radio(const char *rest)
 {
-    char sound[12];
-    if (sscanf(rest, "%11[^,]", sound) == 1) on_radio_msg(NULL, sound, NULL);
+    char sound[12], text[52] = {0};
+    const size_t len = strcspn(rest, "|,");
+    snprintf(sound, sizeof sound, "%.*s", (int)len, rest);
+    if (rest[len] == '|') sscanf(rest + len + 1, "%51[^,]", text);
+    on_radio_msg(NULL, sound, text);
 }
 static int test_fired;   /* volleys the player has fired (a weapon leaving READY for FIRING / REPEAT / RECYCLE) */
 static void test_dump(const char *tag)

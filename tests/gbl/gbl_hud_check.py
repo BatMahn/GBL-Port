@@ -237,7 +237,7 @@ def main():
         f.write(snd_data)
     out = run(inst, {
         'MW2_AUTOPILOT': '22,0,-999,0,%s,1' % os.path.join(work, 'radio.ppm'),
-        'MW2_TEST_RADIO': '0.15:BET5,0.35:ZZNOSPEECH,0.35:BET10,0.4:ZZNOCOCKPIT',
+        'MW2_TEST_RADIO': '0.15:BET5,0.35:ZZNOSPEECH,0.35:|Radio without a recording,0.35:BET10,0.4:ZZNOCOCKPIT',
         'MW2_KEYS': '0.45:a', 'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1', 'MW2_STATE_DUMP': '1',
         'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
     }, scene='MAROSCN1')
@@ -246,6 +246,8 @@ def main():
     check('Unavailable radio lines retire on the same update as the next playable line',
           'BET10' in radio and radio.get('ZZNOSPEECH') == radio['BET10'] and
           cockpit is not None and radio.get('ZZNOCOCKPIT') == round(float(cockpit[1]) * 1000), str(radio))
+    check('Caption-only radio lines are skipped with Voice enabled',
+          'Radio without a recording' not in out)
     os.remove(snd_cfg)
     if os.path.isfile(os.path.join(src, 'MW2SND.CFG')):
         os.symlink(os.path.realpath(os.path.join(src, 'MW2SND.CFG')), snd_cfg)
