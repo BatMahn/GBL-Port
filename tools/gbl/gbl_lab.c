@@ -628,18 +628,7 @@ static void gl_cust_click(int x, int y, int double_click)
     if (x >= 440 && x <= 626) {   /* the right panel */
         if (pg == 0) {
             int r = ed_rating(e);
-            if (y >= 97 && y < 108) {   /* Type: XL <-> Std */
-                if (ed_is_xl(e)) { for (k = 0; k < 12; k++) { if (e->d.loc[MEK_RT].slots[k] == 5850) e->d.loc[MEK_RT].slots[k] = 0; if (e->d.loc[MEK_LT].slots[k] == 5850) e->d.loc[MEK_LT].slots[k] = 0; } }
-                else {
-                    int sides[2] = {MEK_RT, MEK_LT}, sd, q;
-                    for (sd = 0; sd < 2; sd++) for (q = 0; q < 2 && q < e->d.loc[sides[sd]].slot_count; q++) {
-                        mek_loc *L = &e->d.loc[sides[sd]];
-                        uint16_t was = L->slots[q];
-                        if (was && was != 5850) { int kk, n = 0; for (kk = 0; kk < L->slot_count; kk++) if (L->slots[kk] == was) { L->slots[kk] = 0; n++; } ed_pool_add(e, was, n); }
-                        L->slots[q] = 5850;
-                    }
-                }
-            }
+            if (y >= 97 && y < 108) ed_toggle_xl(e);
             if (y >= 163 && y < 174 && r + (int)e->d.tonnage <= 400) { e->d.walk_mp++; ed_sync_sinks(e); }   /* FASTER */
             if (y >= 174 && y < 185 && e->d.walk_mp > 1) {                                                 /* SLOWER */
                 e->d.walk_mp--;

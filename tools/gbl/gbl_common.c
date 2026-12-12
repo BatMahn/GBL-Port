@@ -696,6 +696,42 @@ static int ed_is_xl(const medit *e)
     for (k = 0; k < e->d.loc[MEK_RT].slot_count; k++) if (e->d.loc[MEK_RT].slots[k] == 5850) return 1;
     return 0;
 }
+
+static void ed_unplace_all(medit *e, uint16_t id)
+{
+    int count = 0;
+    for (int l = 0; l < MEK_LOC_COUNT; l++) {
+        mek_loc *loc = &e->d.loc[l];
+        for (int k = 0; k < loc->slot_count; k++)
+            if (loc->slots[k] == id) {
+                loc->slots[k] = 0;
+                count++;
+            }
+    }
+    ed_pool_add(e, id, count);
+}
+
+static void ed_toggle_xl(medit *e)
+{
+    static const int sides[] = {MEK_LT, MEK_RT};
+    const int xl = ed_is_xl(e);
+    for (int sd = 0; sd < 2; sd++) {
+        mek_loc *loc = &e->d.loc[sides[sd]];
+        if (xl) {
+            for (int k = 0; k < loc->slot_count; k++)
+                if (loc->slots[k] == 5850) loc->slots[k] = 0;
+            continue;
+        }
+        for (int k = 0; k < 2 && k < loc->slot_count; k++) {
+            const uint16_t item = loc->slots[k];
+            /* DOS (0x31510) unassigns the whole item, including copies in
+             * other locations, then reserves the XL engine's criticals. */
+            if (item && item != 5850) ed_unplace_all(e, item);
+            loc->slots[k] = 5850;
+        }
+    }
+}
+
 static int ed_external_sinks(const medit *e)
 {
     const int per = e->dbl ? 2 : 1;
@@ -934,11 +970,9 @@ static int ed_single(uint16_t id) { return (id >= 7000 && id < 10000) || id >= 1
 static void ed_unassign(medit *e, int loc, int s)
 {
     uint16_t id = e->d.loc[loc].slots[s];
-    int l, k;
     if (!ed_removable(id) || (id >= 5400 && id < 5500)) return;   /* structure; actuators belong to the EQUIPMENT page */
     if (ed_single(id)) { e->d.loc[loc].slots[s] = 0; ed_pool_add(e, id, 1); return; }
-    for (l = 0; l < MEK_LOC_COUNT; l++) for (k = 0; k < e->d.loc[l].slot_count; k++)
-        if (e->d.loc[l].slots[k] == id) { e->d.loc[l].slots[k] = 0; ed_pool_add(e, id, 1); }
+    ed_unplace_all(e, id);
 }
 static const int DIAG_ORDER[8] = {4,5,6,7,1,3,2,0};   /* the diagram's pieces: piece p is location p */
 
