@@ -618,6 +618,7 @@ redo:
         if (click) {
             switch (h) {
             case 0:   /* LOGOFF */
+                gsnd_stop(0x7a);
                 gs_show_frame(1, 1);
                 draw_bg(); gs_update(); gbl_frame();
                 next = 1;

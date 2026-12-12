@@ -153,9 +153,8 @@ void main() {
   }
   // a cockpit polygon (the DOS cockpit set) with a corner nearer than its near plane (32 quarter units): clipped there in
   // the camera's integers as the original does (0x3ec8e -> 0x3e8fe) - GL's own near plane (60 cm) would cut it far
-  // short and leave its coverage unaligned (DOSBox BASSSCN1 Timber Wolf: the sill's seams showed the sky). Each fan
-  // triangle is laid over the clipped polygon's screen box (w 1: not clipped by GL) and the fragment shader keeps the
-  // DOS span's pixels
+  // short and leave its coverage unaligned (DOSBox BASSSCN1 Timber Wolf: the sill's seams showed the sky).
+  // Draw a triangle over the polygon's screen box and let the fragment shader keep the DOS span's pixels.
   // World polygons the same, at the view's near plane (DAT_001617f8 = +0x3c x 4, (zoom x half width >> 17) + 1 cm - 257
   // cm at 1024 wide): GBL 0x3ec8e clips every listed polygon there. Before, only GL's near plane (60 cm) cut them, and a
   // corner between the two projected far outside the window - beyond 32767 px at high resolutions, where the span
@@ -179,6 +178,13 @@ void main() {
       if (((int(dvtx(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) break;
     }
     if (near) {
+      // An opaque DOS fill backed by scanline records covers the entire clipped face.
+      // Repeating the same screen box for every fan triangle can multiply terrain overdraw when looking down.
+      int kind = int(a_color.r + 0.5);
+      if (rel >= 3 && u_dos_tc == 0 && v_drec >= 0 && kind != 2) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
       ivec2 lo = ivec2(1 << 30), hi = ivec2(-(1 << 30)); bool any = false; float tt;
       for (int k = 0; k <= n && n >= 3; k++) {
         int cur = k % n, prv = (k + n - 1) % n;

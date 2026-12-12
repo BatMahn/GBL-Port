@@ -98,7 +98,7 @@ static int font_height(const font *fo) { return fo->d && fo->len > 12 ? (fo->d[8
  * aware, keeps the letterforms) and linearly filtered - so text stays crisp in native fullscreen. Headless captures
  * still rasterise into the frame. The queue is cleared when a frame starts (draw_bg / text_layer_clear). */
 static int g_text_hires;   /* set once a renderer exists */
-typedef struct { const font *fo; int x, y, remap1; char t[96]; const uint8_t (*pal)[3]; uint32_t palsum; } text_item;
+typedef struct { const font *fo; int x, y, remap1, bitmap; char t[96]; const uint8_t (*pal)[3]; uint32_t palsum; } text_item;
 static text_item g_text[256];
 static int g_ntext;
 static void text_layer_clear(void) { g_ntext = 0; }
@@ -143,7 +143,7 @@ static void draw_text(const font *fo, int x, int y, const char *t, const uint8_t
     if (g_ntext < 256 && fo->d) {
         text_item *it = &g_text[g_ntext++];
         int k;
-        it->fo = fo; it->x = x; it->y = y; it->remap1 = remap1; it->pal = pal;
+        it->fo = fo; it->x = x; it->y = y; it->remap1 = remap1; it->pal = pal; it->bitmap = 0;
         snprintf(it->t, sizeof it->t, "%s", t);
         it->palsum = 0;
         for (k = 0; k < 256; k++) it->palsum = it->palsum * 31u + (uint32_t)(pal[k][0] | pal[k][1] << 8 | pal[k][2] << 16);
@@ -336,7 +336,7 @@ static void text_layer_draw(SDL_Renderer *rd)
         const char *t;
         float x = (float)it->x;
         int fh = it->fo->d[8];
-        if (vec_text(rd, it)) continue;
+        if (!it->bitmap && vec_text(rd, it)) continue;
         for (t = it->t; *t; t++) {
             int gw = 4;
             SDL_Texture *tex = glyph_texture(rd, it, (unsigned char)*t & 127, &gw);

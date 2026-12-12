@@ -1145,6 +1145,8 @@ static int gbl_launch(const char *scen, int ret_state)
     setenv("MW2_OF", GBL_FORM[g_gstar[0].formation >= 0 && g_gstar[0].formation < 6 ? g_gstar[0].formation : 0], 1);
     if (g_gstar[1].size) setenv("MW2_OE", GBL_FORM[g_gstar[1].formation >= 0 && g_gstar[1].formation < 6 ? g_gstar[1].formation : 0], 1);
     else unsetenv("MW2_OE");
+    if (g_ctx == 2) setenv("GBL_COMBAT_SIM", "1", 1);
+    else unsetenv("GBL_COMBAT_SIM");
     setenv("MW2_PILOT", g_gstar[0].slot[0].name1, 1);
     setenv("MW2_CD_DATA", portcfg_cd_data(), 1);
     sim_command(line, sizeof line, up, save);

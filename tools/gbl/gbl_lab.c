@@ -389,6 +389,7 @@ static void gl_add_weapon(medit *e, int w)   /* ADD WEAPON: the weapon, plus a t
 /* ---- the variant slots (0xacfdc: 200 x 13 bytes): 0 = <code>00std always, 1-99 <code>NNstd when MW2.PRJ has it,
  * 100-199 the files mek\<code>NNusr.mek (findfirst; slot 100 + NN) */
 static char gl_var[200][13];
+static unsigned char gl_custom[100];   /* custom slots backed by an installed MEK file */
 static int gl_vs;        /* DAT_000ada04 */
 static int gl_m;         /* DAT_00084d60 the chassis */
 static int gl_cnt = 24;  /* DAT_00084d38 */
@@ -411,6 +412,7 @@ static void gl_variants(void)
     prj_archive *a;
     int i;
     memset(gl_var, 0, sizeof gl_var);
+    memset(gl_custom, 0, sizeof gl_custom);
     snprintf(gl_var[0], 13, "%s%02dstd", code, 0);
     if ((a = prj_open(gpath("MW2.PRJ"), err, sizeof err))) {   /* FUN_0001ca20 */
         int t = prj_find_type(a, "MEK");
@@ -428,6 +430,7 @@ static void gl_variants(void)
             const char *f = de->d_name;
             if (strlen(f) == 12 && !strncasecmp(f, code, 3) && isdigit((unsigned char)f[3]) && isdigit((unsigned char)f[4]) && !strncasecmp(f + 5, "usr.mek", 7)) {
                 int s = 100 + (f[3] - '0') * 10 + (f[4] - '0'), k;
+                gl_custom[s - 100] = 1;
                 snprintf(gl_var[s], 13, "%.8s", f);
                 for (k = 0; gl_var[s][k]; k++) gl_var[s][k] = (char)tolower((unsigned char)gl_var[s][k]);
             }
@@ -686,10 +689,22 @@ static void gl_cust_click(int x, int y)
             { int l = gl_diag_hit(x, y); if (l >= 0) { gsnd_play(0x52, 0x28, 0); for (k = 0; k < 8; k++) if (ARMOR_ORDER[k] == l) e->armor_loc = k; } }   /* sound INFERRED: base 0x50 + 2 */
         } else if (pg == 7 || pg == 8) {
             int nw = 0, list[35], n = gl_wtable(list);
-            for (k = 0; k < e->d.item_count; k++) if (e->d.items[k].id < 5000) { if (nw < GL_MAXW && y >= 86 + 11 * nw && y < 97 + 11 * nw) e->sel_fit = k; nw++; }
+            for (k = 0; k < e->d.item_count && nw < GL_MAXW; k++) {
+                const uint32_t id = e->d.items[k].id;
+                if (id >= 5000 || !gl_wp((int)(id / 100))) continue;
+                if (y >= 86 + 11 * nw && y < 97 + 11 * nw) e->sel_fit = k;
+                nw++;
+            }
             if (y >= 251 && y < 262 && x < 322 && e->sel_table >= 0 && e->sel_table < n) gl_add_weapon(e, list[e->sel_table]);   /* ADD WEAPON */
             if (y >= 251 && y < 262 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) gl_add_ammo(e, e->sel_fit);   /* ADD AMMO */
-            if (y >= 262 && y < 273 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) { ed_del_weapon(e, e->sel_fit); e->sel_fit = -1; }   /* DELETE WEAPON */
+            if (y >= 262 && y < 273 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) {
+                ed_del_weapon(e, e->sel_fit);
+                e->sel_fit = -1;
+                for (k = 0; k < e->d.item_count; k++) {
+                    const uint32_t id = e->d.items[k].id;
+                    if (id < 5000 && gl_wp((int)(id / 100))) { e->sel_fit = k; break; }
+                }
+            }   /* DELETE WEAPON */
             if (y >= 262 && y < 273 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_ammo(e, e->d.items[e->sel_fit].id);          /* DELETE AMMO */
         } else if (pg == 10) {
             mek_loc *L = &e->d.loc[e->crit_loc];
@@ -905,7 +920,8 @@ static int gbl_mech_lab(void)
         gbl_input *in;
         int h;
         char t[96];
-        for (k = 0; k < 10; k++) en[k] = cust ? (k == 7 || k == 8) : (k != 7 && k != 8 && (k != 9 || gl_vs >= 100) && !(lock && (k == 1 || k == 2)));
+        for (k = 0; k < 10; k++) en[k] = cust ? (k == 7 || k == 8) : (k != 7 && k != 8 && !(lock && (k == 1 || k == 2)));
+        en[9] = !cust && gl_vs >= 100 && gl_custom[gl_vs - 100];
         h = gh_hit(HOT, 10, en, g_in.mx, g_in.my);
         /* the per-frame clip states (0x37d.. switch on the hotspot under the pointer) */
         switch (h) {
@@ -916,16 +932,17 @@ static int gbl_mech_lab(void)
         case 6: gl_show(0x11, 0); gl_show(0x12, 1); gl_show(0x13, 1); gl_show(0x14, 1); gl_show(0x15, 0); gl_show(0x16, 0); break;
         case 7: gl_show(0x1c, 1); gl_show(0x19, 0); gl_show(0x1b, 0); gl_show(0x18, 1); break;
         case 8: gl_show(0x1b, 1); gl_show(0x18, 0); gl_show(0x1c, 0); gl_show(0x19, 1); break;
-        case 9: gl_show(0x1a, 1); gl_show(0x17, 0); break;
+        case 9: break;
         default:
             if (cust) { gl_show(0x18, 1); gl_show(0x19, 1); gl_show(0x1b, 0); gl_show(0x1c, 0); }
             else {
                 gl_show(0x11, 1); gl_show(0x12, 1); gl_show(0x13, 1);
-                if (gl_vs >= 100) gl_show(0x17, 1);
                 gl_show(0x14, 0); gl_show(0x15, 0); gl_show(0x16, 0); gl_show(0x1a, 0);
                 gs_show_frame(0, 0); gs_show_frame(4, 0);
             }
         }
+        gl_show(0x17, en[9] && h != 9);
+        gl_show(0x1a, en[9] && h == 9);
         gl_panels(cust, gl_E.page);
         gbl_bg(bg);
         draw_bg();
@@ -987,12 +1004,14 @@ static int gbl_mech_lab(void)
                 gl_show(0x11, 1); gl_show(0x12, 1); gl_show(0x13, 1);
                 break;
             case 9:
-                if (shell_dialog(g_grd, g_gtx, g_headless, "Delete this 'Mech?|Are you sure?#Yes|No", 1) == 0) {
+                if (gbl_frame_dialog("Delete this 'Mech?|Are you sure?#Yes|No", 1) == 0) {
                     char dn[64], path[1100];
                     snprintf(dn, sizeof dn, "MEK\\%s.MEK", gl_var[gl_vs]);
-                    if (dp_resolve(dn, path, sizeof path) == 0) remove(path);
-                    gl_var[gl_vs][0] = 0;
-                    gl_next_variant();
+                    if (dp_resolve(dn, path, sizeof path) == 0 && remove(path) == 0) {
+                        gl_custom[gl_vs - 100] = 0;
+                        gl_var[gl_vs][0] = 0;
+                        gl_next_variant();
+                    }
                 }
                 break;
             }

@@ -381,7 +381,15 @@ static void gp_draw_line(int fe, int x0, int y, const char *s)
     if (*p == '~') { p++; x0 -= gp_tw(fe, p) / 2; x = x0; }
     for (;;) {
         if (!*p || *p == '\\' || rl >= 88) {
-            if (rl) { run[rl] = 0; draw_text(gfont(fe), x, y, run, gbl_pal(), -1); x += gp_tw(fe, run); rl = 0; }
+            if (rl) {
+                const int queued = g_ntext;
+                run[rl] = 0;
+                draw_text(gfont(fe), x, y, run, gbl_pal(), -1);
+                /* Keep the archive font across every run in a paged line. */
+                if (g_ntext > queued) g_text[queued].bitmap = 1;
+                x += gp_tw(fe, run);
+                rl = 0;
+            }
             if (!*p) break;
             if (*p == '\\') {
                 char c = p[1];

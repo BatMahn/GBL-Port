@@ -12,6 +12,8 @@ Runs glview headless on BASSSCN1 and checks, from the TEST ONLY hooks in tools/g
   - MW2_HUD_RECTS: the target viewer is CPIT rect 17 (10,145,52,34 -> 20,348 - 124,430 at 640x480), not rect 13 (a
     right-column weapon window in GBL's layout).
   - Overlapping group keys share a trigger latch, and cockpit damage slot 17 controls the target viewer.
+  - Group Fire follows the selected weapon, Ctrl+Z stays reset, and Ctrl+Up looks down.
+  - Target camera draws the model against black inside the same frame as the wireframe view.
   - Titanium Image Enhancement draws coloured outlines and black polygon interiors.
 Exits 1 on a failure, 2 if the game folder or the program is missing.
 """
@@ -141,6 +143,67 @@ def main():
     check('DOS vision modes follow keyboard startup and Systems menu rules',
           vision == ['0', '1', '1', '3', '2', '0', '1', '3'] and powers == ['1'] * 5 + ['2'] * 3,
           'vision %s, power %s' % (vision, powers))
+
+    wire = os.path.join(work, 'wire.ppm')
+    camera = os.path.join(work, 'camera.ppm')
+    os.remove(os.path.join(inst, 'USERSTAR.BWD'))
+    os.remove(os.path.join(inst, 'INPUT.MAP'))
+    os.symlink(os.path.realpath(os.path.join(src, 'INPUT.MAP')), os.path.join(inst, 'INPUT.MAP'))
+    out = run(inst, {
+        'MW2_TEST_TARGET': '0', 'MW2_TEST_PASSIVE': '1',
+        'MW2_KEYS': '0.1:f8,0.25:f5,0.5:f4,0.85:ctrl+z,1.06:shift+2,1.1:backslash',
+        'MW2_HOLD': '0.55-0.8:z,0.85-1.04:ctrl+z,1.2-1.45:ctrl+up,1.55-1.84:space',
+        'MW2_AUTOPILOT': '2,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm'),
+        'MW2_SHOT': '0.4:%s,0.8:%s' % (wire, camera),
+        'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_SPARSE': '1',
+    })
+    states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line)) for line in out.splitlines() if line.startswith('STATE ')]
+
+    def during(start, end):
+        return [frame for frame in states if start <= float(frame['t']) < end]
+
+    down_view = during(0.15, 0.25)
+    damage_view = during(0.3, 0.45)
+    check('F5 returns directly from F8 to the damage display',
+          bool(down_view) and all(f['vport'] == '2' for f in down_view) and
+          bool(damage_view) and all(f['vport'] == '0' and f['dmg_off'] == '0' for f in damage_view))
+    zoomed = during(0.71, 0.84)
+    reset = during(0.9, 1.04)
+    check('Ctrl+Z stays at 1x while held',
+          bool(zoomed) and any(float(f['zoom']) > 1.2 for f in zoomed) and
+          bool(reset) and all(f['zoom'] == '1.00' for f in reset))
+    aimed_down = during(1.35, 1.49)
+    check('Ctrl+Up looks down without pitching the torso',
+          bool(aimed_down) and all(float(f['campitch']) < -1 and float(f['pitch']) == 0 for f in aimed_down))
+    firing = [f for f in during(1.55, 1.84) if f['attacks'] == '1']
+    check('Group Fire uses the selected group 2 weapon',
+          bool(firing) and all(f['curgrp'] == '1' for f in firing) and
+          any(f['weapons'].split(';')[int(f['sel'])].split(':')[1] == '2' for f in firing),
+          str([(f['t'], f['sel'], f['curgrp'], f['group']) for f in during(1.55, 1.84)]))
+
+    if os.path.isfile(wire) and os.path.isfile(camera):
+        def viewer_pixels(path):
+            with open(path, 'rb') as f:
+                f.readline()
+                width, _ = map(int, f.readline().split())
+                f.readline()
+                rgb = f.read()
+            def pixel(x, y):
+                start = (y * width + x) * 3
+                return rgb[start:start + 3]
+            border = [pixel(x, 349) for x in range(20, 123)]
+            inset = [pixel(x, y) for x in range(21, 122) for y in range(350, 427)]
+            return border, inset
+        wire_border, _ = viewer_pixels(wire)
+        camera_border, inset = viewer_pixels(camera)
+        black = inset.count(bytes(3))
+        check('target camera shares the wireframe border and shows the model on black',
+              all(r > 0 and g == b == 0 for r, g, b in wire_border + camera_border) and
+              0.25 * len(inset) < black < 0.98 * len(inset),
+              'wire border %r, camera border %r, %d black pixels' %
+              (wire_border[0], camera_border[0], black))
+    else:
+        check('target camera screenshot', False, out[-1000:])
 
     ti = os.path.join(GAME, 'titanium', 'MW2.PRJ')
     if os.path.isfile(ti):

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.20 (2026-12-12)
+
+- Briefing and Aftermath use the original bitmap font consistently. Debriefing ambience stops when logging off before a cutscene.
+- The Mech Lab shows Delete for installed custom variants and keeps the mouse pointer visible in the confirmation dialog. Deleting a weapon selects the top remaining weapon.
+- The 3D cockpit stays enabled while zooming. Ctrl+Z holds at 1×, Ctrl+Up looks down, and Group Fire follows the selected weapon's group.
+- F5 through F9 select the right MFD mode directly. The radar arms reach the rim, and the target camera frames just the selected mech or structure on black.
+- Combat Simulator opponents have no clan decals. Level-of-detail thresholds stay consistent at the same drawable height on standard and ultrawide windows.
+- Light Amplification refreshes HUD sprites as they are drawn. The DOS renderer avoids repeated fills for clipped polygons when scanline records describe the whole face.
+
 ## 1.0.19 (2026-12-10)
 
 - AI collision recovery advances on DOS frame ticks. Autopilot, formation steering and moving scenery use the original timing and fixed-point movement rules.

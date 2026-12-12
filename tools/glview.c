@@ -170,6 +170,8 @@ static FILE *im_open_game_file(const char *rel)
     return f;
 }
 static float      g_eye_pan, g_eye_tilt, g_zoom = 1.0f;   /* pilot_pan / pilot_tilt / zoom_factor (the cockpit view) */
+static key_ramp_t g_zoom_ramp;
+static SDL_Scancode g_zoom_reset_key;
 static float      g_eye_view_pan, g_eye_view_tilt;   /* cockpit pan and tilt after the camera servos */
 static int        g_glanced;
 #define A(name) (g_im_ok && im_action(&g_im, name, k, e.key.mod))
@@ -263,6 +265,16 @@ static float     g_ap_saved_thr;  /* +0x17a: the pilot's throttle saved by the a
 static int       g_wcam_live;
    /* this frame: the weapon camera has a missile to follow */   /* l INFRARED: 1 light amplification; w ENHANCED_VISION: 2 image enhancement */
 static int       g_vport;   /* F7 rear / F8 down / F9 weapon viewport: 0 none, 1 rear, 2 down, 3 weapon */
+static int lower_mode(void)
+{
+    return g_vport ? g_vport + 2 : g_dmg_off ? 0 : g_htal ? 2 : 1;
+}
+static void lower_mode_set(int mode)
+{
+    g_vport = mode >= 3 ? mode - 2 : 0;
+    g_htal = mode == 2;
+    g_dmg_off = mode == 0;
+}
 static hud_sprite g_hs_vp[3];   /* VP_RER6, VP_DWN6, VP_WPN6 labels */
 static int       g_sim_ok;
 static int       g_results_written;
@@ -356,6 +368,25 @@ static hud_win cpit_window(int k, int fx, int fy)
     const int *r = g_layout[k];
     return hud_window(r[0], r[1], r[0] + r[2] - 1, r[1] + r[3] - 1, fx, fy);
 }
+/* Match the inset to the same inclusive CPIT coordinates as its HUD frame. */
+static void mfd_camera_rect(int window, int side, int w, int h, int vga, int rect[4])
+{
+    const float scale = vga ? 1.0f : fminf((float)w / 640.0f, (float)h / 480.0f);
+    const float pixel = !vga && h > 768 ? (float)h / 768.0f : 1.0f;
+    const int hw = vga ? 320 : (int)lrintf(640.0f * scale / pixel);
+    const int hh = vga ? 200 : (int)lrintf(480.0f * scale / pixel);
+    const float xfactor = vga ? (float)w / 320.0f : pixel;
+    const float yfactor = vga ? (float)h / 200.0f : pixel;
+    const float left = vga ? 0.0f : ((float)w - 640.0f * scale) * 0.5f * (1 + (g_hud_wide ? side : 0));
+    const int *cp = g_layout[window];
+    const int x0 = (int)lrintf(left + xfactor * cpit_px(cp[0], hw - 1, 319));
+    const int x1 = (int)lrintf(left + xfactor * (cpit_px(cp[0] + cp[2] - 1, hw - 1, 319) + 1));
+    const int y0 = (int)lrintf(yfactor * cpit_px(cp[1], hh - 1, 199));
+    const int y1 = (int)lrintf(yfactor * (cpit_px(cp[1] + cp[3] - 1, hh - 1, 199) + 1));
+    rect[0] = x0; rect[1] = h - y1;
+    rect[2] = x1 - x0; rect[3] = y1 - y0;
+}
+
 /* engine-pixel drawing in a window's pixel grid: a filled span, both ends inclusive (the engine's lines 0x10061763 /
  * DOS 0x53821 are inclusive) */
 static void px_fill(const hud_win *w, int x0, int y0, int x1, int y1, const float *c)
@@ -659,9 +690,18 @@ static float dos_lod_scale(int w, double zoom)
     return (float)((z16 * hw) / (g_lodq * 160)) / 65536.0f;
 }
 
+/* Use the focal length of a 4:3 viewport at the same height. The
+ * original 1024-pixel cap also applies on ultrawide displays. */
+static float cockpit_lod_scale(int height, double zoom)
+{
+    if (g_render_w > 0) return dos_lod_scale(g_render_w, zoom);
+    const int width = height >= 768 ? 1024 : (height > 0 ? height * 4 / 3 : 640);
+    return dos_lod_scale(width, zoom);
+}
+
 static mech3d *actor_lod(int k, const mech3d *full, const char *skel, float dist)
 {
-    float a0 = g_dos_b8 > 0 ? g_dos_b8 : 2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;
+    float a0 = g_dos_b8 > 0 ? g_dos_b8 : cockpit_lod_scale(g_win_lines, g_zoom);
     int r = dist < 0 ? (int)-dist : dist < a0 * 3600.0f ? 0 : dist < a0 * 8500.0f ? 1 : dist < a0 * 22500.0f ? 2 : 3;   /* dist -r: representation r */
     mech3d *m;
     if (getenv("MW2_NO_LOD") && dist >= 0) r = 0;
@@ -684,7 +724,11 @@ static mech3d *actor_lod(int k, const mech3d *full, const char *skel, float dist
     m->heading = full->heading; m->twist = full->twist; m->tilt = full->tilt; m->pose_off = full->pose_off;
     m->gun_pitch = full->gun_pitch;
     mech3d_pose(m, (const anim_set *)full->pose_anim, full->pose_t);
-    if (full->part_count > 0) { int q; for (q = 0; q < m->part_count; q++) m->parts[q].tex_offset = full->parts[0].tex_offset; }   /* the star's camo / insignia */
+    if (full->part_count > 0)
+        for (int q = 0; q < m->part_count; q++) {
+            m->parts[q].tex_offset = full->parts[0].tex_offset;
+            m->parts[q].no_insignia = full->parts[0].no_insignia;
+        }
     return m;
 }
 
@@ -780,7 +824,11 @@ static mech3d *ti_actor(int k, const mech3d *full, const char *skel, int repr)
     m->heading = full->heading; m->twist = full->twist; m->tilt = full->tilt;
     m->gun_pitch = full->gun_pitch;
     mech3d_pose(m, (const anim_set *)full->pose_anim, full->pose_t);
-    if (full->part_count > 0) for (q = 0; q < m->part_count; q++) m->parts[q].tex_offset = full->parts[0].tex_offset;   /* its star */
+    if (full->part_count > 0)
+        for (q = 0; q < m->part_count; q++) {
+            m->parts[q].tex_offset = full->parts[0].tex_offset;
+            m->parts[q].no_insignia = full->parts[0].no_insignia;
+        }
     return m;
 }
 /* TEXTURES TITANIUM: the missile smoke (mercsw.dll's particles, its "Particles" option 0x1009dbc8 - on: the shell's
@@ -1725,8 +1773,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
                 g_sat_hmin - 1000, g_sat_hmax - (g_sat_hmin - 1000));
     {
         const float cam[3] = {px, (float)(100000 >> g_sat_i), pz};
-        const uint32_t zc = zoom > 0x100000u ? 0x100000u : zoom < 0x8000u ? 0x8000u : zoom;
-        sat_lods(cam, (float)(((int64_t)zc * ((w >> 1) < 512 ? (w >> 1) : 512)) / (int64_t)(g_lodq * 160)) / 65536.0f, lod);   /* (capped at 1024 wide, as the view's) */
+        sat_lods(cam, dos_lod_scale(w, camera_zoom), lod);
     }
     if (g_sim.world) {   /* the world's objects: a thing's (GT) intact / destroyed object as type 0x200 of its side (gt_side) -
                           * that object only, every GT whatever its hit points (DOSBox HOFFSCN1: the dropship's hull
@@ -3118,18 +3165,38 @@ static void draw_outline(const hud_sprite lvl[4], const int regions[15][4], cons
 }
 static int       g_layout_n;   /* g_layout (the CPIT windows) is declared with cpit_window */
 
-static int       g_sel_weapon;
+static int       g_sel_weapon;   /* selected weapon (boxed in the list) */
 static int       g_end_announced;
 static int       g_show_objectives;   /* F12 */
 static int       g_fire_was;   /* g_fire_was: the trigger was down last frame (chain fire is per press) */   /* chain fire: move the selection on once the selected weapon has fired */
 static uint32_t  g_groups[3] = {0xFFFFFFFFu, 0, 0};   /* fire groups 1-3 (bit i = weapon i); every weapon is in exactly one
                                        * group, group 1 at the start (engine: weapon slot +0xc = 0 / 1 / 2, 0x10044350) */
+static int selected_weapon_group(void)
+{
+    if (g_sel_weapon >= 0 && g_sel_weapon < 32)
+        for (int group = 0; group < 3; group++)
+            if (g_groups[group] & (1u << g_sel_weapon)) return group;
+    return -1;
+}
+
+static void next_weapon_group(void)
+{
+    const int selected_group = selected_weapon_group();
+    for (int step = 1; step <= 3; step++) {
+        const int group = (selected_group + step) % 3;
+        const int weapon = weapon_next(&g_sim.player_unit, -1, g_groups[group]);
+        if (weapon < 0) continue;
+        g_sel_weapon = weapon;
+        break;
+    }
+}
+
 static void set_weapon_group(int w, int g)
 {
     int k;
     for (k = 0; k < 3; k++) g_groups[k] &= ~(1u << w);
     g_groups[g] |= 1u << w;
-}   /* selected weapon (boxed in the list) */
+}
 static float     g_pl_throttle_demand;  /* previous controller update's throttle target */
 static int32_t   g_pl_drive_demand;  /* DOS 16.16 centimetres per tick */
 static float     g_thr_srv, g_spd_srv;   /* the player's current throttle c[0x13] (fraction of full) and drive speed c[0xb] (cm/s): msim_drive_step */
@@ -3656,15 +3723,15 @@ static int g_dos_amp, g_dos_tod_have, g_dos_palette_started;
 static void dos_apply_palette(glr *r, const uint8_t *p6)
 {
     r_target holder;
-    if (r_init(&holder, 1, 1) != 0) return;
     r_set_palette(&holder, p6, 768);
-    memcpy(g_scene.palette, holder.palette, sizeof g_scene.palette);
-    r_free(&holder);
-    glr_set_dos_palette(r, (const uint8_t (*)[3])g_scene.palette);
+    if (memcmp(g_scene.palette, holder.palette, sizeof g_scene.palette) != 0) {
+        memcpy(g_scene.palette, holder.palette, sizeof g_scene.palette);
+        glr_set_dos_palette(r, (const uint8_t (*)[3])g_scene.palette);
+    }
     if (g_hud) {   /* the HUD is drawn in the same VGA palette (the time of day, light amplification) */
         int k;
-        hud_repalette(g_hud, p6);
-        for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
+        if (hud_repalette(g_hud, p6))
+            for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
     }
 }
 /* The DOS DAC advances once per frame (0x3f210). A fade's frame count
@@ -4428,6 +4495,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
     mech3d m;
     g_snd_ok = 0; g_snd_pit = 1;   /* no camera yet: the sounds hear the cockpit eye (snd_listener) */
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); g_have_mech = 0; }
+    g_dos_b8 = 0;
     if (g_sim_ok) { msim_free(&g_sim); g_sim_ok = 0; }
     world3d_free_actors(g_actors, g_actor_count);
     g_actors = NULL; g_actor_count = 0;
@@ -4438,6 +4506,14 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         snprintf(scene, sizeof scene, "%.4sSCN1", mission);
         if (world3d_mission(ma, scene, 1, &m) <= 0 || m.part_count == 0) { fprintf(stderr, "no world for %s\n", mission); return -1; }
         world3d_actors(ma, scene, &g_actors, &g_actor_count);   /* posable, drawn on the actor layer */
+        if (getenv("GBL_COMBAT_SIM")) {
+            for (int k = 0; k < g_actor_count; k++) {
+                world_actor *actor = &g_actors[k];
+                if (actor->friendly || actor->alliance != 1) continue;
+                for (int q = 0; q < actor->mech.part_count; q++)
+                    actor->mech.parts[q].no_insignia = 1;
+            }
+        }
         if (getenv("MW2_LIST_ACTORS")) {   /* TEST ONLY: "actor <k> <group> <skeleton> flags <GPS +0x1a> at <x> <z>" */
             int k;
             for (k = 0; k < g_actor_count; k++) printf("actor %d %s %s flags %#x at %d %d\n", k, g_actors[k].group, g_actors[k].skel, g_actors[k].unit_flags, g_actors[k].mech.origin[0], g_actors[k].mech.origin[2]);
@@ -4752,7 +4828,9 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         glr_set_mech(r, &m, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, camo, clan);
     }
     g_mech = m;                 /* keep: posed every frame while walking */
-    if (g_world && g_sim_ok) msim_set_world(&g_sim, &g_mech);   /* world faces for AI obstacle avoidance */
+    if (g_world && g_sim_ok) {
+        msim_set_world(&g_sim, &g_mech);   /* world faces for AI obstacle avoidance */
+    }
     if (g_world && g_sim_ok && (g_sim.bld_count > 0 || g_sim.paths)) {   /* active buildings show blue in image enhancement (DOS),
                                                                           * path-carried parts leave the world layer: re-upload */
         int b;
@@ -4901,7 +4979,6 @@ static int look_rebuild(glr **pr, glr_view *v, prj_archive *ma, int look, const 
         snprintf(g_ti_dir, sizeof g_ti_dir, "%.*s", sl ? (int)(sl - tprj) : 1, sl ? tprj : ".");
         c3d_ti_hits = c3d_ti_miss = 0;
     }
-    if (ati != 3) g_dos_b8 = 0;   /* (the 3D engines' levels of detail: the 640 reference) */
     {   /* the view's look-dependent terms as glr_default_view and the load leave them (the frame sets the rest) */
         glr_view d;
         glr_default_view(&d);
@@ -5973,36 +6050,6 @@ static void dos_radar_edge(int W, int H, int x, int y, int sw, int sh, int *ox, 
 #undef R16
 }
 
-/* MW2.EXE 0x14670 -> 0x147c0: the radar's rim point at angle a (16.16 degrees, 0 = right, 90 = up) in a window W x H
- * (x1 - x0 + 1 ...), window-relative: c = cos a >> 13, s = (sin a >> 13) x the view's aspect (+0x44 = (H << 16) x
- * 0x15555 / (W << 16) of the screen, 0x148a0: 0xffff at 640 x 480 and 1024 x 768) rounded; the angle again as the
- * arctangent of (s, -c) (0x3a9e5); x = hw - ((W / 2 - 2) x cos >> 16 rounded >> 13), y = hh - ((round16((W / 2 - 1) x
- * aspect) - 1) x sin >> 16 rounded >> 13), hw / hh = (W / H) >> 1; straight up / down (c 0 or s / c past 16 bits) y = hh
- * -+ that radius. The cone (0x120c0): a = 90 - the torso twist -+ the arctangent of (1, zoom) (45 at zoom 1) */
-static void dos_radar_rim(int W, int H, int32_t a, int sw, int sh, int *ox, int *oy)
-{
-    const int32_t asp = (int32_t)(((int64_t)sh * 65536 * 0x15555) / ((int64_t)sw * 65536));
-    const int hw = W >> 1, hh = H >> 1, r = W / 2;
-    int32_t c, sn, th, i1;
-    int fl, steep;
-#define R16(v) ((int32_t)(((int64_t)(v) >> 16) + (((int64_t)(v) >> 15) & 1)))
-    a = (int32_t)(((int64_t)a % 0x1680000 + 0x1680000) % 0x1680000);
-    c = glr_dos_cos(a) >> 13;
-    sn = R16((int64_t)(glr_dos_sin(a) >> 13) * asp);
-    steep = c == 0 || sn / c > 0x7fff || sn / c < -0x8000;
-    fl = (a >= 0x5a0000 && a <= 0x10e0000 ? 1 : 0) | (a < 0xb40001 ? 2 : 0) | (steep ? 4 : 0);
-    th = glr_dos_atan2(sn, -c);
-    i1 = R16((int64_t)(r - 1) * asp) - 1;
-    *ox = hw; *oy = hh;
-    if (fl < 4) {
-        *ox = hw - (R16((int64_t)(r - 2) * glr_dos_cos(th)) >> 13);
-        *oy = hh - (R16((int64_t)i1 * glr_dos_sin(th)) >> 13);
-    } else if (fl == 5) *oy = hh + i1;
-    else if (fl == 7) *oy = hh - i1;
-    else { *ox = 0; *oy = 0; }
-#undef R16
-}
-
 /* MW2.EXE 0x14020 -> 0x14240: an off-view point clipped to the screen window (0, 0)-(W - 1, H - 1) (DAT_000a46a8) along
  * the line from its half size (hw, hh) = ((x1 - x0 + 1) >> 1, ...): the slope (dy << 16) / dx (dx = hw - x, dy = hh - y;
  * none when dx is 0 or the quotient is out of 16 bits), by the quadrant the point lies in, onto the edge it leaves by -
@@ -6611,8 +6658,10 @@ int main(int argc, char **argv)
                     if (g_radar_mode != 0) g_radar_i = (g_radar_i + (A("RADAR_ZOOM_OUT") ? 1 : 3)) % 4;
                 }
                 else if (g_world && (A("TOGGLE_HUD") && ui_click())) g_hud_off = !g_hud_off;
-                else if (g_world && (A("TOGGLE_DAMAGE_DISPLAY") && ui_click())) g_dmg_off = !g_dmg_off;
-                else if (g_world && (A("TOGGLE_HTAL") && ui_click())) g_htal = !g_htal;
+                else if (g_world && (A("TOGGLE_DAMAGE_DISPLAY") || A("TOGGLE_HTAL")) && ui_click()) {
+                    int want = A("TOGGLE_DAMAGE_DISPLAY") ? 1 : 2;
+                    lower_mode_set(lower_mode() == want ? 0 : want);
+                }
                 else if (g_world && A("NEXT_RADAR_MODE") && !g_satmap) { g_radar_mode = (g_radar_mode + 1) % 3; g_radar_big = g_radar_mode == 2; }   /* GBL 0x12330 (base
                     * DOS byte for byte): only while the radar mode is below 3 - F2 in the satellite map does nothing (base DOSBox
                     * YELLSCN1: F3, F2, F3 -> the small radar) */
@@ -6637,11 +6686,15 @@ int main(int argc, char **argv)
                     if (g_sfx) sfx_play(g_sfx, 0xe8, SFX_V64, 0.0f);
                 }
                 else if (g_world && ((A("TOGGLE_REAR_VIEW") && ui_click()) || (A("TOGGLE_DOWN_VIEW") && ui_click()) || (A("TOGGLE_WEAPON_DISPLAY") && ui_click()))) {
-                    int want = A("TOGGLE_REAR_VIEW") ? 1 : A("TOGGLE_DOWN_VIEW") ? 2 : 3;
-                    g_vport = g_vport == want ? 0 : want;
+                    int want = A("TOGGLE_REAR_VIEW") ? 3 : A("TOGGLE_DOWN_VIEW") ? 4 : 5;
+                    lower_mode_set(lower_mode() == want ? 0 : want);
                 }
                 else if (g_world && (A("TOGGLE_TARGET_DISPLAY") && ui_click())) { g_tgtdisp = (g_tgtdisp + 1) % 3; g_tgtdisp_off = g_tgtdisp == 0; }   /* 1 -> 2 -> 0 */
-                else if (g_world && A("COCKPIT_RESET_ZOOM")) g_zoom = 1.0f;
+                else if (g_world && A("COCKPIT_RESET_ZOOM")) {
+                    g_zoom = 1.0f;
+                    g_zoom_ramp = (key_ramp_t){0};
+                    g_zoom_reset_key = e.key.scancode ? e.key.scancode : SDL_GetScancodeFromKey(k, NULL);
+                }
                 else if (g_world && g_sim_ok && A("PAUSE_GAME")) {   /* action 0x58: DAT_1024acd4 -> the pause timer */
                     g_paused = 1;
                     if (g_sfx) sfx_pause(g_sfx, 1);
@@ -6658,11 +6711,8 @@ int main(int argc, char **argv)
                 else if (g_world && A("MFD_CYCLE")) {
                     /* action 2 (0x10011700): the lower display's mode DAT_10250520 + 1, 6 -> 1 (1 damage, 2 heat / HTAL,
                      * 3 rear, 4 down, 5 weapon view; 0 off), then the click (sound 0xdc) with the mech up */
-                    int mode = g_vport ? g_vport + 2 : g_htal ? 2 : g_dmg_off ? 0 : 1;
-                    if (++mode == 6) mode = 1;
-                    g_vport = mode >= 3 ? mode - 2 : 0;
-                    g_htal = mode == 2;
-                    g_dmg_off = 0;
+                    int mode = lower_mode() + 1;
+                    lower_mode_set(mode == 6 ? 1 : mode);
                     ui_click();
                 }
                 else if (g_world && A("RESET_INPUTS")) {
@@ -6710,7 +6760,7 @@ int main(int argc, char **argv)
                     g_group_fire = !g_group_fire;
                     hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80);
                 }
-                else if (g_world && A("NEXT_WEAPON_GROUP")) g_cur_group = (g_cur_group + 1) % 3;
+                else if (g_world && A("NEXT_WEAPON_GROUP")) next_weapon_group();
                 else if (g_world && A("COCKPIT_VIEW") && !(g_sim_ok && g_sim.player_unit.destroyed)) {   /* action 9: not once dead (+0x14 & 2) */
                     /* GBL 0x46e00 case 9 (base DOS / 3Dfx 0x10037a96 alike): in the cockpit (camera mode 0, 0x39ec0) with the
                      * satellite map off (0x12370) -> 0x39e90(1, 1), mode 1: the external orbit (entered with message 0x11
@@ -6724,6 +6774,7 @@ int main(int argc, char **argv)
                         g_eye_pan = g_eye_tilt = g_eye_view_pan = g_eye_view_tilt = 0.0f;
                         g_glanced = 0;
                         g_zoom = 1.0f;
+                        g_zoom_ramp = (key_ramp_t){0};
                     }
                 }
                 else if (g_world && dbg_keys() && k == SDLK_G && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) { g_pilot = !g_pilot; SDL_SetWindowRelativeMouseMode(win, g_pilot ? true : false); }   /* port: free camera (MW2_DEBUG_KEYS=1 only) */
@@ -7025,11 +7076,14 @@ int main(int argc, char **argv)
                      * shift 6 (16 /s^2 on the -1..1 control value at 30 fps: a 0.12 s tap 1.00 -> 1.17; DOS: 1.17, then 1.39;
                      * 1.5 s -> 4; Shift+Z 0.25 s 3.97 -> 3.47, measured from the radar's view cone); COCKPIT_RESET_ZOOM
                      * (Ctrl+Z) -> 1 */
-                    static key_ramp_t rz;
                     int zp = H("zoom_factor_plus"), zm = H("zoom_factor_minus");
-                    rz.val = (g_zoom - 1.0f) / 1.5f - 1.0f;
-                    key_ramp(&rz, zp, zm, 6, 0, dt);
-                    g_zoom = 1.0f + (rz.val + 1.0f) * 1.5f;
+                    if (g_zoom_reset_key != SDL_SCANCODE_UNKNOWN) {
+                        if (ks[g_zoom_reset_key]) zp = zm = 0;
+                        else g_zoom_reset_key = SDL_SCANCODE_UNKNOWN;
+                    }
+                    g_zoom_ramp.val = (g_zoom - 1.0f) / 1.5f - 1.0f;
+                    key_ramp(&g_zoom_ramp, zp, zm, 6, 0, dt);
+                    g_zoom = 1.0f + (g_zoom_ramp.val + 1.0f) * 1.5f;
                     if (getenv("MW2_RAMP_TRACE")) printf("RAMP t=%.3f pan=%.2f tilt=%.2f zoom=%.3f\n", g_sim.now / 1000.0, (double)g_eye_pan, (double)g_eye_tilt, (double)g_zoom);   /* tests */
                 }
                 if (g_eye_pan > 180) g_eye_pan = 180;
@@ -7446,7 +7500,7 @@ int main(int argc, char **argv)
                                 case 0: if (g_sim.player_unit.weapon_count > 0) g_sel_weapon = weapon_next(&g_sim.player_unit, g_sel_weapon, UINT32_MAX);   /* panel order (0x10044030) */
                                         if (g_sfx) sfx_play(g_sfx, 0xfd, SFX_VOL(0x32), 0.0f);   /* engine 0x1001adf0: the selector click (0x1001ae5a / 0x1001ae96: volume 0x32, centred) */
                                         break;
-                                case 1: g_cur_group = (g_cur_group + 1) % 3; break;
+                                case 1: next_weapon_group(); break;
                                 case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
                                 case 3: case 4: {
                                     int i2, qq, step = q == 3 ? 1 : n2 - 1;
@@ -7479,22 +7533,22 @@ int main(int argc, char **argv)
                     }
                     const combat_unit *pu = &g_sim.player_unit;
                     const int primary_fire = H("weapon_fire") || (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)));
-                    const int current_group_fire = (primary_fire && g_group_fire) || H("weapon_fire_group") ||
-                                                   (g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks));
-                    int group = -1;
-                    /* GBL 0x532f9 checks group inputs in order before chain fire. */
-                    if (current_group_fire) group = g_cur_group;
-                    else if (H("weapon_fire_group_1")) group = 0;
-                    else if (H("weapon_fire_group_2")) group = 1;
-                    else if (H("weapon_fire_group_3")) group = 2;
+                    const int dedicated_group_fire = H("weapon_fire_group") ||
+                        (g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks));
+                    const int selected_group = selected_weapon_group();
+                    int group = -1, direct_group = 0;
+                    if (dedicated_group_fire) group = selected_group;
+                    else if (H("weapon_fire_group_1")) { group = 0; direct_group = 1; }
+                    else if (H("weapon_fire_group_2")) { group = 1; direct_group = 1; }
+                    else if (H("weapon_fire_group_3")) { group = 2; direct_group = 1; }
+                    else if (primary_fire && g_group_fire) group = selected_group;
                     const int group_held = group >= 0;
                     const int fire_held = primary_fire || group_held;
                     const int online = pl_move_tests() && !pu->destroyed;
                     if (group_held) {
                         mask = g_groups[group];
-                        if (current_group_fire && primary_fire && g_group_fire && !mask) mask = UINT32_MAX;
                         const uint32_t selected = g_sel_weapon >= 0 ? 1u << g_sel_weapon : 0;
-                        if (!current_group_fire && online && !g_fire_was && !(mask & selected)) {
+                        if (direct_group && online && !g_fire_was && !(mask & selected)) {
                             const int first = weapon_next(pu, -1, mask);
                             if (first >= 0) g_sel_weapon = first;
                         }
@@ -7510,6 +7564,8 @@ int main(int argc, char **argv)
                         }
                         g_sel_weapon = weapon_next(pu, g_sel_weapon, group_mask);
                     }
+                    const int active_group = selected_weapon_group();
+                    g_cur_group = active_group < 0 ? 0 : active_group;
                     g_fire_was = fire_held;
                     g_sim.player_fire_mask = all ? 0 : mask;
                     g_sim.player_attacks = (all || mask) != 0;   /* the trigger fires with or without a target (along the aim line) */
@@ -7629,13 +7685,13 @@ int main(int argc, char **argv)
                         const int up = H("glance_up"), down = H("glance_down");
                         const int glance = left || right || up || down;
                         if (left || right) g_eye_pan = left ? -70.0f : 70.0f;
-                        else if (up || down) g_eye_tilt = up ? 50.0f : -40.0f;
+                        else if (up || down) g_eye_tilt = up ? -50.0f : 40.0f;
                         else if (g_glanced) g_eye_pan = g_eye_tilt = 0.0f;
                         g_glanced = glance;
                         g_eye_view_pan = msim_angle_servo(g_eye_view_pan, g_eye_pan, 36, g_mission_frame_ticks);
                         g_eye_view_tilt = msim_angle_servo(g_eye_view_tilt, g_eye_tilt, 36, g_mission_frame_ticks);
                         v.look_yaw += g_eye_view_pan;
-                        v.look_pitch = g_pitch * 0.5f + g_eye_view_tilt +
+                        v.look_pitch = g_pitch * 0.5f - g_eye_view_tilt +
                             (getenv("MW2_EYE_PITCH") ? (float)atof(getenv("MW2_EYE_PITCH")) : 0.0f);
                     }
                 } else {
@@ -7666,9 +7722,8 @@ int main(int argc, char **argv)
                         eye[1] = (float)(100000 >> g_sat_i);
                     }
                     const double zoom = g_camode ? g_cam_zoom : g_cockpit ? g_zoom : 1.0;
-                    const double aspect = g_render_w == 320 ? 5.0 / 6.0 : 1.0;
                     const float scale = g_sim_kind == 3 ?
-                        dos_lod_scale(width, ((double)height * 4.0 / 3.0) * zoom / (width * aspect)) :
+                        cockpit_lod_scale(height, zoom) :
                         2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;
                     /* The normal view projects after its detail pass. The map
                      * projects first and relinks with its new scale (0x11a68). */
@@ -7806,6 +7861,8 @@ int main(int argc, char **argv)
                         const mech3d *model = msim_debris_model(&g_sim, d);
                         pp = model->parts[d->part];
                         pp.dos_pit = 0;
+                        if (d->actor >= 0 && g_actors[d->actor].mech.part_count > 0)
+                            pp.no_insignia = g_actors[d->actor].mech.parts[0].no_insignia;
                         const mech3d_part *tp = ti_debris_part(d->actor < 0 ? 64 : d->actor, model, d->part);
                         if (tp) {
                             static int said;   /* (tests) */
@@ -7875,9 +7932,8 @@ int main(int argc, char **argv)
                     }
                 }
                 g_pit_first = all.part_count;   /* the cockpit piece goes last (left out of viewport views) */
-                if (!show_pl && VIEW_IN_COCKPIT && !g_satmap && g_pl_ok && all.parts && !g_sim.player_unit.destroyed && g_zoom <= 1.0f) {
-                    /* the cockpit frame: the player's representation 4 (engine 0x100267d0 / 0x10026330), posed as the
-                     * mech, drawn whole from the eye (both faces); the original drops it while zoomed (DOS capture) */
+                if (!show_pl && VIEW_IN_COCKPIT && !g_satmap && g_pl_ok && all.parts && !g_sim.player_unit.destroyed) {
+                    /* The cockpit frame uses the player's representation 4. Keep it in the scene while zoomed. */
                     int q;
                     if (g_plpit_ok && g_cockpit_frame == 0) {
                         /* back faces culled by vertex winding, as the hardware draws any object (the same test as the
@@ -8474,8 +8530,7 @@ int main(int argc, char **argv)
             obj_sounds(&v);   /* GBL 0x362af runs the object tasks after the controllers and camera. */
         if (g_world) scene_anim(r);
         if (v.free_cam && w > 1 && h > 0 && v.vfov > 0 && g_tex_kind == 3) {
-            const double aspect = v.dos_vga ? 5.0 / 6.0 : 1.0;
-            g_dos_b8 = dos_lod_scale(w, (double)h / (tan((double)v.vfov * 3.14159265358979 / 360.0) * w * aspect));
+            g_dos_b8 = g_sim_b8 > 0 ? g_sim_b8 : cockpit_lod_scale(g_win_lines, g_zoom);
         }
         if (getenv("MW2_TEST_SPARSE") && g_auto_on) {   /* TEST ONLY: draw the pixels only of the frames MW2_SHOT / the autopilot write */
             const char *q = getenv("MW2_SHOT");
@@ -8549,9 +8604,9 @@ int main(int argc, char **argv)
         }
         float vp_wf = 1, vp_hf = 1, td_wf = 1, td_hf = 1;
         int vp_on = pow_window(1, &vp_wf, &vp_hf), td_on = pow_window(1, &td_wf, &td_hf);   /* windows 2 and 17 (see pow_update) */
+        const int hud_drawn = g_world && g_hud && g_pl_ok && g_pilot && !g_hud_off &&
+                              (HUD_VIEW || (getenv("MW2_HUD") && g_camode != 4));
         if (g_sim_ok && g_world) {
-            const int hud_drawn = g_hud && g_pl_ok && g_pilot && !g_hud_off &&
-                                  (HUD_VIEW || (getenv("MW2_HUD") && g_camode != 4));
             inst_update(hud_drawn && vp_on && g_vport != 0,
                         hud_drawn && td_on && g_layout_n > HUD_TVIEW && !g_tgtdisp_off);
         }
@@ -8593,67 +8648,82 @@ int main(int argc, char **argv)
             rb_viewport(0, 0, w, h);
         }
         g_wcam_live = wcam >= 0;
-        if (g_world && HUD_VIEW && (g_tgtdisp == 2 || (g_tgtdisp == 1 && g_tex_kind != 3)) && g_layout_n > HUD_TVIEW && g_tgt_sel >= 0 && g_tgt_sel < g_actor_count && !g_hud_off && td_on && g_pow == 2 && !g_snow_show[1]) {
-            /* (the model only with the mech up: 0x10021300 renders it when DAT_101de868 == 2 - starting up or shut down
-             * the box stays black, also while it opens / closes) */
-            /* the shaded target view (mode 2): the camera at the target's centre less 3 R along the player -> target
-             * bearing (0x102475d4 = 3.0), level, zoom 2.0 */
-            const world_actor *ta = &g_actors[g_tgt_sel];
-            const int *rr = g_layout[HUD_TVIEW];
-            glr_view vv = v;
-            float R = g_sim.radius ? g_sim.radius[g_tgt_sel] : 545.0f;
-            float lx = (float)ta->mech.origin[0] - (float)g_pl.origin[0], lz = (float)ta->mech.origin[2] - (float)g_pl.origin[2], ll = sqrtf(lx * lx + lz * lz);
-            float sx = (float)h * 4.0f / 3.0f, x0 = ((float)w - sx) * 0.5f;
-            int px = (int)(x0 + ((float)rr[0] * 2.0f) * sx / 640.0f) + hud_side_px(w, h, -1), pw = (int)(((float)rr[2] * 2.0f) * sx / 640.0f);   /* left-hand */
-            int ph = (int)(((float)rr[3] * 2.4f) * (float)h / 480.0f), py = h - (int)(((float)rr[1] * 2.4f) * (float)h / 480.0f) - ph;
-            if (v.dos_vga) {
-                px = rr[0]; pw = rr[2]; ph = rr[3]; py = h - rr[1] - ph;
+        int target_camera_drawn = 0;
+        const int camera_actor = g_tgt_sel >= 0 && g_tgt_sel < g_actor_count;
+        const int camera_thing = g_tgt_sel < 0 && g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count &&
+                                 g_sim.bld[g_tgt_thing].hp > 0;
+        const int damage_view = g_tgtdisp == 1 && g_tex_kind != 3 && camera_actor;
+        if (hud_drawn && (damage_view || (g_tgtdisp == 2 && (camera_actor || camera_thing))) &&
+            g_layout_n > HUD_TVIEW && td_on && g_pow == 2 && !g_snow_show[1]) {
+            static mech3d_part *parts;
+            static int capacity;
+            mech3d one = {0};
+            const mech3d *model = camera_actor ? &g_actors[g_tgt_sel].mech : &g_mech;
+            if (camera_actor && !damage_view && c3d_ti && g_tex_kind != 3) {
+                const mech3d *ti_model = ti_actor(g_tgt_sel, model, g_actors[g_tgt_sel].skel, 0);
+                if (ti_model) model = ti_model;
             }
-            {   /* powering up / down: the window about its centre (0x10021730 / 0x100217f0 draw it there) */
-                int npw = (int)((float)pw * td_wf), nph = (int)((float)ph * td_hf);
-                px += (pw - npw) / 2; py += (ph - nph) / 2; pw = npw > 1 ? npw : 1; ph = nph > 1 ? nph : 1;
+            const struct msim_building *building = camera_thing ? &g_sim.bld[g_tgt_thing] : NULL;
+            const combat_unit *unit = camera_actor && g_tgt_sel < g_sim.actor_count &&
+                                      g_sim.armed[g_tgt_sel] ? &g_sim.units[g_tgt_sel] : NULL;
+            const int root = building ? building->intact : -1;
+            const unsigned fly = unit ? mech3d_fly_mask(unit->loc_gone) : 0;
+            if (capacity < model->part_count) {
+                mech3d_part *grown = realloc(parts, (size_t)model->part_count * sizeof *parts);
+                if (grown) { parts = grown; capacity = model->part_count; }
             }
-            if (ll < 1.0f) { lx = 0; lz = 1; ll = 1; }
-            vv.free_cam = 1;
-            vv.eye[0] = (float)ta->mech.origin[0] - lx / ll * 3.0f * R; vv.eye[2] = (float)ta->mech.origin[2] - lz / ll * 3.0f * R;
-            vv.eye[1] = g_tgt_sel < g_sim.actor_count ? msim_unit_centre_y(&g_sim, g_tgt_sel) : (float)ta->mech.origin[1];
-            vv.look_yaw = atan2f(lx, lz) * 180.0f / 3.14159265f; vv.look_pitch = 0.0f;
-            vv.vfov = 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / 2.0f) * 180.0f / 3.14159265f;
-            if (g_tgtdisp == 1) {
-                /* mode 1 in the 3D editions: the target alone, solid in the HUD's dark blue (0, 48, 215), lit, on black
-                 * (the engine renders the object with its wire flag, 0x10021300 / 0x1002a4b0 class colour 7; the
-                 * user's 3D-edition memory: solid). Its blown-off locations left out */
-                static mech3d one;
-                static int cap;
-                const mech3d *src = &ta->mech;
-                int q2;
-                if (cap < src->part_count) { mech3d_part *np = realloc(one.parts, (size_t)src->part_count * sizeof *np); if (np) { one.parts = np; cap = src->part_count; } }
-                one.part_count = 0;
-                for (q2 = 0; q2 < src->part_count && q2 < cap; q2++) {
-                    int gq = src->parts[q2].group;
-                    if (g_sim.armed[g_tgt_sel] && gq >= 1 && gq <= 8 && gq != 3 && g_sim.units[g_tgt_sel].loc_gone[gq - 1]) continue;
-                    one.parts[one.part_count] = src->parts[q2];
-                    {   /* each location in its damage colour, as the damage outline (0x1001b620: levels 6 / 3 / 11 -
-                         * here the HUD blue, yellow, red): armour lost front or rear in fifteenths, 0 intact, 1-11 yellow,
-                         * 12+ red; blown off: gone */
-                        unsigned tint = 0x1000000u | LOC_RGB[loc_level(g_sim.armed[g_tgt_sel] ? &g_sim.units[g_tgt_sel] : NULL, gq)];
-                        one.parts[one.part_count].tint = tint;
-                    }
-                    one.part_count++;
+            one.parts = parts;
+            if (capacity >= model->part_count) {
+                for (int q = 0; q < model->part_count; q++) {
+                    const mech3d_part *part = &model->parts[q];
+                    if (part->hidden || (building && !mech3d_part_in_tree(model, q, root)) ||
+                        (unit && mech3d_fly_loc(model, q, fly))) continue;
+                    mech3d_part *dst = &parts[one.part_count++];
+                    *dst = *part;
+                    dst->moving = 0;
+                    if (damage_view) dst->tint = 0x1000000u | LOC_RGB[loc_level(unit, part->group)];
                 }
-                glr_set_actors(r, &one, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
-                vv.solo = 1; vv.wire = 0;
-                vv.mono[0] = vv.mono[1] = vv.mono[2] = 0.0f; vv.mono[3] = 2.0f;   /* each part's tint */
-                vv.ambient = 0.35f; vv.point_light = 0;
-            } else if (g_pit_first >= 0 && g_frame_layer.parts && g_pit_first < g_frame_layer.part_count) {
-                mech3d nopit = g_frame_layer;
-                nopit.part_count = g_pit_first;
-                glr_set_actors(r, &nopit, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
             }
-            glr_draw_rect(r, &vv, px, py, pw, ph);
-            rb_viewport(0, 0, w, h);
-        }
-        {
+            if (one.part_count > 0 &&
+                glr_set_actors(r, &one, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan) == 0) {
+                glr_view vv = v;
+                float center[3], radius;
+                if (building) {
+                    float half[3];
+                    for (int axis = 0; axis < 3; axis++) {
+                        center[axis] = (building->mn[axis] + building->mx[axis]) * 0.5f;
+                        half[axis] = (building->mx[axis] - building->mn[axis]) * 0.5f;
+                    }
+                    radius = sqrtf(half[0]*half[0] + half[1]*half[1] + half[2]*half[2]);
+                } else {
+                    center[0] = (float)model->origin[0]; center[2] = (float)model->origin[2];
+                    center[1] = g_tgt_sel < g_sim.actor_count ? msim_unit_centre_y(&g_sim, g_tgt_sel) : (float)model->origin[1];
+                    radius = g_sim.radius && g_tgt_sel < g_sim.actor_count ? g_sim.radius[g_tgt_sel] : 545.0f;
+                }
+                const float dx = center[0] - (float)g_pl.origin[0], dz = center[2] - (float)g_pl.origin[2];
+                const float bearing = fabsf(dx) + fabsf(dz) < 1.0f ? 0.0f : atan2f(dx, dz);
+                const float back = 3.0f * fmaxf(radius, 1.0f);
+                vv.free_cam = 1; vv.ortho_w = 0; vv.solo = 1; vv.wire = 0;
+                vv.eye[0] = center[0] - sinf(bearing) * back;
+                vv.eye[1] = center[1];
+                vv.eye[2] = center[2] - cosf(bearing) * back;
+                vv.look_yaw = bearing * 180.0f / 3.14159265f;
+                vv.look_pitch = vv.look_roll = 0.0f;
+                vv.far_cull = 0; vv.dos_fogdist = 0; vv.ti_fog[0] = 0;
+                vv.point_light = 0;
+                if (damage_view) {
+                    vv.mono[0] = vv.mono[1] = vv.mono[2] = 0.0f; vv.mono[3] = 2.0f;
+                    vv.ambient = 0.35f;
+                }
+                int rect[4];
+                mfd_camera_rect(HUD_TVIEW, -1, w, h, g_render_w == 320 && g_lr_fbo[0], rect);
+                if (rect[2] > 0 && rect[3] > 0) {
+                    vv.vfov = 2.0f * atanf((float)rect[3] / (2.0f * (float)rect[2])) * 180.0f / 3.14159265f;
+                    glr_draw_rect(r, &vv, rect[0], rect[1], rect[2], rect[3]);
+                    rb_viewport(0, 0, w, h);
+                    target_camera_drawn = 1;
+                }
+            }
         }
         if (g_render_w == 320 && g_world && g_lr_fbo[0] && g_lr_w != 320) {
             /* 320 x 200: the 3D picture (and the inset views) point-sampled down to the 320 x 200 frame; the HUD is then
@@ -9045,25 +9115,13 @@ int main(int argc, char **argv)
                     HUD_SIDE(0);
                 }
                 if (!pxr && !g_satmap) hud_circle(g_hud, cx, cy, rad, 1.5f, yellow);   /* (pxr: the circle and label after the blips) */
-                if (pxr) {   /* the view cone (0x10003d40 / DOS 0x14670 -> 0x147c0): two lines in colour 1 (DOSBox 121,97,0) from the
-                              * centre to the rim point (x1 - x0 + 1) / 2 - 2 out, floored, at the torso's bearing +-45 degrees
-                              * (narrowed by the zoom). DOSBox YELLSCN1 at rest: (58, 53) and (229, 53) at 1024 x 768, exact; at 640 x
-                              * 480 the right end (143, 35) is 1 px in from this (144, 34): DOS reaches the rim point through its own
-                              * sine / arctangent tables with the aspect 0xffff (0x3a838, 0x3a9e5) - not reproduced */
-                    int sd;
-                    const float rim = (float)(rr - 1);
-                    if (g_tex_kind == 3) {   /* the DOS look: MW2.EXE's integers (dos_radar_rim) - DOSBox 640 x 480: (143, 35) */
-                        const int32_t half = glr_dos_atan2(0x10000, (int32_t)lrintf((g_zoom > 1 ? g_zoom : 1.0f) * 65536.0f));
-                        const int32_t a0 = 0x5a0000 - (int32_t)((((int64_t)lrintf(g_pl.twist * 65536.0f)) % 0x1680000 + 0x1680000) % 0x1680000);
-                        for (sd = -1; sd <= 1; sd += 2) {
-                            int ex, ey;
-                            dos_radar_rim(rw.x1 - rw.x0 + 1, rw.y1 - rw.y0 + 1, a0 + sd * half, w, h, &ex, &ey);
-                            px_line(&rw, rcx, rcy, rw.x0 + ex, rw.y0 + ey, HP(1));
-                        }
-                    } else
-                    for (sd = -1; sd <= 1; sd += 2) {
-                        float ang = tw + cone * (float)sd;
-                        px_line(&rw, rcx, rcy, rcx + (int)-floorf(-rim * sinf(ang)), rcy - (int)floorf(rim * cosf(ang)), HP(1));
+                if (pxr) {   /* use the same centre and radii as the visible radar ring */
+                    const int ry = v.dos_vga ? fx16_round((int64_t)rr * 0xd555) : rr;
+                    for (int side = -1; side <= 1; side += 2) {
+                        const float angle = tw + cone * (float)side;
+                        const int ex = (int)lrintf((float)rr * sinf(angle));
+                        const int ey = (int)lrintf((float)ry * cosf(angle));
+                        px_line(&rw, rcx, rcy, rcx + ex, rcy - ey, HP(1));
                     }
                 } else if (!g_satmap) {   /* the view cone's sides end at the circle (DOS / PowerVR footage); the satellite
                                            * map's wedge is in its picture (sat_draw: 0x120c0) */
@@ -9504,7 +9562,7 @@ int main(int argc, char **argv)
                 const hud_win tvw = cpit_window(HUD_TVIEW, 0, 0), txw = cpit_window(HUD_TVIEW + 1, 0x28f, 0x28f);
                 HUD_SIDE(-1);   /* left-hand: the box, its picture and text lines */
                 float bx = (float)tvw.x0 * tvw.ux, by = (float)tvw.y0 * tvw.uy, bw = (float)(tvw.x1 - tvw.x0) * tvw.ux, bh = (float)(tvw.y1 - tvw.y0) * tvw.uy;
-                int shaded = (g_tgtdisp == 2 || (g_tgtdisp == 1 && g_tex_kind != 3)) && tgt >= 0 && g_cockpit && g_pow == 2;   /* drawn in 3D before the HUD */
+                const int shaded = target_camera_drawn;
                 int full = tv_wf >= 1.0f && tv_hf >= 1.0f;
                 if (!full) { bx += bw * (1.0f - tv_wf) * 0.5f; by += bh * (1.0f - tv_hf) * 0.5f; bw *= tv_wf; bh *= tv_hf; }
                 const int snow = g_snow_show[1];   /* display damage: SNOWCLR instead of the contents (0x10021710), also in the moving box */
@@ -9581,7 +9639,7 @@ int main(int argc, char **argv)
                                                                                          * what it holds, and the range */
                         const struct msim_building *gb = &g_sim.bld[g_tgt_thing];
                         float cx = (gb->mn[0] + gb->mx[0]) * 0.5f - (float)g_pl.origin[0], cz = (gb->mn[2] + gb->mx[2]) * 0.5f - (float)g_pl.origin[2];
-                        if (!snow && g_world && gb->intact >= 0 && gb->intact < g_mech.part_count) {   /* the structure's wireframe */
+                        if (!shaded && !snow && g_world && gb->intact >= 0 && gb->intact < g_mech.part_count) {   /* the structure's wireframe */
                             static const float wblue[4] = {0.0f, 48.0f / 255.0f, 215.0f / 255.0f, 1.0f};
                             const mech3d_part *bp = &g_mech.parts[gb->intact];
                             float brg = atan2f(-cx, -cz) * 180.0f / 3.14159265f;

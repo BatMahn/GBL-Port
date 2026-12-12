@@ -44,6 +44,7 @@ typedef struct {
     int       obj_index;
     int32_t   obj_scale[3], obj_offset[3], obj_rot[3];   /* world objects: the OBJ chunk's scale (0 counts as 1; already applied
                               * to `model`'s vertices), offset and rotation - TEXTURES TITANIUM fits its model to them (world3d_ti_attach) */
+    int       no_insignia;   /* suppress star decals on Combat Simulator opponents */
     int       tex_offset;    /* added to texture slots 0x00 (camo) and 0x14 (insignia): the owner star's STAR value
                                 (engine 0x10042000: star record +0, set from the STAR chunk's first u32, 0x10042d40) */
     int       wire_hi;       /* image enhancement: drawn in the mechs' blue (an active building) */
@@ -323,5 +324,8 @@ void mech3d_ti_normals(wtb_model *m);
 
 /* the engine's heading of (dx, dz) in degrees, from +z towards +x (0x10030120 / DOS 0x3a9e5, table-based atan2) */
 float mech3d_heading(float dx, float dz);
+
+/* Whether a positioned world part belongs to the selected object's subtree. */
+int mech3d_part_in_tree(const mech3d *m, int part, int root);
 
 #endif

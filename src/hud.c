@@ -25,7 +25,7 @@ struct hud_s {
 };
 
 /* every loaded sprite's indices, kept so a palette change (hud_repalette) can redraw its texture */
-typedef struct { unsigned tex; int w, h, from, to; uint8_t *pix, *mask; uint32_t used[8]; } hud_src;
+typedef struct { unsigned tex; int w, h, from, to, dirty; uint8_t *pix, *mask; uint32_t used[8]; } hud_src;
 static hud_src *g_src;
 static int      g_src_n, g_src_cap;
 static uint8_t  g_src_used[256];   /* the palette indices the loaded sprites use */
@@ -174,7 +174,7 @@ int hud_sprite_load_remap(hud *h, prj_archive *a, const char *name, int frame, i
     }
     if (g_src_n < g_src_cap) {   /* keeps the frame's buffers */
         hud_src *e = &g_src[g_src_n++];
-        e->tex = out->tex; e->w = f.w; e->h = f.h; e->from = from; e->to = to; e->pix = f.pix; e->mask = f.mask;
+        e->tex = out->tex; e->dirty = 0; e->w = f.w; e->h = f.h; e->from = from; e->to = to; e->pix = f.pix; e->mask = f.mask;
         memset(e->used, 0, sizeof e->used);
         for (i = 0; i < f.w * f.h; i++)
             if (f.mask[i]) { int ci = (from >= 0 && f.pix[i] == from) ? to : f.pix[i]; g_src_used[ci] = 1; e->used[ci >> 5] |= 1u << (ci & 31); }
@@ -212,7 +212,7 @@ int hud_repalette(hud *h, const uint8_t *p6)
         for (k = 0; k < g_src_n; k++) {
             int q, hit = 0;
             for (q = 0; q < 8 && !hit; q++) hit = (g_src[k].used[q] & diff[q]) != 0;
-            if (hit) upload_sprite(h, g_src[k].pix, g_src[k].mask, g_src[k].w, g_src[k].h, g_src[k].from, g_src[k].to, g_src[k].tex);
+            if (hit) g_src[k].dirty = 1;
         }
     return 1;
 }
@@ -292,6 +292,16 @@ static void quad(hud *h, float x0, float y0, float x1, float y1, float u0, float
 static void bind_sprite(const hud *h, const hud_sprite *s, float scale)
 {
     int f = s->smooth || scale * h->n > 1.01f ? RB_LINEAR : RB_NEAREST;
+    /* During a fade, rebuild only the sprites the current instrument draws. */
+    for (int i = 0; i < g_src_n; i++) {
+        hud_src *src = &g_src[i];
+        if (src->tex != s->tex) continue;
+        if (src->dirty) {
+            upload_sprite(h, src->pix, src->mask, src->w, src->h, src->from, src->to, src->tex);
+            src->dirty = 0;
+        }
+        break;
+    }
     rb_texture(0, s->tex);
     rb_tex_filter(s->tex, f, f);
     /* clamped at its edges: the original blits a sprite's own rectangle (GBL 0x55ae4) - filtered linearly (drawn larger),

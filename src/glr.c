@@ -624,6 +624,11 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 const wtb_vertex *v0, *v1, *v2;
                 int slot = q->color & 0xFF, batch = GLR_SLOTS, bb_tri = 0;
                 float ground_lift = 0.0f;
+                if (part->no_insignia) {
+                    const int textured = ((q->color >> 12) & 7) >= 5;
+                    if (ti ? part->ti && slot == 0x3f && textured
+                           : slot == GLR_SLOT_INSIGNIA && (model->extended || (r->dos && textured))) continue;
+                }
                 if (q->n == 1 && r->dos && !model->extended && !part->dos_pit && !part->shadow && ((q->color >> 12) & 7) == 0) {
                     /* a point (BRAN's and ZACK's STARs: one vertex, colour type 0): the original paints its one pixel at
                      * its projection in the palette colour (c >> 4) & 0xff, unshaded (DOSBox BRANSCN1 / ZACKSCN1: the
@@ -2080,12 +2085,13 @@ static int glr_dos_split(const glr *r)
 
 /* the list for this frame and each listed polygon's depth (L->drank: GL NDC z; 3 for a polygon not listed) */
 static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3], const float eye_gl[3], int w, int h,
-                         const int sh[2], uint32_t zoom_raw, uint32_t zoom, uint32_t y_scale, int near4, float far_cm, const float *mvp, const float *view)
+                         const int sh[2], uint32_t zoom_raw, uint32_t zoom, uint32_t y_scale, int near4, float far_cm, const float *mvp, const float *view, int solo)
 {
     static int *ord, ord_cap, *key, *id, kcap, *dbg_o, *skey, *sid, scap;
     static dl_ent *ent, *sent;
     int sky_k, sky_ne;
     dl_ctx X;
+    const int first_layer = solo ? 1 : 0;
     int li, k, no = 0, total_o = 0;
     double t0 = 0;
     static int timing = -1;
@@ -2113,13 +2119,13 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
         if (X.ky == 0) X.ky = 1;
     }
     X.pool_lo = 0; X.pool_hi = DL_POOL;
-    for (li = 0; li < GLR_LAYERS; li++) total_o += r->layer[li].dl_on;
+    for (li = first_layer; li < GLR_LAYERS; li++) total_o += r->layer[li].dl_on;
     if (ord_cap < total_o) {
         free(ord); free(dbg_o);
         ord = malloc((size_t)(ord_cap = total_o + 256) * 2 * sizeof *ord); dbg_o = malloc((size_t)ord_cap * 3 * sizeof *dbg_o);
         if (!ord || !dbg_o) { ord_cap = 0; return; }
     }
-    for (li = 0; li < GLR_LAYERS; li++) {
+    for (li = first_layer; li < GLR_LAYERS; li++) {
         glr_layer *L = &r->layer[li];
         if (L->vc_cap < L->dl_vn || !L->vc_stamp || !L->vc || !L->vc_oc) {   /* (the per-vertex caches) */
             free(L->vc_stamp); free(L->vc); free(L->vc_oc);
@@ -2204,7 +2210,7 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
             prev = wd;
             r->layer[e->layer].drank[e->poly] = (float)(wd * 2.0 - 1.0);
         }
-        for (li = 0; li < GLR_LAYERS; li++) {   /* a billboard pair: its one drawn picture where either winding is listed */
+        for (li = first_layer; li < GLR_LAYERS; li++) {   /* a billboard pair: its one drawn picture where either winding is listed */
             glr_layer *L = &r->layer[li];
             for (k = 0; k < L->dl_pn; k++)
                 if (L->dl_p[k].twin >= 0 && L->drank[k] < 2.5f && L->drank[L->dl_p[k].twin] > 2.5f)
@@ -2232,7 +2238,7 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
         }
     }
     const int build_spans = glr_dos_split(r);
-    for (li = 0; li < GLR_LAYERS; li++) {
+    for (li = first_layer; li < GLR_LAYERS; li++) {
         glr_layer *L = &r->layer[li];
         L->drank_n = L->dl_pn;
         L->dl_up = 1;
@@ -2659,7 +2665,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
                 int l2;
                 if (dl < 0) dl = getenv("MW2_DOS_LIST") ? atoi(getenv("MW2_DOS_LIST")) != 0 : 1;
                 if (dl && r->F.u_dos_order && r->F.u_dos && v->ortho_w <= 0)
-                    glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2, zoom_raw, zoom, dos_y_scale, r->F.u_dos_near, v->far_cull, mvp, view);
+                    glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2, zoom_raw, zoom, dos_y_scale, r->F.u_dos_near, v->far_cull, mvp, view, v->solo);
                 else for (l2 = 0; l2 < GLR_LAYERS; l2++) r->layer[l2].drank_n = r->layer[l2].dl_up = 0;
             }
         }
@@ -2669,8 +2675,8 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     for (int li = 0; li < GLR_LAYERS; li++) {
     const glr_layer *L = &r->layer[li];
     glr_gl_check(li == 0 ? "before world layer" : "before layer 1+");
-    if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
     if (v->solo && li == 0) continue;
+    if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
     {   static const float off0[4] = {0, 0, 0, 0}; UV(r->D.u_mono, li == 1 ? v->mono : off0, 4); }
     glr_wire_colour(r, v->wire, li != 0);
     glr_bind_layer(r, li);
