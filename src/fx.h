@@ -101,10 +101,10 @@ int  fx_load(prj_archive *models, fx_defs *d);
 int  fx_load_scene(prj_archive *models, fx_defs *d, const char *scene);
 /* the mission's pool record names (as above), up to max; at least MW2_SHT1. Returns the count */
 int  fx_pool_records(prj_archive *a, const char *scene, char names[][17], int max);
-/* GBL MW2.EXE: a pool object's geometry radius +0x40 (cm) - its POLY model's vertices x the OBJ scale (0x50e10: 0 -> 1) as
- * the loader 0x50e60 builds the geometry (the objects after the first appended to it when the model's flags carry 0x1000,
- * a new geometry for 0x2000), then 0x39230 -> 0x389f0: the farthest vertex from the centre of the vertex box. -1 when the
- * model cannot be read */
+/* GBL 0x50e60 / 0x389f0: local bounds of the geometry's lowest LOD selector,
+ * from the scaled WTB vertices. The radius is truncated to whole centimetres. */
+int  fx_wtb_sphere(const uint8_t *data, size_t len, const float scale[3], int32_t sphere[4]);
+/* The corresponding archive model's radius, or -1 on read/parse failure. */
 float fx_model_radius(prj_archive *a, int model, const float scale[3]);
 
 /* engine 0x10045d00: effect type for a projectile of weapon visual `visual` ending with `flags`;

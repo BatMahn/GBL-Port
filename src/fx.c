@@ -125,42 +125,74 @@ int fx_pool_records(prj_archive *a, const char *scene, char names[][17], int max
     return n;
 }
 
+int fx_wtb_sphere(const uint8_t *data, size_t len, const float scale[3], int32_t sphere[4])
+{
+    wtb_model m;
+    if (wtb_parse(data, len, &m) != 0) return -1;
+
+    /* GBL 0x50e60 appends ordinary WTBO blocks to one mesh. The 0x1000
+     * flag starts separate LOD meshes sorted by their name suffix (0x38da0).
+     * The bounds use the first mesh in that order (0x389f0). */
+    int first = 0, last = 0, variants = 0;
+    long nearest_lod = 0;
+    for (int i = 0; i < m.object_count; i++) {
+        const wtb_object *o = &m.objects[i];
+        if (o->flags & 0x2000) break;   /* a new geometry on its own node */
+        variants |= (o->flags & 0x1000) != 0;
+        if (!variants) {
+            last = i;
+            continue;
+        }
+        const char *suffix = strchr(o->name, '_');
+        const long lod = suffix && suffix[1] >= '0' && suffix[1] <= '9' ? strtol(suffix + 1, NULL, 10) : 0;
+        if (i == 0 || lod < nearest_lod) {
+            nearest_lod = lod;
+            first = last = i;
+        }
+    }
+    /* The last vertex of a 0x2000 block positions its attachment node. */
+    if (m.objects[first].flags & 0x2000 && m.objects[first].vert_count > 0)
+        m.objects[first].vert_count--;
+
+    double minimum[3] = {HUGE_VAL, HUGE_VAL, HUGE_VAL};
+    double maximum[3] = {-HUGE_VAL, -HUGE_VAL, -HUGE_VAL};
+    for (int i = first; i <= last; i++)
+        for (int v = 0; v < m.objects[i].vert_count; v++) {
+            const wtb_vertex *point = &m.objects[i].verts[v];
+            const double p[3] = {(double)point->x * scale[0], (double)point->y * scale[1], (double)point->z * scale[2]};
+            for (int axis = 0; axis < 3; axis++) {
+                if (p[axis] < minimum[axis]) minimum[axis] = p[axis];
+                if (p[axis] > maximum[axis]) maximum[axis] = p[axis];
+            }
+        }
+    for (int axis = 0; axis < 3; axis++)
+        sphere[axis] = minimum[axis] <= maximum[axis] ? (int32_t)floor((minimum[axis] + maximum[axis]) * 0.5) : 0;
+    double radius_squared = 0;
+    for (int i = first; i <= last; i++)
+        for (int v = 0; v < m.objects[i].vert_count; v++) {
+            const wtb_vertex *point = &m.objects[i].verts[v];
+            const double x = (double)point->x * scale[0] - sphere[0];
+            const double y = (double)point->y * scale[1] - sphere[1];
+            const double z = (double)point->z * scale[2] - sphere[2];
+            const double distance_squared = x * x + y * y + z * z;
+            if (distance_squared > radius_squared) radius_squared = distance_squared;
+        }
+    sphere[3] = (int32_t)sqrt(radius_squared);   /* 0x389f0 truncates the x87 result. */
+    wtb_free(&m);
+    return 0;
+}
+
 static float model_radius(prj_archive *a, int model, const float scale[3], int32_t *sphere)
 {
     prj_record mr;
-    wtb_model m;
-    float r = -1.0f;
-    int pt = prj_find_type(a, "POLY");
-    if (model < 0 || pt < 0 || prj_read(a, pt, model, &mr) != PRJ_OK) return -1.0f;
-    if (wtb_parse(mr.data, mr.size, &m) == 0) {
-        int o, first = 0, last = 0, v, q, merge = 0;
-        float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, r2 = 0;
-        for (o = 0; o < m.object_count; o++) {   /* which objects end up in the geometry the object is made with */
-            if (o == 0 || (m.objects[o].flags & 0x2000)) { first = last = o; merge = (m.objects[o].flags & 0x1000) != 0; }
-            else if (merge || (m.objects[o].flags & 0x1000)) { last = o; merge = 1; }
-        }
-        for (o = first; o <= last && o < m.object_count; o++)
-            for (v = 0; v < m.objects[o].vert_count; v++) {
-                const float p[3] = {(float)m.objects[o].verts[v].x * scale[0], (float)m.objects[o].verts[v].y * scale[1], (float)m.objects[o].verts[v].z * scale[2]};
-                for (q = 0; q < 3; q++) { if (p[q] < mn[q]) mn[q] = p[q]; if (p[q] > mx[q]) mx[q] = p[q]; }
-            }
-        for (q = 0; q < 3; q++) { mn[q] = mn[q] <= mx[q] ? floorf((mn[q] + mx[q]) * 0.5f) : 0.0f; }   /* the centre (>> 1) */
-        for (o = first; o <= last && o < m.object_count; o++)
-            for (v = 0; v < m.objects[o].vert_count; v++) {
-                const float d0 = (float)m.objects[o].verts[v].x * scale[0] - mn[0], d1 = (float)m.objects[o].verts[v].y * scale[1] - mn[1],
-                            d2 = (float)m.objects[o].verts[v].z * scale[2] - mn[2];
-                if (d0 * d0 + d1 * d1 + d2 * d2 > r2) r2 = d0 * d0 + d1 * d1 + d2 * d2;
-            }
-        const float length = sqrtf(r2);
-        if (sphere) {
-            for (q = 0; q < 3; q++) sphere[q] = (int32_t)mn[q];
-            sphere[3] = (int32_t)length;
-        }
-        r = floorf(length + 0.5f);   /* ROUND */
-        wtb_free(&m);
-    }
+    int32_t bounds[4];
+    const int type = prj_find_type(a, "POLY");
+    if (model < 0 || type < 0 || prj_read(a, type, model, &mr) != PRJ_OK) return -1.0f;
+    const int rc = fx_wtb_sphere(mr.data, mr.size, scale, bounds);
     prj_record_free(&mr);
-    return r;
+    if (rc != 0) return -1.0f;
+    if (sphere) memcpy(sphere, bounds, sizeof bounds);
+    return (float)bounds[3];
 }
 
 float fx_model_radius(prj_archive *a, int model, const float scale[3])

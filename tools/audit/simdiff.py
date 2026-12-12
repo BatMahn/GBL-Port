@@ -1774,6 +1774,49 @@ def dos_anim_rotation(rep, rnd, n):
 
 
 @test
+def pool_geometry_radius(rep, rnd, n):
+    """GBL 0x51410 loads WTB meshes and 0x389f0 sizes the first selector."""
+    e = gblemu.Emu()
+    e.stub(0x5a7d8, lambda em: em.alloc(em.reg('eax')))
+    e.stub(0x5a7c0)
+    I4, F3 = ctypes.c_int32 * 4, ctypes.c_float * 3
+    sphere = lib('msim').fx_wtb_sphere
+    sphere.argtypes = (ctypes.c_char_p, ctypes.c_size_t, F3, I4)
+    flags = ((0, 0, 0), (0x1000, 0, 0x1000), (0, 0x1000, 0x1000),
+             (0x1000, 0x2000, 0), (0x2000, 0x1000, 0))
+    for case in range(max(n, 20)):
+        e.reset_data()
+        variant = flags[case % len(flags)]
+        scales = tuple(rnd.randint(1, 4) for _ in range(3))
+        data = bytearray()
+        for i, flag in enumerate(variant):
+            # The first fixture resembling BULLET.WTB has a tracer with
+            # selector 3 and a single origin point with selector 0.
+            if case == 1:
+                selector = (3, 0, 5)[i]
+                points = ((0, 0, 0),) if i == 1 else ((0, 0, 0), (0, 0, 1000))
+            else:
+                selector = rnd.randrange(5)
+                points = tuple(tuple(rnd.randint(-1000, 1000) for _ in range(3)) for _ in range(3))
+            name = bytes(-ch & 0xff for ch in f'OBJECT_{selector}'.encode())
+            checksum = sum(sum(point) for point in points) & 0xffffffff
+            data.extend(struct.pack('<4sI16sHHI', b'WTBO', checksum, name, len(points), 0, flag))
+            for point in points:
+                data.extend(struct.pack('<4i', *point, 0))
+        data = bytes(data)
+        address, cursor = e.alloc(len(data)), e.alloc(4)
+        e.write(address, data)
+        e.call(0x50e10, eax=scales[0], edx=scales[1], ebx=scales[2])
+        e.call(0x50e50, eax=0)
+        geom = e.call(0x51410, eax=address, edx=cursor, ebx=len(data))
+        got = I4()
+        status = sphere(data, len(data), F3(*scales), got)
+        want = tuple(e.rs32(geom + off) for off in (0x28, 0x2c, 0x30, 0x40))
+        rep.check(status == 0 and tuple(got) == want,
+                  f'case {case}, scales {scales}, flags {variant}: DOS {want}, port {tuple(got)}')
+
+
+@test
 def class2_contact(rep, rnd, n):
     """GBL 0x20320 uses the authored radius, destination, and octagonal fixed-point normal."""
     e = gblemu.Emu()
