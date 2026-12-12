@@ -845,7 +845,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
                 s->navs[s->nav_count].x = (float)nv.x;
                 s->navs[s->nav_count].y = (float)nv.y;
                 s->navs[s->nav_count].z = (float)nv.z;
-                /* NAVP radius x100 (assumed metres -> cm); engine default 20,000 when unset */
+                /* GBL 0x504cf stores the authored metres as centimetres, including zero. */
                 s->navs[s->nav_count].radius = (float)nv.radius * 100.0f;
                 {   /* NAVP +0x1a: the class the objective nodes attach it by (0x1003ef3a) */
                     const bwd_chunk *nc = &m.records[i].chunks[k];
@@ -1027,6 +1027,15 @@ static void enemy_geometry(ai_view *view, float dy)
     view->enemy_elev = (float)geometry[1] / 65536.0f;
     view->enemy_dist = (float)geometry[2];
     view->enemy_dist3 = (float)geometry[3];
+}
+
+/* A waypoint's range and bearing also come from the quantized target geometry. */
+static void nav_geometry(const ai_view *view, float x, float z, float *distance, float *bearing)
+{
+    int32_t geometry[4];
+    msim_target_geometry((int32_t)lrintf(x - view->self_x), 0, (int32_t)lrintf(z - view->self_z), geometry);
+    *distance = (float)geometry[2];
+    *bearing = (float)geometry[0] / 65536.0f;
 }
 
 static int pick_enemy(const msim *s, int i, float *ex, float *ez, float *ey, float *eface, float *eh, int *who)
@@ -2923,7 +2932,6 @@ void msim_step(msim *s, int32_t dt_ms)
         ai_view v;
         int cur = ac->table < s->logic.table_count ? s->logic.current[ac->table] : -1, prog;
         world_actor *l = group_leader(s, ac->table);
-        float dx, dz;
         int32_t next_formation[2];
         int has_formation = 0;
         int enemy_who = -1, in_star = ac->friendly && ac->table == 0 && !s->player_unit.destroyed;
@@ -3052,9 +3060,8 @@ void msim_step(msim *s, int32_t dt_ms)
             v.commanded = (s->cmd && s->cmd[i] != 0) || m->lock_bits;
             v.unit_led = !in_star;
             if (m->nav_ok) {
-                float nx = m->nav_x - (float)ac->mech.origin[0], nz = m->nav_z - (float)ac->mech.origin[2];
                 v.navref_ok = 1; v.navref_radius = 3000.0f;
-                v.navref_dist = sqrtf(nx * nx + nz * nz); v.navref_bearing = atan2f(nx, nz) * 180.0f / 3.14159265f;
+                nav_geometry(&v, m->nav_x, m->nav_z, &v.navref_dist, &v.navref_bearing);
             }
             if (l && l != ac) {
                 float lx = (float)l->mech.origin[0] - (float)ac->mech.origin[0], lz = (float)l->mech.origin[2] - (float)ac->mech.origin[2];
@@ -3143,9 +3150,8 @@ void msim_step(msim *s, int32_t dt_ms)
                     tx = nav->x; tz = nav->z; r = nav_task_radius(nav); ok = 1;
                 }
                 if (ok) {
-                    dx = tx - (float)ac->mech.origin[0]; dz = tz - (float)ac->mech.origin[2];
                     v.has_goal = 1; v.goal_radius = r;
-                    v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
+                    nav_geometry(&v, tx, tz, &v.goal_dist, &v.goal_bearing);
                 }
             } else if (star && c != MSIM_CMD_ATTACK && c != MSIM_CMD_SHUTDOWN) {
                 if (m->state == AI_IDLE || m->state == AI_PATROL) m->state = AI_FOLLOW;
@@ -3166,9 +3172,8 @@ void msim_step(msim *s, int32_t dt_ms)
                 /* attack order: the goal is the player */
                 v.has_goal = 1; v.goal_radius = 10000.0f; v.goal_dist = v.enemy_dist; v.goal_bearing = v.enemy_bearing;
             } else if (target_pos(s, n->target, &tx, &tz, &r) == 0) {
-                dx = tx - (float)ac->mech.origin[0]; dz = tz - (float)ac->mech.origin[2];
                 v.has_goal = 1; v.goal_radius = r;
-                v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
+                nav_geometry(&v, tx, tz, &v.goal_dist, &v.goal_bearing);
             }
         }
         if (m->node_tgt && (m->state == AI_PATROL || (m->state == AI_GODIRECT && !m->to_navref && !m->target))) {
@@ -3180,9 +3185,8 @@ void msim_step(msim *s, int32_t dt_ms)
             if (m->state == AI_PATROL && m->guard_n > 0) { p[0] = m->guard[0][0]; p[2] = m->guard[0][1]; ok = 1; }
             else if (m->state == AI_GODIRECT) ok = task_pos(s, m->node_tgt, p, &r);
             if (ok) {
-                dx = p[0] - (float)ac->mech.origin[0]; dz = p[2] - (float)ac->mech.origin[2];
                 v.has_goal = 1; v.goal_radius = r;
-                v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
+                nav_geometry(&v, p[0], p[2], &v.goal_dist, &v.goal_bearing);
             }
         }
     star_done:

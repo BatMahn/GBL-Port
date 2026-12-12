@@ -1142,6 +1142,18 @@ int shim_ai_nav_approach(int32_t radius, int32_t distance)
     return (int)(mind.throttle * 1024.0f);
 }
 
+void shim_ai_nav_geometry(int32_t x, int32_t z, int32_t heading, int32_t result[3])
+{
+    ai_library library = {0};
+    ai_mind mind = {.state = AI_GODIRECT, .man = -1};
+    ai_view view = {.has_goal = 1, .goal_radius = 10000.0f, .heading = (float)heading / 65536.0f};
+    nav_geometry(&view, (float)x, (float)z, &view.goal_dist, &view.goal_bearing);
+    ai_step(&library, &mind, &view, 1, 1);
+    result[0] = (int32_t)view.goal_dist;
+    result[1] = (int32_t)(mind.turn * 65536.0f);
+    result[2] = (int32_t)(mind.throttle * 1024.0f);
+}
+
 int shim_scenery_box_segment(const int32_t start[3], const int32_t delta[3],
                              const int32_t bounds[6], int32_t result[7])
 {

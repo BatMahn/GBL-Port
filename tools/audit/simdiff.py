@@ -3192,6 +3192,39 @@ def ai_nav_approach(rep, rnd, n):
 
 
 @test
+def ai_nav_geometry(rep, rnd, n):
+    """AI steering and throttle share DOS's quantized waypoint geometry."""
+    e = gblemu.Emu()
+    load_target_geometry_tables(e)
+    controller, inputs, unit = e.alloc(0x100), e.alloc(0x10), e.alloc(0x100)
+    bearing, pitch, planar, slant = (e.alloc(4) for _ in range(4))
+    e.w32(controller + 0x4c, inputs)
+    e.w32(controller + 0x20, unit)
+    I3 = ctypes.c_int32 * 3
+    drive = lib('msim').shim_ai_nav_geometry
+    drive.argtypes = (ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, I3)
+    drive.restype = None
+    cases = [(x, z) for x, z in ((0, 0), (0, 10000), (7071, 7071), (14142, 14142),
+                                (14143, 14143), (-11000, 31200), (-50, -10000))]
+    cases += [(rnd.randint(-250000, 250000), rnd.randint(-250000, 250000)) for _ in range(n * 4)]
+    for x, z in cases:
+        e.call(0x2aee0, eax=x, edx=0, ebx=z, ecx=bearing, stack=(slant, planar, pitch))
+        distance = e.rs32(planar)
+        heading = rnd.randint(-180, 180) * 65536
+        e.w32(controller + 0xc0, distance)
+        e.w32(controller + 0xd4, e.r32(bearing))
+        e.w32(controller + 0x60, heading)
+        e.w32(inputs + 0xc, 0)
+        throttle = e.call(0x22bd0, eax=controller, edx=10000)
+        e.call(0x22ce0, eax=controller)
+        turn = int(ctypes.c_float(e.rs32(inputs + 0xc)).value)  # AI input stored as float degrees.
+        actual = I3()
+        drive(x, z, heading, actual)
+        expected = (distance, turn, throttle)
+        rep.check(tuple(actual) == expected, f'goal {(x, z)}, heading {heading}: DOS {expected}, port {tuple(actual)}')
+
+
+@test
 def camera_jolt(rep, rnd, n):
     """GBL 0x28ff0 and 0x406b0 generate the camera's whole-tick impact offsets."""
     from unicorn.x86_const import UC_X86_REG_FPCW
