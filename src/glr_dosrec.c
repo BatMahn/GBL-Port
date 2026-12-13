@@ -228,6 +228,7 @@ int dosrec_build(const dosrec_view *V, const float *vf, int nv, int s, dosrec_po
     }
     if (nr <= 0 || n < 3) return 0;
     o->nc = n;
+    o->clipped_near = 0;
     for (i = 0; i < n; i++) {
         const int b2 = I[i] * FPV;
         float w[3], u, v;
@@ -235,6 +236,7 @@ int dosrec_build(const dosrec_view *V, const float *vf, int nv, int s, dosrec_po
         u = dvtx(&X, b2 + 6); v = dvtx(&X, b2 + 7);
         dos_cam(&X, w, Cc[i]);
         if (Cc[i][2] < nr) near = 1;
+        if (Cc[i][2] < nr - 8) o->clipped_near = 1;   /* leave roundoff cases to the vertex shader */
         Ca[i][0] = wshl(f2i(&X, floorf((v + u) + 0.5f)), 16);   /* (the Gouraud corner's baked index a << 16: dvtx(+7) + dvtx(+6)) */
         Ca[i][1] = wshl(f2i(&X, floorf(u + 0.5f)), 16);
         Ca[i][2] = wshl(f2i(&X, floorf(v + 0.5f)), 16);

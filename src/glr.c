@@ -2123,7 +2123,10 @@ static void glr_dos_records(glr *r, int li)
             memset(h, 0, (size_t)((P.nc + 1) / 2) * 4 * sizeof *h);
             memcpy(h, P.cuv, (size_t)P.nc * 2 * sizeof(float));
         }
-        *rid = (float)n4;
+        /* A clipped opaque fan with records needs only its first
+         * triangle. Negative offsets below -2 carry that information. */
+        *rid = (float)(P.clipped_near && !F->u_dos_tc &&
+                       ((int)(L->vf[(size_t)s * FLOATS_PER_VERTEX + 8] + 0.5f)) != 2 ? -3 - n4 : n4);
         n4 += need;
     }
     L->drec_n = n4;
@@ -2138,7 +2141,7 @@ static void glr_dos_records(glr *r, int li)
                 float v;
                 if (pit ? L->pit_s[k - L->dl_pn] < 0 : L->drank[k] > 2.5f) continue;
                 v = pit ? L->drank[2 * L->dl_pn + (k - L->dl_pn)] : L->drank[L->dl_pn + k];
-                cnt[pit][v >= 0 ? 0 : v > -1.5f ? 1 : 2]++;
+                cnt[pit][v >= 0 || v < -2 ? 0 : v > -1.5f ? 1 : 2]++;
                 if (!pit && L->dl_p[k].n >= 3 && L->dl_s && L->dl_s[k] >= 0 && L->vf[(size_t)L->dl_s[k] * FLOATS_PER_VERTEX + 12] >= 410.0f * 65536.0f) outl++;
             }
             if (++calls % (st == 2 ? 1 : 60) == 0) {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.21 (2026-12-12)
+
+- Detached arms disappear from the cockpit when they are lost. Zoom updates every rendered frame and still resets to 1× with Ctrl+Z.
+- High display detail keeps full mech models visible farther out and prevents rapid switching near LOD boundaries. The simulation retains the original DOS collision distances.
+- Light Amplification transfers less HUD texture data during palette fades. The DOS renderer skips redundant work on clipped polygons when looking around the cockpit.
+- DOS Satellite View and cockpit rendering use the authored scenery, projectile, fire, smoke, jet and death effects more consistently. Moving and detached objects follow the original draw order and physics.
+- DOS weapon mounts, convergence, wrecks, scenery collision and AI movement follow the original fixed-point rules more closely. Target and waypoint selection honor custom bindings and share the cockpit and autopilot state.
+- The Mech Lab preserves installed variants and their ammo links, uses the original engine and heat-sink rules, and fixes critical-slot editing and weapon selection. Combat Simulator uses the saved difficulty when generating opponents.
+- Cockpit control edits persist in the install folder and report binding conflicts. Shell audio uses the original Effects and Voice behavior, and ambience stops when leaving halls or entering campaign cinematics.
+
 ## 1.0.20 (2026-12-12)
 
 - Briefing and Aftermath use the original bitmap font consistently. Debriefing ambience stops when logging off before a cutscene.

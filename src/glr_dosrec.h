@@ -23,7 +23,7 @@ typedef struct {
  * row count as dos_gedge compares it), r0 (its first row), cnt (its row count for the steps, never 0), xstep (dos_xstep),
  * xa (its upper corner's x), a / b (its corners' records) */
 typedef struct {
-    int     m, top, ytop, ybot, nodiscard;
+    int     m, top, ytop, ybot, nodiscard, clipped_near;
     int32_t rec[DOSREC_MAXR][4];          /* the Gouraud corner index a << 16 (dos_gsc's input), u << 16, v << 16, camera z */
     int     ne[2];                        /* the left (dir -1) and right (+1) chains' edge counts */
     int32_t edge[2][DOSREC_MAXE][8];      /* thr, r0, cnt, xstep, xa, a, b, 0 */

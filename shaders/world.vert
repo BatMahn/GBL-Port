@@ -71,7 +71,12 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  v_drec = u_clip_pass == 1 && drid >= 0 ? drid : -1;
+  bool recorded_near = drid < -2 && u_clip_pass == 1;
+  if (recorded_near && vertex_id - (int(a_texsel + 0.5) - 1) >= 3) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  v_drec = recorded_near ? -3 - drid : u_clip_pass == 1 && drid >= 0 ? drid : -1;
 #else
   const int dli = -1;
 #endif
@@ -122,7 +127,7 @@ void main() {
 #if DOS_LOOK
   bool exact_span = u_dos != 0 && u_dos_exact != 0 && int(a_color.r + 0.5) <= 3
       && !(u_dos == 2 && int(a_color.r + 0.5) == 3) && a_texsel > 0.5;
-  if (exact_span && e < 256) {
+  if (exact_span && e < 256 && !recorded_near) {
     int s = int(a_texsel + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
     vec2 Q[18]; int n = 0; bool ok = true; vec2 h = 0.5 * u_vp;
     for (int k = 0; k < 16; k++) {

@@ -25,7 +25,7 @@ struct hud_s {
 };
 
 /* every loaded sprite's indices, kept so a palette change (hud_repalette) can redraw its texture */
-typedef struct { unsigned tex; int w, h, from, to, dirty; uint8_t *pix, *mask; uint32_t used[8]; } hud_src;
+typedef struct { unsigned tex, tex1; int w, h, from, to, dirty, dirty1; uint8_t *pix, *mask; uint32_t used[8]; } hud_src;
 static hud_src *g_src;
 static int      g_src_n, g_src_cap;
 static uint8_t  g_src_used[256];   /* the palette indices the loaded sprites use */
@@ -74,7 +74,11 @@ void hud_destroy(hud *h)
     if (h->font_tex) rb_tex_delete(h->font_tex);
     if (h->font_tex3) rb_tex_delete(h->font_tex3);
     free(h);
-    while (g_src_n > 0) { g_src_n--; free(g_src[g_src_n].pix); free(g_src[g_src_n].mask); }
+    while (g_src_n > 0) {
+        hud_src *src = &g_src[--g_src_n];
+        if (src->tex1) rb_tex_delete(src->tex1);
+        free(src->pix); free(src->mask);
+    }
     memset(g_src_used, 0, sizeof g_src_used);
 }
 
@@ -163,27 +167,30 @@ static void bleed_sprite(uint8_t *rgba, int width, int height, int propagate)
 }
 
 /* the sprite's indices through the current palette into texture `tex` (the Scale3x upscale, see bind_sprite) */
-static void upload_sprite(const hud *h, const uint8_t *pix, const uint8_t *mask, int w, int hg, int from, int to, unsigned tex)
+static void upload_sprite(const hud *h, const uint8_t *pix, const uint8_t *mask, int w, int hg, int from, int to, unsigned tex, int upscale)
 {
-    uint8_t *rgba = malloc((size_t)w * (size_t)hg * 4);
-    int i, tw = w, th = hg;
+    uint32_t *rgba = malloc((size_t)w * (size_t)hg * sizeof *rgba);
+    uint32_t packed[256];
+    int tw = w, th = hg, transparent = 0;
     if (!rgba) return;
-    for (i = 0; i < w * hg; i++) {
-        int c = (from >= 0 && pix[i] == from) ? to : pix[i];
-        rgba[i * 4 + 0] = h->pal[c][0];
-        rgba[i * 4 + 1] = h->pal[c][1];
-        rgba[i * 4 + 2] = h->pal[c][2];
-        rgba[i * 4 + 3] = mask[i] ? 255 : 0;
+    for (int i = 0; i < 256; i++) {
+        unsigned char color[4] = {h->pal[i][0], h->pal[i][1], h->pal[i][2], 255};
+        memcpy(&packed[i], color, sizeof color);
     }
-    {   /* the texture is the Scale3x upscale (see bind_sprite); transparent texels are all 0 here, so they match */
-        uint8_t *up;
-        for (i = 0; i < w * hg; i++) if (!rgba[i * 4 + 3]) rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 0;
-        up = (uint8_t *)scale3x((const uint32_t *)rgba, w, hg);
+    if (from >= 0) packed[from] = packed[to];
+    for (int i = 0; i < w * hg; i++) {
+        rgba[i] = mask[i] ? packed[pix[i]] : 0;
+        transparent |= !mask[i];
+    }
+    if (upscale) {   /* the texture is the Scale3x upscale (see bind_sprite); transparent texels are all 0 here, so they match */
+        uint32_t *up = scale3x(rgba, w, hg);
         if (up) { free(rgba); rgba = up; tw = w * 3; th = hg * 3; }
+        /* Bleed RGB into transparent texels to preserve the filtered edges. */
+        if (transparent) {
+            bleed_sprite((uint8_t *)rgba, tw, th, 0);
+            bleed_sprite((uint8_t *)rgba, tw, th, 1);
+        }
     }
-    /* Bleed RGB into transparent texels to preserve the filtered edges. */
-    bleed_sprite(rgba, tw, th, 0);
-    bleed_sprite(rgba, tw, th, 1);
     rb_tex_image(tex, tw, th, rgba, 0);
     free(rgba);
 }
@@ -198,7 +205,7 @@ int hud_sprite_load_remap(hud *h, prj_archive *a, const char *name, int frame, i
     if (shp_decode(r.data, r.size, frame, &f) != 0) { prj_record_free(&r); return -1; }
     prj_record_free(&r);
     out->tex = rb_tex_new();
-    upload_sprite(h, f.pix, f.mask, f.w, f.h, from, to, out->tex);
+    upload_sprite(h, f.pix, f.mask, f.w, f.h, from, to, out->tex, 1);
     rb_tex_filter(out->tex, RB_NEAREST, RB_NEAREST);
     rb_tex_wrap(out->tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     out->w = f.w; out->h = f.h; out->left = f.left; out->top = f.top;
@@ -208,7 +215,7 @@ int hud_sprite_load_remap(hud *h, prj_archive *a, const char *name, int frame, i
     }
     if (g_src_n < g_src_cap) {   /* keeps the frame's buffers */
         hud_src *e = &g_src[g_src_n++];
-        e->tex = out->tex; e->dirty = 0; e->w = f.w; e->h = f.h; e->from = from; e->to = to; e->pix = f.pix; e->mask = f.mask;
+        e->tex = out->tex; e->tex1 = 0; e->dirty = e->dirty1 = 0; e->w = f.w; e->h = f.h; e->from = from; e->to = to; e->pix = f.pix; e->mask = f.mask;
         memset(e->used, 0, sizeof e->used);
         for (i = 0; i < f.w * f.h; i++)
             if (f.mask[i]) { int ci = (from >= 0 && f.pix[i] == from) ? to : f.pix[i]; g_src_used[ci] = 1; e->used[ci >> 5] |= 1u << (ci & 31); }
@@ -221,7 +228,12 @@ void hud_sprite_free(hud_sprite *s)
     int k;
     if (s->tex) {
         for (k = 0; k < g_src_n; k++)
-            if (g_src[k].tex == s->tex) { free(g_src[k].pix); free(g_src[k].mask); g_src[k] = g_src[--g_src_n]; break; }
+            if (g_src[k].tex == s->tex) {
+                if (g_src[k].tex1) rb_tex_delete(g_src[k].tex1);
+                free(g_src[k].pix); free(g_src[k].mask);
+                g_src[k] = g_src[--g_src_n];
+                break;
+            }
         rb_tex_delete(s->tex);
     }
     memset(s, 0, sizeof *s);
@@ -246,7 +258,7 @@ int hud_repalette(hud *h, const uint8_t *p6)
         for (k = 0; k < g_src_n; k++) {
             int q, hit = 0;
             for (q = 0; q < 8 && !hit; q++) hit = (g_src[k].used[q] & diff[q]) != 0;
-            if (hit) g_src[k].dirty = 1;
+            if (hit) g_src[k].dirty = g_src[k].dirty1 = 1;
         }
     return 1;
 }
@@ -323,32 +335,48 @@ static void quad(hud *h, float x0, float y0, float x1, float y1, float u0, float
 /* Bind a sprite. Its texture is the Scale3x upscale of the art (sprite_upload): drawn at 1:1 it is sampled at each 3x3
  * block's centre (the original pixel); drawn larger it is filtered linearly - crisp, smooth edges on the digits and
  * ticks rather than blocky or uneven pixel doubling */
-static void bind_sprite(const hud *h, const hud_sprite *s, float scale)
+static void bind_sprite(const hud *h, const hud_sprite *s, float scale, int whole_pixels)
 {
     int f = s->smooth || scale * h->n > 1.01f ? RB_LINEAR : RB_NEAREST;
-    /* During a fade, rebuild only the sprites the current instrument draws. */
+    unsigned tex = s->tex;
+    /* A whole-pixel draw samples the centre of each Scale3x block.
+     * Upload the source pixels directly for this common fade path. */
     for (int i = 0; i < g_src_n; i++) {
         hud_src *src = &g_src[i];
         if (src->tex != s->tex) continue;
+        if (whole_pixels && f == RB_NEAREST && h->n == 1.0f && scale == 1.0f) {
+            if (!src->tex1) {
+                src->tex1 = rb_tex_new();
+                src->dirty1 = 1;
+            }
+            if (src->tex1) {
+                if (src->dirty1) {
+                    upload_sprite(h, src->pix, src->mask, src->w, src->h, src->from, src->to, src->tex1, 0);
+                    src->dirty1 = 0;
+                }
+                tex = src->tex1;
+                break;
+            }
+        }
         if (src->dirty) {
-            upload_sprite(h, src->pix, src->mask, src->w, src->h, src->from, src->to, src->tex);
+            upload_sprite(h, src->pix, src->mask, src->w, src->h, src->from, src->to, src->tex, 1);
             src->dirty = 0;
         }
         break;
     }
-    rb_texture(0, s->tex);
-    rb_tex_filter(s->tex, f, f);
+    rb_texture(0, tex);
+    rb_tex_filter(tex, f, f);
     /* clamped at its edges: the original blits a sprite's own rectangle (GBL 0x55ae4) - filtered linearly (drawn larger),
      * a wrapping texture had sampled its opposite edge into the first and last columns (a coloured line beside the
      * target brackets); only the compass tape (hud_draw_window) wraps across */
-    rb_tex_wrap(s->tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
+    rb_tex_wrap(tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
 }
 
 void hud_draw(hud *h, const hud_sprite *s, float x, float y, const float tint[4])
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex) return;
-    bind_sprite(h, s, 1.0f);
+    bind_sprite(h, s, 1.0f, 1);
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, tint ? tint : one, sizeof h->U.u_tint);
@@ -362,7 +390,7 @@ void hud_draw_scaled(hud *h, const hud_sprite *s, float x, float y, int k)
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex || k < 1) return;
-    bind_sprite(h, s, (float)k);
+    bind_sprite(h, s, (float)k, 1);
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);
@@ -377,7 +405,7 @@ void hud_draw_f(hud *h, const hud_sprite *s, float x, float y, float k)
     static const float one[4] = {1, 1, 1, 1};
     if (k < 0) k = (float)h->vh / 768.0f / (float)h->n;   /* the DOS size: 1:1 at 768 lines */
     if (!s->tex || k <= 0) return;
-    bind_sprite(h, s, k);
+    bind_sprite(h, s, k, 1);
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);
@@ -393,7 +421,7 @@ void hud_draw_stretch_row(hud *h, const hud_sprite *s, float height_px, int bott
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex) return;
-    bind_sprite(h, s, 2.0f);
+    bind_sprite(h, s, 2.0f, 0);
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);
@@ -424,7 +452,7 @@ void hud_draw_window(hud *h, const hud_sprite *s, float u0, float width, float x
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex || s->w <= 0) return;
-    bind_sprite(h, s, 1.0f);
+    bind_sprite(h, s, 1.0f, 0);
     rb_tex_wrap(s->tex, RB_REPEAT, RB_CLAMP_TO_EDGE);   /* (the tape's columns wrap round) */
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
@@ -528,7 +556,7 @@ void hud_draw_region(hud *h, const hud_sprite *s, float x, float y, float rx, fl
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex || s->w <= 0 || s->h <= 0 || rw <= 0 || rh <= 0) return;
-    bind_sprite(h, s, 1.0f);
+    bind_sprite(h, s, 1.0f, rx == floorf(rx) && ry == floorf(ry) && rw == floorf(rw) && rh == floorf(rh));
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);
@@ -649,7 +677,7 @@ void hud_draw_window_v(hud *h, const hud_sprite *s, float v0, float height, floa
     if (v0 < 0) { top = -v0; height += v0; v0 = 0; }
     if (v0 + height > (float)s->h) height = (float)s->h - v0;
     if (height <= 0) return;
-    bind_sprite(h, s, 1.0f);
+    bind_sprite(h, s, 1.0f, top == floorf(top) && v0 == floorf(v0) && height == floorf(height));
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);

@@ -301,6 +301,15 @@ def main():
     check('Ctrl+Z stays at 1x while held',
           bool(zoomed) and any(float(f['zoom']) > 1.2 for f in zoomed) and
           bool(reset) and all(f['zoom'] == '1.00' for f in reset))
+    out = run(inst, {
+        'MW2_TEST_FPS': '120', 'MW2_HOLD': '0.25-0.6:z', 'MW2_RAMP_TRACE': '1', 'MW2_TEST_SPARSE': '1',
+    })
+    zoom_samples = [(float(t), float(z)) for t, z in re.findall(r'^RAMP t=([\d.]+).*zoom=([\d.]+)', out, re.M)]
+    held = [z for t, z in zoom_samples if 0.32 <= t < 0.55]
+    released = [z for t, z in zoom_samples if 0.65 <= t < 0.8]
+    check('Cockpit zoom advances on every 120 FPS frame and stops on release',
+          len(held) >= 20 and all(a < b for a, b in zip(held, held[1:])) and
+          len(released) >= 10 and len(set(released)) == 1, str((held, released)))
     aimed_down = during(1.35, 1.49)
     check('Ctrl+Up looks down without pitching the torso',
           bool(aimed_down) and all(float(f['campitch']) < -1 and float(f['pitch']) == 0 for f in aimed_down))

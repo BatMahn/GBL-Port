@@ -142,6 +142,26 @@ static void key_ramp(key_ramp_t *r, int plus, int minus, int shift, int delta, f
         if (!plus && !minus) r->vel = 0;
     }
 }
+/* Integrate between the reference ramp's 30 Hz samples. Keep exact
+ * DOS input steps when replaying a recorded clock. */
+static void zoom_ramp(key_ramp_t *r, int plus, int minus, float dt)
+{
+    if (g_auto_clock || (!plus && !minus)) {
+        key_ramp(r, plus, minus, 6, 0, dt);
+        return;
+    }
+    if (dt <= 0) return;
+    const float direction = minus ? -1.0f : 1.0f;
+    const float step = 3.0f * 182.0f * 64.0f / (30.0f * 65536.0f);
+    const float time = dt * 30.0f;
+    const float speed = fmaxf(0.0f, r->vel * direction);
+    const float accelerating = fminf(time, fmaxf(0.0f, (0.5f - speed) / step));
+    const float move = speed * accelerating + step * accelerating * (accelerating + 1.0f) * 0.5f
+                     + 0.5f * (time - accelerating);
+    r->vel = direction * fminf(0.5f, speed + step * time);
+    r->val = fmaxf(-1.0f, fminf(1.0f, r->val + direction * move));
+}
+
 static int        g_lite_level;   /* the planet's LITE ambient level (<4 letters>PLT1, payload +0x14) */
 static int        g_render_w, g_render_h;   /* gblport.cfg render=: 0 native, else the original's 320x200 / 640x480 / 1024x768 */
 /* the full-width bars: the set's own at the original resolutions; drawing natively between 480 and 768 lines the K
@@ -712,25 +732,51 @@ static float cockpit_lod_scale(int height, double zoom)
     return dos_lod_scale(width, zoom);
 }
 
-static mech3d *actor_lod(int k, const mech3d *full, const char *skel, float dist)
+static unsigned char g_draw_lod[64];   /* previous displayed representation plus one */
+
+static void free_actor_lods(void)
 {
-    float a0 = g_dos_b8 > 0 ? g_dos_b8 : cockpit_lod_scale(g_win_lines, g_zoom);
-    int r = dist < 0 ? (int)-dist : dist < a0 * 3600.0f ? 0 : dist < a0 * 8500.0f ? 1 : dist < a0 * 22500.0f ? 2 : 3;   /* dist -r: representation r */
-    mech3d *m;
-    if (getenv("MW2_NO_LOD") && dist >= 0) r = 0;
-    if (r == 0 || k < 0 || k > 64 || !g_ma) return NULL;
-    if (!g_alod[k].tried || strcmp(g_alod[k].skel, skel) != 0) {
-        int q;
-        for (q = 1; q < 4; q++) if (g_alod[k].ok[q]) { mech3d_free(&g_alod[k].m[q]); g_alod[k].ok[q] = 0; }
-        g_alod[k].tried = 1;
-        snprintf(g_alod[k].skel, sizeof g_alod[k].skel, "%s", skel);
-        for (q = 1; q < 4; q++) {
-            g_alod[k].ok[q] = mech3d_load(g_ma, skel, q, &g_alod[k].m[q]) == 0 && g_alod[k].m[q].part_count > 0;
-            if (g_alod[k].ok[q]) mech3d_use_skeleton(&g_alod[k].m[q], full);
-        }
+    for (int k = 0; k < 65; k++)
+        for (int repr = 1; repr < 4; repr++)
+            mech3d_free(&g_alod[k].m[repr]);
+    memset(g_alod, 0, sizeof g_alod);
+}
+
+static void prepare_actor_lods(int k, const mech3d *full, const char *skel)
+{
+    if (g_alod[k].tried && strcmp(g_alod[k].skel, skel) == 0) return;
+    g_alod[k].tried = 1;
+    snprintf(g_alod[k].skel, sizeof g_alod[k].skel, "%s", skel);
+    for (int q = 1; q < 4; q++) {
+        mech3d_free(&g_alod[k].m[q]);
+        g_alod[k].ok[q] = mech3d_load(g_ma, skel, q, &g_alod[k].m[q]) == 0 && g_alod[k].m[q].part_count > 0;
+        if (g_alod[k].ok[q]) mech3d_use_skeleton(&g_alod[k].m[q], full);
     }
+}
+
+/* High display detail keeps the full visible mech through the DOS
+ * mid-detail band. Use a small dead band so the camera cannot toggle
+ * between two models at a boundary. Collision uses the DOS ranges. */
+static int actor_draw_repr(int k, float distance, float scale)
+{
+    const float full = fmaxf(45000.0f, scale * 22500.0f);
+    const float range[3] = {full, full + scale * 8500.0f, full + scale * 22500.0f};
+    const int previous = (int)g_draw_lod[k] - 1;
+    int repr = 0;
+    while (repr < 3 && distance >= range[repr] * (previous < 0 ? 1.0f : repr >= previous ? 1.05f : 0.95f)) repr++;
+    if (repr != previous && getenv("MW2_LOD_TRACE"))
+        fprintf(stderr, "display LOD actor %d %.1f m -> repr %d\n", k, (double)distance / 100.0, repr);
+    g_draw_lod[k] = (unsigned char)(repr + 1);
+    return repr;
+}
+
+static mech3d *actor_lod(int k, const mech3d *full, const char *skel, int r, float distance)
+{
+    mech3d *m;
+    if (r == 0 || k < 0 || k > 64 || !g_ma) return NULL;
+    prepare_actor_lods(k, full, skel);
     while (r > 0 && !g_alod[k].ok[r]) r--;
-    if (getenv("MW2_LOD_TRACE")) fprintf(stderr, "lod actor %d %s %.0f m -> repr %d (%d parts)\n", k, skel, dist / 100.0f, r, r ? g_alod[k].m[r].part_count : 0);
+    if (getenv("MW2_LOD_TRACE")) fprintf(stderr, "lod actor %d %s %.0f m -> repr %d (%d parts)\n", k, skel, distance / 100.0f, r, r ? g_alod[k].m[r].part_count : 0);
     if (r == 0) return NULL;
     m = &g_alod[k].m[r];
     memcpy(m->origin, full->origin, sizeof m->origin);
@@ -1959,7 +2005,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
         const int sd = g_actors[k].friendly ? 0 : g_actors[k].alliance == 2 ? 2 : 1;
         if (g_sim.scattered && g_sim.scattered[k]) continue;
         if (g_sim.armed[k] && (g_sim.units[k].destroyed || g_sim.units[k].shutdown || (g_sim.powered_down && g_sim.powered_down[k]))) continue;
-        lm = actor_lod(k, src, g_actors[k].skel, k < 64 ? -(float)lod[k] : 0.0f);
+        lm = actor_lod(k, src, g_actors[k].skel, k < 64 ? lod[k] : 0, 0.0f);
         if (lm) src = lm;
         for (q = 0; q < src->part_count; q++) {
             const unsigned fly = g_sim.armed[k] ? mech3d_fly_mask(g_sim.units[k].loc_gone) : 0;
@@ -1969,7 +2015,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
     }
     if (!pl_out) {   /* the player's own mech, at its level for the map */
         const unsigned fly = mech3d_fly_mask(pu->loc_gone);
-        const mech3d *pm = actor_lod(64, &g_pl, g_sim.player_skel, -(float)lod[64]);
+        const mech3d *pm = actor_lod(64, &g_pl, g_sim.player_skel, lod[64], 0.0f);
         if (!pm) pm = &g_pl;
         for (q = 0; q < pm->part_count; q++)
             if (!mech3d_fly_loc(pm, q, fly)) satmap_part(g_sat, &pm->parts[q], SATMAP_UNIT, 0, (g_ulink_pl << 8) + q);
@@ -4802,9 +4848,11 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
     g_snd_ok = 0; g_snd_pit = 1;   /* no camera yet: the sounds hear the cockpit eye (snd_listener) */
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); g_have_mech = 0; }
     g_dos_b8 = 0;
+    g_ma = ma;
     speech_reset();
     if (g_sim_ok) { msim_free(&g_sim); g_sim_ok = 0; }
     world3d_free_actors(g_actors, g_actor_count);
+    free_actor_lods();
     g_actors = NULL; g_actor_count = 0;
     g_have_anim = 0;
     if (g_world) {
@@ -4813,6 +4861,9 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         snprintf(scene, sizeof scene, "%.4sSCN1", mission);
         if (world3d_mission(ma, scene, 1, &m) <= 0 || m.part_count == 0) { fprintf(stderr, "no world for %s\n", mission); return -1; }
         world3d_actors(ma, scene, &g_actors, &g_actor_count);   /* posable, drawn on the actor layer */
+        memset(g_draw_lod, 0, sizeof g_draw_lod);
+        for (int k = 0; k < g_actor_count && k < 64; k++)
+            prepare_actor_lods(k, &g_actors[k].mech, g_actors[k].skel);
         if (getenv("GBL_COMBAT_SIM")) {
             for (int k = 0; k < g_actor_count; k++) {
                 world_actor *actor = &g_actors[k];
@@ -4880,7 +4931,6 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                 }
             }
             g_fx_ta = ta; g_fx_da = ma; g_fx_ati = ati;
-            g_ma = ma;
         }
         g_sim.player_unit.hold_fire_above = 0;     /* a human pilot fires as they choose */
         g_sim.player_unit.human = 1;               /* edge-triggered fire, no range check (0x100437a0) */
@@ -7427,7 +7477,7 @@ int main(int argc, char **argv)
                         else g_zoom_reset_key = SDL_SCANCODE_UNKNOWN;
                     }
                     g_zoom_ramp.val = (g_zoom - 1.0f) / 1.5f - 1.0f;
-                    key_ramp(&g_zoom_ramp, zp, zm, 6, 0, dt);
+                    zoom_ramp(&g_zoom_ramp, zp, zm, dt);
                     g_zoom = 1.0f + (g_zoom_ramp.val + 1.0f) * 1.5f;
                     if (getenv("MW2_RAMP_TRACE")) printf("RAMP t=%.3f pan=%.2f tilt=%.2f zoom=%.3f\n", g_sim.now / 1000.0, (double)g_eye_pan, (double)g_eye_tilt, (double)g_zoom);   /* tests */
                 }
@@ -8120,7 +8170,15 @@ int main(int argc, char **argv)
                          * a centre torso carries the hips - all of it); the old "wreck" set was the cockpit representation */
                         const int dead = g_sim.armed[k] && g_sim.units[k].destroyed && !g_sim.units[k].intact_out;
                         const unsigned fly = g_sim.armed[k] ? mech3d_fly_mask(g_sim.units[k].loc_gone) : 0;
-                        mech3d *lm = actor_lod(k, src, g_actors[k].skel, g_sim.col_repr ? -(float)msim_unit_repr(&g_sim, k) : dead ? -1.0f : sqrtf(ddx * ddx + ddy * ddy + ddz * ddz));   /* the simulation's level (collision_lods) */
+                        const float distance = sqrtf(ddx * ddx + ddy * ddy + ddz * ddz);
+                        const float scale = g_dos_b8 > 0 ? g_dos_b8 : cockpit_lod_scale(g_win_lines, g_zoom);
+                        int repr = dead ? 1 : msim_unit_repr(&g_sim, k);
+                        if (!dead && k < 64 && !g_auto_clock) {
+                            if (g_lodq == 1 && !getenv("MW2_NO_LOD") && !g_sim.no_col_lod)
+                                repr = actor_draw_repr(k, distance, scale);
+                            else g_draw_lod[k] = 0;
+                        }
+                        mech3d *lm = actor_lod(k, src, g_actors[k].skel, repr, distance);
                         if (lm && lm->part_count > src->part_count) {
                             mech3d_part *grown = realloc(all.parts, (size_t)(total + lm->part_count) * sizeof *all.parts);
                             if (grown) { all.parts = grown; total += lm->part_count; } else lm = NULL;
@@ -8308,6 +8366,7 @@ int main(int argc, char **argv)
                 g_pit_first = all.part_count;   /* the cockpit piece goes last (left out of viewport views) */
                 if (!show_pl && VIEW_IN_COCKPIT && !g_satmap && g_pl_ok && all.parts && !g_sim.player_unit.destroyed) {
                     /* The cockpit frame uses the player's representation 4. Keep it in the scene while zoomed. */
+                    const unsigned fly = mech3d_fly_mask(g_sim.player_unit.loc_gone);
                     int q;
                     if (g_plpit_ok && g_cockpit_frame == 0) {
                         /* back faces culled by vertex winding, as the hardware draws any object (the same test as the
@@ -8321,7 +8380,7 @@ int main(int argc, char **argv)
                             const mech3d_part *src = &g_plpit.parts[q];
                             const wtb_object *o;
                             int k3, n = 0;
-                            if (!src->model.object_count) continue;
+                            if (!src->model.object_count || mech3d_fly_loc(&g_plpit, q, fly)) continue;
                             for (int axis = 0; axis < 3; axis++) pp.pos[axis] += player_pose_delta[axis];
                             o = &src->model.objects[0];
                             if (ccap[q] < o->poly_count) { free(cpoly[q]); cpoly[q] = malloc(sizeof(wtb_poly) * (size_t)o->poly_count); ccap[q] = cpoly[q] ? o->poly_count : 0; }
@@ -8359,7 +8418,8 @@ int main(int argc, char **argv)
                         if (g_pit_for != g_frame_mech) { build_pit(); g_pit_for = g_frame_mech; }
                         for (k2 = 0; k2 < g_pit_n; k2++)
                             for (q = 0; q < g_pl.part_count; q++)
-                                if (g_pl.parts[q].node == g_pit[k2].node && strcmp(g_pl.parts[q].model_name, g_pit[k2].model_name) == 0) {
+                                if (g_pl.parts[q].node == g_pit[k2].node && strcmp(g_pl.parts[q].model_name, g_pit[k2].model_name) == 0 &&
+                                    !mech3d_fly_loc(&g_pl, q, fly)) {
                                     mech3d_part pp = g_pl.parts[q];
                                     for (int axis = 0; axis < 3; axis++) pp.pos[axis] += player_pose_delta[axis];
                                     pp.model = g_pit[k2].model;
@@ -8810,8 +8870,16 @@ int main(int argc, char **argv)
              * zoomed cockpit, the ordnance camera and coming back all sound it */
             static float last_zoom = 1.0f;
             const float zoom = g_camode == 0 && g_cockpit ? g_zoom : g_cam_zoom;
-            if (g_world && zoom != last_zoom && g_sfx) sfx_play(g_sfx, 0x147, SFX_V64, 0.0f);
+            static int32_t last_zoom_sound = -34;
+            static int last_camode;
+            if (g_world && zoom != last_zoom && g_sfx &&
+                (g_auto_clock || g_camode != last_camode || zoom == 1.0f ||
+                 g_sim.now < last_zoom_sound || g_sim.now - last_zoom_sound >= 33)) {
+                sfx_play(g_sfx, 0x147, SFX_V64, 0.0f);
+                last_zoom_sound = g_sim.now;
+            }
             last_zoom = zoom;
+            last_camode = g_camode;
         }
         v.ortho_w = 0;
         if (getenv("MW2_VPORT") && g_vport == 0) g_vport = atoi(getenv("MW2_VPORT"));   /* tests: start with a viewport open */
@@ -10327,6 +10395,7 @@ int main(int argc, char **argv)
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); }
     if (g_sim_ok) msim_free(&g_sim);
     world3d_free_actors(g_actors, g_actor_count);
+    free_actor_lods();
     if (g_pl_ok) mech3d_free(&g_pl);
     for (int k = 0; k < (int)(sizeof g_sat_fxtex / sizeof g_sat_fxtex[0]); k++) {
         if (!g_sat_fxtex[k]) continue;
