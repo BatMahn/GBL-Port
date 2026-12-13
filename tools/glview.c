@@ -1940,7 +1940,7 @@ static void titanium_scenery_lod(const glr_view *v, int width, int height, float
     const int32_t aspect = v->dos_vga ? 0xd555 : 0xffff;
     const int32_t y_zoom = (int32_t)(((int64_t)raw_zoom * aspect + 32768) >> 16);
     const int32_t focal[2] = {raw_zoom, (int32_t)((int64_t)y_zoom * hw / hh)};
-    const int near = (int)(((int64_t)raw_zoom * (hw < 512 ? hw : 512)) >> 17) + 1;
+    const int near = glr_dos_near_cm(width, (uint32_t)raw_zoom);
     const int32_t scale = (int32_t)lrintf(dos_lod_scale(width, zoom) * 65536.0f);
     int64_t rows[3][3];
     glr_dos_cam_rows(v->look_yaw, v->look_pitch, v->look_roll, rows);
@@ -6618,7 +6618,24 @@ int main(int argc, char **argv)
         if (!win && rb_window_flags(1)) win = SDL_CreateWindow("MechWarrior 2: Ghost Bear's Legacy", 1280, 720, SDL_WINDOW_RESIZABLE | (SDL_WindowFlags)rb_window_flags(1));
         /* the GPU device (SDL_GPU: Direct3D 12 / Vulkan on Windows, Vulkan on Linux, Metal on macOS) with the chosen
          * samples - the window's picture multisampled, stepping down to what the GPU has */
-        if (!win || rb_init(win, gpu, aa, gerr, sizeof gerr) != 0) {
+        if (win && getenv("GBL_MISSION_LOG")) {
+            const SDL_WindowFlags actual_flags = SDL_GetWindowFlags(win);
+            const SDL_DisplayID display = SDL_GetDisplayForWindow(win);
+#ifdef MW2_SDL2
+            SDL_DisplayMode mode;
+            const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(display, &mode) == 0 ? &mode : NULL;
+            const int exclusive = (actual_flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN;
+#else
+            const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(display);
+            const int exclusive = SDL_GetWindowFullscreenMode(win) != NULL;
+#endif
+            int dw = ww, dh = wh;
+            SDL_GetWindowSizeInPixels(win, &dw, &dh);
+            fprintf(stderr, "sim: window %dx%d, resolution mode %s, display %.2f Hz\n", dw, dh,
+                    actual_flags & SDL_WINDOW_FULLSCREEN ? (exclusive ? "exclusive" : "desktop") : "window",
+                    dm ? (double)dm->refresh_rate : 0.0);
+        }
+        if (!win || rb_init(win, gpu, aa, pc.vsync, gerr, sizeof gerr) != 0) {
             /* said on stderr and in a box (the Windows program and the macOS app have no console; tests: no box) */
             char m[1024];
             snprintf(m, sizeof m,
@@ -8962,6 +8979,7 @@ int main(int argc, char **argv)
             glr_set_dos_lod_hook(r, NULL, NULL);
         }
         perf_mark(1);
+#ifndef _WIN32
         if (getenv("MW2_DOS_DEBUG")) {   /* (MW2_DOS_DEBUG: the DOS-vs-GL corner offsets over a 16 x 12 grid, every 2 s) */
             static Uint32 dbg_last;
             unsigned char *fr = NULL;
@@ -8982,6 +9000,7 @@ int main(int argc, char **argv)
             }
             free(fr);
         }
+#endif
         if (g_sim_ok) {   /* the HUD's power state (see pow_update): 3 shut down, 1 starting, else 2 */
             const combat_unit *pp = &g_sim.player_unit;
             int st = pp->destroyed ? 4 : pp->shutdown ? 3 : (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")) ? 1 : 2;

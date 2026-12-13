@@ -176,17 +176,23 @@ file:
     resolution=desktop        # desktop (native fullscreen) | window | 2560x1440 ...
     render=native             # native | full-native | 320x200 | 640x480 | 1024x768
     aa=4                      # anti-aliasing: 0 2 4 8
+    vsync=1                   # mission VSync: 1 on, 0 off if supported
     renderer=dos              # dos | enhanced | titanium
     videos=original           # original | smooth | scanlines | crt | crt_curved  (the in-game videos)
     video_fit=4:3             # 4:3 | fill | stretch  (the in-game videos on a widescreen: fill cuts top and bottom)
     hud_layout=wide           # wide | original
     dos_shading=dithered      # dithered | smooth
 
-The same choices are in the game: the global menu (Esc or the right mouse button) -> COMBAT VARIABLES. Controls follow
+Most graphics choices are also in the game: the global menu (Esc or the right mouse button) -> COMBAT VARIABLES. Controls follow
 the install's GAMEKEY.MAP / INPUT.MAP; set them up in COCKPIT CONTROLS, as in the original. In a mission, Esc opens the
 original's main menu and pauses the game; its Flee sets off your 'Mech's self-destruct, and the game closes once the
 mission has ended, as in the original. The `MW2_*` and `GBL_*` environment variables are for development and tests
 only.
+
+If the game returns to the menu during mission startup, set `mission_log=1` in `gblport.cfg` and launch again.
+The game writes `GBL-MISSION.LOG` to its `install` folder with the graphics backend, the display mode, whether the
+first frame was submitted, and the simulation's exit status. To check whether presentation timing is involved, set `vsync=0`
+in `gblport.cfg` and launch another mission. Copy the log before retrying to keep both runs.
 
 Above 1024×768 at native resolution on macOS, the DOS and Enhanced looks use GPU coverage and palette interpolation for
 Gouraud polygons. This reduces the cost of drawing the cockpit and scenery, with some differences in polygon edges

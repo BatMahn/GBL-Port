@@ -206,6 +206,7 @@ int32_t glr_dos_atan2(int32_t a, int32_t b);
 /* the DOS renderer's integers for other drawers (src/satmap.c): a camera's 2.29 rows (GBL 0x3bfb2 as glr builds them:
  * yaw, pitch - negative down - and roll in degrees), a model vertex placed as the original's integers (whole cm), and the
  * corners its polygon normal is made from (0x38183 / 0x3821d) */
+int glr_dos_near_cm(int width, uint32_t zoom);
 void glr_dos_cam_rows(float yaw_deg, float pitch_deg, float roll_deg, int64_t rows[3][3]);
 void glr_dos_vertex(const mech3d_part *p, const wtb_vertex *v, int32_t out[3]);
 void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int *b, int *c);

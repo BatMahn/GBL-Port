@@ -74,6 +74,8 @@ typedef struct {
                                * Gouraud polygons and haze band blended) */
     int  videos;              /* videos=: PORTCFG_VID_* (0 original, the default) */
     int  video_fit;           /* video_fit=: PORTCFG_FIT_* (0 4:3, the default) */
+    int  mission_log;         /* mission_log=: 1 enables startup diagnostics */
+    int  vsync;               /* vsync=: 1 on (default), 0 off */
     int  gpu;                 /* gpu=: PORTCFG_GPU_* (the values of rb.h's RB_GPU_*) */
 } portcfg;
 enum { PORTCFG_GPU_AUTO, PORTCFG_GPU_D3D12, PORTCFG_GPU_VULKAN };

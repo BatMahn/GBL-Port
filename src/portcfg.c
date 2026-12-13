@@ -15,6 +15,7 @@
 void portcfg_defaults(portcfg *c)
 {
     memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->speed = 0.85f;
+    c->vsync = 1;
     c->renderer = PORTCFG_ED_DOS;   /* the DOS look by default */
 }
 
@@ -125,6 +126,10 @@ int portcfg_load(const char *unused, portcfg *c)
         } else if (strcmp(line, "aa") == 0) {
             int a = atoi(v);
             c->aa = a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 0;
+        } else if (strcmp(line, "mission_log") == 0) {
+            c->mission_log = strcmp(v, "1") == 0;
+        } else if (strcmp(line, "vsync") == 0) {
+            if (strcmp(v, "0") == 0 || strcmp(v, "1") == 0) c->vsync = v[0] == '1';
         } else if (strcmp(line, "system_shortcuts") == 0) c->system_shortcuts = strcmp(v, "allow") == 0;
         else if (strcmp(line, "hud_layout") == 0) c->hud_original = strcmp(v, "original") == 0;
         else if (strcmp(line, "dos_shading") == 0 || strcmp(line, "dos_sky") == 0) c->dos_sky_smooth = strcmp(v, "smooth") == 0;   /* (dos_sky=: its older name) */
@@ -168,6 +173,8 @@ int portcfg_save(const char *unused, const portcfg *c)
     else if (c->mode == 1) fprintf(f, "resolution=window\n");
     else fprintf(f, "resolution=%dx%d\n", c->w, c->h);
     fprintf(f, "aa=%d\n", c->aa);
+    fprintf(f, "vsync=%d\n", c->vsync);
+    if (c->mission_log) fprintf(f, "mission_log=1\n");
     if (c->render_w) fprintf(f, "render=%dx%d\n", c->render_w, c->render_h);
     else fprintf(f, "render=%s\n", c->render_full_native ? "full-native" : "native");
     fprintf(f, "speed=%.2f\n", (double)(c->speed > 0 ? c->speed : 0.85f));

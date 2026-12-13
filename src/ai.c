@@ -863,9 +863,12 @@ int ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, int32_t frame_t
              * passing rand(3) == 0 too. (+0x158 = max(GPS skill, 1) + 1, 0x10012000.) No range test here: 0x100232b0
              * (combat_ai_fire) checks each weapon's window. */
             if (m->next_fire_tick <= now_tick) {
+                float aim_error = aim - m->twist;
+                /* The full-turn servo normalizes its stored angle at +/-180. */
+                if (v->twist_limit >= 360.0f) aim_error = wrap180(aim_error);
                 unsigned r = ai_rand(m, (unsigned)(v->skill > 0 ? v->skill : 1) + 1u);
                 m->next_fire_tick = now_tick + (int32_t)(r * 22u);
-                if (fabsf(aim - m->twist) < 10.0f && (v->enemy_is_player || v->no_fire_roll || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
+                if (fabsf(aim_error) < 10.0f && (v->enemy_is_player || v->no_fire_roll || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
             }
         } else {
             m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT && m->mech_rules) ? m->torso : 0;

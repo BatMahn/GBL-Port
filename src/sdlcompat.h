@@ -29,6 +29,9 @@
 #define MW2C static inline MW2C_UNUSED
 
 /* ---- init, time, misc */
+#define SDL_SetLogOutputFunction SDL_LogSetOutputFunction
+MW2C bool mw2c_GL_SetSwapInterval(int interval) { return SDL_GL_SetSwapInterval(interval) == 0; }
+#define SDL_GL_SetSwapInterval(interval) mw2c_GL_SetSwapInterval(interval)
 MW2C bool mw2c_Init(Uint32 f) { return SDL_Init(f) == 0; }
 MW2C bool mw2c_InitSubSystem(Uint32 f) { return SDL_InitSubSystem(f) == 0; }
 #define SDL_Init(f) mw2c_Init(f)

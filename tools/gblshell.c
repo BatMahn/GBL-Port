@@ -1191,7 +1191,23 @@ static char g_scen[16] = "";        /* local_34: the scenario of the current mis
 static int g_old_mission = 0;       /* 0x95e88: a roster LAUNCH OLD MISSION is under way (skip the debriefing) */
 static int g_brief_m = 0;           /* 0x7e840: the mission being briefed */
 static int g_transitions = 1;       /* MW2SND.CFG +0x3c: the mission clip lists (TRANSITIONS) */
-static int g_result_status;         /* MW2MSN status after a mission: 2 success, 3 failed, 4 time, 0 aborted */
+#define GBL_MISSION_LOG "GBL-MISSION.LOG"
+
+static void SDLCALL mission_log_sdl(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    (void)userdata;
+    fprintf(stderr, "SDL [%d/%d]: %s\n", category, (int)priority, message);
+}
+
+static void mission_log_child(void)
+{
+    const char *path = getenv("GBL_MISSION_LOG");
+    if (!path || !*path || !freopen(path, "a", stderr)) return;
+    setvbuf(stderr, NULL, _IONBF, 0);
+    if (freopen(path, "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0);
+    SDL_SetLogOutputFunction(mission_log_sdl, NULL);
+    fprintf(stderr, "sim: process started\n");
+}
 
 /* run the simulation for the scenario (state 10): the handoff files, the sim, the results back. 0 if it ran. */
 static int gbl_launch(const char *scen, int ret_state)
@@ -1199,7 +1215,10 @@ static int gbl_launch(const char *scen, int ret_state)
     const char *save = getenv("MW2_SAVE_DIR");
     char err[256], line[4200], path[1200], up[16];
     prj_archive *a;
-    int k, rc;
+    char logpath[sizeof path];
+    FILE *log = NULL, *result;
+    uint8_t result_header[20];
+    int k, rc, result_ok, have_log;
     if (!save) save = g_dir;
     prm_write(ret_state, g_ctx, g_flag, scen);
     a = prj_open(sim_archive(), err, sizeof err);
@@ -1239,16 +1258,44 @@ static int gbl_launch(const char *scen, int ret_state)
     snprintf(path, sizeof path, "%s/MW2MSN.CFG", save);
     remove(path);
     if (getenv("GBL_NO_SIM")) { printf("gbl: sim command: %s\n", line); return 0; }   /* TEST ONLY */
+    snprintf(logpath, sizeof logpath, "%s/" GBL_MISSION_LOG, save);
+    if (g_cfg.mission_log) log = fopen(logpath, "w");
+    have_log = log != NULL;
+    if (log) {
+        fprintf(log, "gbl: launching %s\n", up);
+        fclose(log);
+        if (setenv("GBL_MISSION_LOG", logpath, 1) != 0)
+            fprintf(stderr, "gbl: could not pass the mission log path to the simulation\n");
+    }
     if (g_win) SDL_HideWindow(g_win);
     rc = system(line);
+    if (have_log) unsetenv("GBL_MISSION_LOG");
+    result = fopen(path, "rb");
+    result_ok = result && fread(result_header, 1, sizeof result_header, result) == sizeof result_header;
+    if (result) fclose(result);
+    log = have_log ? fopen(logpath, "a") : NULL;
+    if (log) {
+#ifdef _WIN32
+        fprintf(log, "gbl: simulation exit code 0x%08X", (unsigned)rc);
+#else
+        if (rc != -1 && WIFEXITED(rc)) fprintf(log, "gbl: simulation exit code %d", WEXITSTATUS(rc));
+        else if (rc != -1 && WIFSIGNALED(rc)) fprintf(log, "gbl: simulation signal %d", WTERMSIG(rc));
+        else fprintf(log, "gbl: simulation launch failed (status %d)", rc);
+#endif
+        fprintf(log, ", mission result %s\n", result_ok ? "present" : "missing or incomplete");
+        fclose(log);
+    }
     sim_returned(rc);
     g_ia_random_seeded = 0;   /* DOS starts a fresh shell after the simulation. */
     if (g_win) { SDL_ShowWindow(g_win); SDL_RaiseWindow(g_win); }
-    {
-        FILE *f = fopen(path, "rb");
-        uint8_t b[20];
-        g_result_status = 0;
-        if (f) { if (fread(b, 1, 20, f) == 20) g_result_status = b[16] | b[17] << 8; fclose(f); }
+    if (rc != 0 || !result_ok) {
+        char message[sizeof logpath + 160];
+        snprintf(message, sizeof message, "The simulation ended before the mission could be recorded.%s%s",
+                 have_log ? "\n\nMission log: " : "\n\nSet mission_log=1 in gblport.cfg to record the next attempt.",
+                 have_log ? logpath : "");
+        fprintf(stderr, "gbl: %s\n", message);
+        if (!g_headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ghost Bear's Legacy", message, g_win);
+        return -1;
     }
     return 0;
 }
@@ -1307,10 +1354,11 @@ static int gbl_run(void)
         case 9: next = gbl_mech_lab(); break;
         case 10:
             if ((prev == 5 || prev == 9) && !g_old_mission) next = 3;
-            else if (g_old_mission) { next = 12; g_old_mission = 0; }
+            else if (g_old_mission) next = 12;
             else next = prev;
             if (prev == 5) gbl_launch_clips();
-            gbl_launch(g_scen, next);
+            if (gbl_launch(g_scen, next) != 0) next = prev;
+            else g_old_mission = 0;
             break;
         case 12:
             g_old_mission = 0;
@@ -1411,7 +1459,10 @@ int main(int argc, char **argv)
     const char *bp;
     int headless;
     portcfg_set_app("gblport", "gblport.cfg", "GBL-game", "GBL");   /* (before --sim too: the sim reads and writes gblport.cfg) */
-    if (argc >= 2 && strcmp(argv[1], "--sim") == 0) return glview_main(argc - 1, argv + 1);   /* the simulation */
+    if (argc >= 2 && strcmp(argv[1], "--sim") == 0) {
+        mission_log_child();
+        return glview_main(argc - 1, argv + 1);
+    }
     snprintf(g_exe_path, sizeof g_exe_path, "%s", argv[0]);
 #ifdef _WIN32
     mw2_exe_path(g_exe_path, sizeof g_exe_path);   /* argv[0] has backslashes, may be relative or lack .exe (Explorer, cmd) */

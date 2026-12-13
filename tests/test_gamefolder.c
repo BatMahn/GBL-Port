@@ -40,6 +40,19 @@ int main(int argc, char **argv)
     snprintf(b, sizeof b, "%s/elsewhere", base);
     if (chdir(b) != 0) return 1;   /* not the current folder either (a double-clicked app's is "/") */
 
+    {
+        portcfg cfg;
+        snprintf(out, sizeof out, "%s/settings.cfg", base);
+        setenv("MW2_CONFIG", out, 1);
+        CHECK(portcfg_load(NULL, &cfg) == -1 && cfg.vsync == 1 && cfg.mission_log == 0,
+              "VSync on and mission logging off by default");
+        cfg.vsync = 0;
+        cfg.mission_log = 1;
+        CHECK(portcfg_save(NULL, &cfg) == 0 && portcfg_load(NULL, &cfg) == 0 &&
+              cfg.vsync == 0 && cfg.mission_log == 1, "mission graphics settings round-trip");
+        unsetenv("MW2_CONFIG");
+    }
+
     /* the bundle's folder */
     CHECK(portcfg_app_folder("/tmp/x/Some.app/Contents/Resources/", out, sizeof out) && strcmp(out, "/tmp/x") == 0, "Resources -> /tmp/x (%s)", out);
     CHECK(portcfg_app_folder("/tmp/x/MechWarrior 2.app/Contents/MacOS/", out, sizeof out) && strcmp(out, "/tmp/x") == 0, "MacOS, a name with a space (%s)", out);

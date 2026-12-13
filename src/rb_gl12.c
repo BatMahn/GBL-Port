@@ -210,7 +210,7 @@ static int has_ext(const char *list, const char *name)
     return 0;
 }
 
-int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
+int rb_init(SDL_Window *win, int pref, int samples, int vsync, char *err, size_t errn)
 {
     const char *ver, *ext, *ren, *ven, *env;
     int major = 0, minor = 0, edge;
@@ -257,7 +257,8 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
     g_fogn = g12_maxtex < 2048 ? g12_maxtex : 2048;
     {   /* vsync (none on SDL's offscreen driver: the tests) */
         const char *vd = SDL_GetCurrentVideoDriver();
-        SDL_GL_SetSwapInterval(vd && strcmp(vd, "offscreen") == 0 ? 0 : 1);
+        if (!SDL_GL_SetSwapInterval(vsync && !(vd && strcmp(vd, "offscreen") == 0)))
+            fprintf(stderr, "gpu: cannot set OpenGL swap interval: %s\n", SDL_GetError());
     }
     {
         GLint rb = 0, gb = 0, bb = 0, db = 0;

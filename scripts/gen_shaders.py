@@ -225,16 +225,24 @@ def main():
     h.append('#endif')
     c = ['/* rb_shaders.c - ' + regen + ' */', '#include "rb_shaders.h"', '']
     for s in shaders:
+        if s['defs'].get('DOS_DEBUG') == '1':
+            c.append('#ifndef _WIN32')
         c.append('/* %s: shaders/%s%s */' % (s['name'], s['src'], ''.join(' -D%s=%s' % kv for kv in s['defs'].items())))
         c.append('static const unsigned char %s_spirv[%d] = {\n%s\n};' % (s['name'], len(s['spirv']), c_bytes(s['spirv'])))
         c.append('static const unsigned char %s_dxil[%d] = {\n%s\n};' % (s['name'], len(s['dxil']), c_bytes(s['dxil'])))
         c.append('static const char %s_msl[] =\n%s;' % (s['name'], c_string(s['msl'])))
+        if s['defs'].get('DOS_DEBUG') == '1':
+            c.append('#endif')
         c.append('')
     c.append('const rb_shader_blob rb_shader_blobs[RB_SH_COUNT] = {')
     for s in shaders:
+        if s['defs'].get('DOS_DEBUG') == '1':
+            c.append('#ifndef _WIN32')
         c.append('    {"%s", %d, %d, %d, %d, %s_spirv, sizeof %s_spirv, %s_dxil, sizeof %s_dxil, %s_msl, sizeof %s_msl - 1},'
                  % (s['name'], s['stage'] == 'vert', s['samplers'], s['ubos'], s['ssbos'], s['name'], s['name'], s['name'],
                     s['name'], s['name'], s['name']))
+        if s['defs'].get('DOS_DEBUG') == '1':
+            c.extend(('#else', '    {0},', '#endif'))
     c.append('};')
     open(os.path.join(ROOT, 'src', 'rb_shaders.h'), 'w').write('\n'.join(h) + '\n')
     open(os.path.join(ROOT, 'src', 'rb_shaders.c'), 'w').write('\n'.join(c) + '\n')

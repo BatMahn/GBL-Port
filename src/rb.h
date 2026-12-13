@@ -55,7 +55,7 @@ enum { RB_GPU_AUTO, RB_GPU_D3D12, RB_GPU_VULKAN, RB_GPU_METAL, RB_GPU_OPENGL };
 /* Start: a GPU device for the window (NULL: none, off-screen targets only), the backend `pref` if it starts here,
  * else the next; samples > 1: the window's picture multisampled. Says on stdout which backend started. 0 if one did,
  * else -1 with the reason in err */
-int  rb_init(struct SDL_Window *win, int pref, int samples, char *err, size_t errn);
+int  rb_init(struct SDL_Window *win, int pref, int samples, int vsync, char *err, size_t errn);
 void rb_quit(void);
 const char *rb_backend_name(void);       /* "Direct3D 12", "Vulkan", "Metal", "OpenGL" */
 int  rb_backend(void);                   /* RB_GPU_D3D12 / VULKAN / METAL / OPENGL */

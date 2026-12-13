@@ -37268,6 +37268,7 @@ static const char world_dosclip_fs_msl[] =
     "\n"
     "\n";
 
+#ifndef _WIN32
 /* world_dosdbg_fs: shaders/world.frag -DDOS_LOOK=1 -DDOS_DEBUG=1 -DDOS_CLIP2D=1 */
 static const unsigned char world_dosdbg_fs_spirv[169784] = {
     0x03, 0x02, 0x23, 0x07, 0x00, 0x00, 0x01, 0x00, 0x0b, 0x00, 0x08, 0x00, 0xff, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x00, 0x02, 0x00,
@@ -55929,6 +55930,7 @@ static const char world_dosdbg_fs_msl[] =
     "}\n"
     "\n"
     "\n";
+#endif
 
 /* hud_vs: shaders/hud.vert */
 static const unsigned char hud_vs_spirv[956] = {
@@ -56949,7 +56951,11 @@ const rb_shader_blob rb_shader_blobs[RB_SH_COUNT] = {
     {"world_dos_vs", 1, 0, 2, 2, world_dos_vs_spirv, sizeof world_dos_vs_spirv, world_dos_vs_dxil, sizeof world_dos_vs_dxil, world_dos_vs_msl, sizeof world_dos_vs_msl - 1},
     {"world_dos_fs", 0, 3, 2, 2, world_dos_fs_spirv, sizeof world_dos_fs_spirv, world_dos_fs_dxil, sizeof world_dos_fs_dxil, world_dos_fs_msl, sizeof world_dos_fs_msl - 1},
     {"world_dosclip_fs", 0, 3, 2, 1, world_dosclip_fs_spirv, sizeof world_dosclip_fs_spirv, world_dosclip_fs_dxil, sizeof world_dosclip_fs_dxil, world_dosclip_fs_msl, sizeof world_dosclip_fs_msl - 1},
+#ifndef _WIN32
     {"world_dosdbg_fs", 0, 3, 2, 1, world_dosdbg_fs_spirv, sizeof world_dosdbg_fs_spirv, world_dosdbg_fs_dxil, sizeof world_dosdbg_fs_dxil, world_dosdbg_fs_msl, sizeof world_dosdbg_fs_msl - 1},
+#else
+    {0},
+#endif
     {"hud_vs", 1, 0, 0, 0, hud_vs_spirv, sizeof hud_vs_spirv, hud_vs_dxil, sizeof hud_vs_dxil, hud_vs_msl, sizeof hud_vs_msl - 1},
     {"hud_fs", 0, 1, 1, 0, hud_fs_spirv, sizeof hud_fs_spirv, hud_fs_dxil, sizeof hud_fs_dxil, hud_fs_msl, sizeof hud_fs_msl - 1},
     {"clear_vs", 1, 0, 0, 0, clear_vs_spirv, sizeof clear_vs_spirv, clear_vs_dxil, sizeof clear_vs_dxil, clear_vs_msl, sizeof clear_vs_msl - 1},

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.22 (2026-12-13)
+
+- Mission startup checks multisampling support for both color and depth and can fall back to Vulkan after a Direct3D shader setup failure.
+- Mission VSync can be disabled in the settings file. An opt-in mission log records graphics startup and the simulation's exit status.
+- Windows builds exclude the DOS projection debug shader and run with GPU validation disabled.
+- Full-turn turrets can fire across the ±180° aiming boundary. DOS scenery clipping scales with the viewport on wide displays.
+
 ## 1.0.21 (2026-12-12)
 
 - Detached arms disappear from the cockpit when they are lost. Zoom updates every rendered frame and still resets to 1× with Ctrl+Z.

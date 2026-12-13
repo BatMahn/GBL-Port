@@ -84,7 +84,7 @@ typedef struct { int min, mag, ws, wt; SDL_GPUSampler *s; } rsamp;
 
 static SDL_GPUDevice *g_dev;
 static SDL_Window *g_win;
-static bool g_swapchain_failed, g_submit_failed;
+static bool g_swapchain_failed, g_submit_failed, g_log_startup, g_first_frame_submitted;
 static int g_backend;
 static SDL_GPUShaderFormat g_fmt;
 static char g_devname[256];
@@ -241,7 +241,11 @@ static SDL_PropertiesID device_props(int b)
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, b == RB_GPU_VULKAN);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, b == RB_GPU_D3D12);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, b == RB_GPU_METAL);
+#ifdef _WIN32
+    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+#else
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, getenv("MW2_GPU_DEBUG") != NULL);
+#endif
     /* only what the renderer uses, so that older GPUs qualify: no clip distances, depth clamping (the pipelines clip),
      * indirect draws or anisotropic filtering (Vulkan); Direct3D 12 resource binding tier 1 (Haswell / Broadwell: the
      * shaders take 3 textures, 2 uniform blocks, 2 storage buffers); Metal GPU family Mac1 (no sRGB targets are drawn) */
@@ -265,6 +269,22 @@ static SDL_GPUShader *shader(int i);
 static SDL_GPUGraphicsPipeline *pipeline(int prog, int has_depth, int samples, int cmask, SDL_GPUTextureFormat cfmt);
 static char g_probe_err[256];
 
+static SDL_GPUSampleCount sample_mode(int samples)
+{
+    return samples >= 8 ? SDL_GPU_SAMPLECOUNT_8 : samples >= 4 ? SDL_GPU_SAMPLECOUNT_4 :
+           samples >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+}
+
+static int window_samples(int requested)
+{
+    for (int samples = 8; samples >= 2; samples /= 2) {
+        if (samples <= requested &&
+            SDL_GPUTextureSupportsSampleCount(g_dev, g_win_fmt, sample_mode(samples)) &&
+            SDL_GPUTextureSupportsSampleCount(g_dev, g_depth_fmt, sample_mode(samples))) return samples;
+    }
+    return 1;
+}
+
 /* every program's pipeline made once (the world ones with depth as drawn): a driver that has the device but can't take
  * the shaders (e.g. a Direct3D 12 translation layer without full DXIL support) fails here, in rb_init, so the next
  * backend is tried instead of the game stopping at its first draw. 0 if all were made */
@@ -273,30 +293,38 @@ static int probe_programs(void)
     int prog;
     g_probing = 1;
     g_probe_err[0] = 0;
-    for (prog = 0; prog <= PROG_CLEAR && !g_probe_err[0]; prog++)
+    for (prog = 0; prog <= PROG_CLEAR && !g_probe_err[0]; prog++) {
+        if (!rb_shader_blobs[PROG_FS[prog]].name) continue;   /* diagnostic shader excluded from Windows */
         pipeline(prog, prog != RB_PROG_HUD, 1, prog == PROG_CLEAR ? 31 : 15, COLOR_FMT);
+    }
     g_probing = 0;
     return g_probe_err[0] ? -1 : 0;
 }
 
-int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
+static void destroy_backend(void);
+
+int rb_init(SDL_Window *win, int pref, int samples, int vsync, char *err, size_t errn)
 {
     int order[3], n, k;
     const char *env = getenv("MW2_GPU");   /* tests / troubleshooting: d3d12 | vulkan */
     if (env) pref = SDL_strcasecmp(env, "vulkan") == 0 ? RB_GPU_VULKAN : SDL_strcasecmp(env, "d3d12") == 0 ? RB_GPU_D3D12 : pref;
     order_for(pref, order, &n);
     if (err && errn) err[0] = 0;
+    g_log_startup = getenv("GBL_MISSION_LOG") != NULL;
     k = 0;
 retry:
     for (; k < n && !g_dev; k++) {
         SDL_PropertiesID p = device_props(order[k]);
+        if (g_log_startup) fprintf(stderr, "gpu: starting %s\n", backend_sdl_name(order[k]));
         g_dev = SDL_CreateGPUDeviceWithProperties(p);
         SDL_DestroyProperties(p);
         if (!g_dev) {
+            if (g_log_startup) fprintf(stderr, "gpu: %s device creation failed: %s\n", backend_sdl_name(order[k]), SDL_GetError());
             if (err && errn) { size_t at = strlen(err); SDL_snprintf(err + at, errn - at, "%s%s: %s", at ? "; " : "", backend_sdl_name(order[k]), SDL_GetError()); }
             continue;
         }
         if (win && !SDL_ClaimWindowForGPUDevice(g_dev, win)) {
+            if (g_log_startup) fprintf(stderr, "gpu: %s window setup failed: %s\n", backend_sdl_name(order[k]), SDL_GetError());
             if (err && errn) { size_t at = strlen(err); SDL_snprintf(err + at, errn - at, "%s%s (window): %s", at ? "; " : "", backend_sdl_name(order[k]), SDL_GetError()); }
             SDL_DestroyGPUDevice(g_dev);
             g_dev = NULL;
@@ -306,7 +334,7 @@ retry:
     }
     if (!g_dev) return -1;
     g_win = win;
-    g_swapchain_failed = g_submit_failed = false;
+    g_swapchain_failed = g_submit_failed = g_first_frame_submitted = false;
     g_fmt = g_backend == RB_GPU_D3D12 ? SDL_GPU_SHADERFORMAT_DXIL : g_backend == RB_GPU_VULKAN ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_MSL;
 #if SDL_VERSION_ATLEAST(3, 4, 0)
     {   /* the GPU and its driver (SDL 3.4) */
@@ -322,15 +350,37 @@ retry:
     {   /* the depth buffer: 24 bits as the OpenGL renderer had (Apple GPUs have none: 32-bit float) */
         static const SDL_GPUTextureFormat DF[] = {SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT, SDL_GPU_TEXTUREFORMAT_D24_UNORM,
                                                   SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT};
-        for (k = 0; k < 4 && g_depth_fmt == SDL_GPU_TEXTUREFORMAT_INVALID; k++)
-            if (SDL_GPUTextureSupportsFormat(g_dev, DF[k], SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) g_depth_fmt = DF[k];
+        for (size_t i = 0; i < sizeof DF / sizeof DF[0]; i++) {
+            if (SDL_GPUTextureSupportsFormat(g_dev, DF[i], SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
+                g_depth_fmt = DF[i];
+                break;
+            }
+        }
+        if (g_depth_fmt == SDL_GPU_TEXTUREFORMAT_INVALID)
+            SDL_snprintf(g_probe_err, sizeof g_probe_err, "no supported depth buffer format");
     }
-    if (win) {   /* vsync, as the OpenGL renderer's swap interval 1; with no display (SDL's offscreen video driver: the tests)
-                  * nothing to wait for - frames as fast as the GPU makes them, as its OpenGL contexts did */
+    if (win) {
         const char *vd = SDL_GetCurrentVideoDriver();
-        SDL_GPUPresentMode pm = vd && strcmp(vd, "offscreen") == 0 && SDL_WindowSupportsGPUPresentMode(g_dev, win, SDL_GPU_PRESENTMODE_IMMEDIATE)
-                              ? SDL_GPU_PRESENTMODE_IMMEDIATE : SDL_GPU_PRESENTMODE_VSYNC;
-        SDL_SetGPUSwapchainParameters(g_dev, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm);
+        int immediate = 0;
+        if (!vsync || (vd && strcmp(vd, "offscreen") == 0)) {
+            const bool supported = SDL_WindowSupportsGPUPresentMode(g_dev, win, SDL_GPU_PRESENTMODE_IMMEDIATE);
+            if (supported) {
+                immediate = SDL_SetGPUSwapchainParameters(g_dev, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE);
+                if (!immediate) fprintf(stderr, "gpu: could not disable VSync: %s\n", SDL_GetError());
+            } else if (!vsync) {
+                fprintf(stderr, "gpu: immediate presentation is unavailable\n");
+            }
+            if (supported && !immediate && !SDL_SetGPUSwapchainParameters(g_dev, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) {
+                fprintf(stderr, "gpu: could not restore VSync: %s\n", SDL_GetError());
+                if (err && errn) {
+                    size_t at = strlen(err);
+                    SDL_snprintf(err + at, errn - at, "%s%s (presentation): %s", at ? "; " : "",
+                                 backend_sdl_name(g_backend), SDL_GetError());
+                }
+                goto next_backend;
+            }
+        }
+        if (g_log_startup) fprintf(stderr, "gpu: VSync requested %s, presentation %s\n", vsync ? "on" : "off", immediate ? "immediate" : "vsync");
         if (g_backend == RB_GPU_VULKAN) {
             SDL_GPUTextureFormat sf = SDL_GetGPUSwapchainTextureFormat(g_dev, win);
             if ((sf == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM || sf == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)
@@ -345,26 +395,33 @@ retry:
     memset(&g_buf[0], 0, sizeof g_buf[0]);
     memset(&S, 0, sizeof S);
     S.dtest = 0; S.dwrite = 1; S.dfunc = RB_LESS;
-    g_win_samples = samples > 1 ? samples : 1;
-    if (probe_programs() != 0) {
-        if (err && errn) { size_t at = strlen(err); SDL_snprintf(err + at, errn - at, "%s%s (shaders): %s", at ? "; " : "", backend_sdl_name(g_backend), g_probe_err); }
-        fprintf(stderr, "gpu: %s can't run the game's shaders (%s)%s\n", rb_backend_name(), g_probe_err, k < n ? " - trying the next" : "");
-        rb_quit();
-        g_depth_fmt = SDL_GPU_TEXTUREFORMAT_INVALID;
-        g_win_fmt = COLOR_FMT;
-        goto retry;
+    if (g_depth_fmt == SDL_GPU_TEXTUREFORMAT_INVALID || probe_programs() != 0) {
+        if (err && errn) { size_t at = strlen(err); SDL_snprintf(err + at, errn - at, "%s%s (renderer): %s", at ? "; " : "", backend_sdl_name(g_backend), g_probe_err); }
+        fprintf(stderr, "gpu: %s renderer setup failed (%s)%s\n", rb_backend_name(), g_probe_err, k < n ? " - trying the next" : "");
+        goto next_backend;
     }
+    g_win_samples = window_samples(samples);
     printf("gpu: %s (%s)\n", rb_backend_name(), g_devname);
+    if (g_log_startup) fprintf(stderr, "gpu: MSAA requested %dx, selected %dx\n", samples > 1 ? samples : 1, g_win_samples);
     fflush(stdout);
     return 0;
+
+next_backend:
+    destroy_backend();
+    goto retry;
 }
 
 static void exec_list(SDL_GPUCommandBuffer *cb);
 void rb_quit(void)
 {
-    int k;
     if (!g_dev) return;
     rb_finish();
+    destroy_backend();
+}
+
+static void destroy_backend(void)
+{
+    int k;
     for (k = 1; k < g_ntex; k++) if (g_tex[k].live) { release_now(0, g_tex[k].t); release_now(0, g_tex[k].msaa); release_now(0, g_tex[k].depth); }
     for (k = 1; k < g_nbuf; k++) if (g_buf[k].live) release_now(1, g_buf[k].b);
     for (k = 0; k < g_npipes; k++) SDL_ReleaseGPUGraphicsPipeline(g_dev, g_pipes[k].p);
@@ -376,6 +433,9 @@ void rb_quit(void)
     if (g_win) SDL_ReleaseWindowFromGPUDevice(g_dev, g_win);
     SDL_DestroyGPUDevice(g_dev);
     g_dev = NULL;
+    g_win = NULL;
+    g_depth_fmt = SDL_GPU_TEXTUREFORMAT_INVALID;
+    g_win_fmt = COLOR_FMT;
     free(g_tex); free(g_buf); free(g_pipes); free(g_samps); free(g_cmd); free(g_pre); free(g_up); free(g_st); free(g_un); free(g_rel);
     g_tex = NULL; g_buf = NULL; g_pipes = NULL; g_samps = NULL; g_cmd = NULL; g_pre = NULL; g_up = g_st = g_un = NULL; g_rel = NULL;
     g_captex = g_capbuf = g_cappipes = g_capsamps = g_capcmd = g_cappre = g_caprel = 0;
@@ -464,7 +524,7 @@ static SDL_GPUGraphicsPipeline *pipeline(int prog, int has_depth, int samples, i
         pi.rasterizer_state.depth_bias_slope_factor = S.slope;
         pi.rasterizer_state.depth_bias_constant_factor = S.units;
     }
-    pi.multisample_state.sample_count = samples >= 8 ? SDL_GPU_SAMPLECOUNT_8 : samples >= 4 ? SDL_GPU_SAMPLECOUNT_4 : samples >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+    pi.multisample_state.sample_count = sample_mode(samples);
     pi.depth_stencil_state.enable_depth_test = dtest != 0;
     pi.depth_stencil_state.enable_depth_write = dwrite != 0;
     pi.depth_stencil_state.compare_op = dfunc == 2 ? SDL_GPU_COMPAREOP_ALWAYS : dfunc == RB_LEQUAL ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_LESS;
@@ -698,14 +758,9 @@ static void target_make(rtex *t, int w, int h, int depth, int samples, SDL_GPUTe
     ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
     t->t = SDL_CreateGPUTexture(g_dev, &ti);
     if (samples > 1) {
-        SDL_GPUSampleCount sc = samples >= 8 ? SDL_GPU_SAMPLECOUNT_8 : samples >= 4 ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_2;
-        while (sc > SDL_GPU_SAMPLECOUNT_1 && !SDL_GPUTextureSupportsSampleCount(g_dev, fmt, sc)) sc = (SDL_GPUSampleCount)(sc - 1);
-        samples = sc == SDL_GPU_SAMPLECOUNT_8 ? 8 : sc == SDL_GPU_SAMPLECOUNT_4 ? 4 : sc == SDL_GPU_SAMPLECOUNT_2 ? 2 : 1;
-        if (samples > 1) {
-            ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-            ti.sample_count = sc;
-            t->msaa = SDL_CreateGPUTexture(g_dev, &ti);
-        }
+        ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        ti.sample_count = sample_mode(samples);
+        t->msaa = SDL_CreateGPUTexture(g_dev, &ti);
     }
     if (depth && g_depth_fmt != SDL_GPU_TEXTUREFORMAT_INVALID) {
         ti.format = g_depth_fmt;
@@ -743,7 +798,7 @@ void rb_frame(int w, int h)
 
 void rb_samples(int samples)
 {
-    g_win_samples = samples > 1 ? samples : 1;
+    g_win_samples = window_samples(samples);
     if (g_win_tex && g_win_w) rb_frame(g_win_w, g_win_h);
 }
 
@@ -801,16 +856,6 @@ static const struct { int prog, blend, dtest, dwrite, dfunc, bias, cmask, win, d
     {2,1,0,0,0,0,15,1,1}, {2,2,0,0,0,0,15,1,1}, {2,3,0,0,0,0,15,1,1}, {2,1,0,0,0,0,15,0,1}, {2,1,0,0,0,0,15,0,0},
     {PROG_CLEAR,0,0,0,0,0,15 | 16,1,1}, {PROG_CLEAR,0,0,0,0,0,15,1,1}};
 int rb_prewarm_count(void) { return (int)(sizeof PREWARM / sizeof PREWARM[0]); }
-/* the sample count a window target really gets (target_make steps the request down to what the GPU takes: an Apple
- * M4 refuses 8) - the prewarm asked for the raw setting, and the pipeline failed (1.0.3 on macOS: no mission launched) */
-static int win_samples_eff(void)
-{
-    SDL_GPUSampleCount sc;
-    if (g_win_samples <= 1) return 1;
-    sc = g_win_samples >= 8 ? SDL_GPU_SAMPLECOUNT_8 : g_win_samples >= 4 ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_2;
-    while (sc > SDL_GPU_SAMPLECOUNT_1 && !SDL_GPUTextureSupportsSampleCount(g_dev, g_win_fmt, sc)) sc = (SDL_GPUSampleCount)(sc - 1);
-    return sc == SDL_GPU_SAMPLECOUNT_8 ? 8 : sc == SDL_GPU_SAMPLECOUNT_4 ? 4 : sc == SDL_GPU_SAMPLECOUNT_2 ? 2 : 1;
-}
 void rb_prewarm(int i)
 {
     const int blend = S.blend, dtest = S.dtest, dwrite = S.dwrite, dfunc = S.dfunc, bias = S.bias;
@@ -818,7 +863,7 @@ void rb_prewarm(int i)
     S.blend = PREWARM[i].blend; S.dtest = PREWARM[i].dtest; S.dwrite = PREWARM[i].dwrite; S.dfunc = PREWARM[i].dfunc;
     S.bias = PREWARM[i].bias;
     g_prewarming = 1;
-    pipeline(PREWARM[i].prog, PREWARM[i].depth && g_depth_fmt != SDL_GPU_TEXTUREFORMAT_INVALID, PREWARM[i].win ? win_samples_eff() : 1,
+    pipeline(PREWARM[i].prog, PREWARM[i].depth && g_depth_fmt != SDL_GPU_TEXTUREFORMAT_INVALID, PREWARM[i].win ? g_win_samples : 1,
              PREWARM[i].cmask, PREWARM[i].win ? g_win_fmt : COLOR_FMT);
     g_prewarming = 0;
     S.blend = blend; S.dtest = dtest; S.dwrite = dwrite; S.dfunc = dfunc; S.bias = bias;
@@ -1170,7 +1215,7 @@ void rb_present(void)
     SDL_GPUCommandBuffer *cb;
     SDL_GPUTexture *sc = NULL;
     Uint32 sw = 0, sh = 0;
-    bool submitted;
+    bool submitted, has_swapchain;
     static int stats = -1;
     Uint64 t0 = 0, t1 = 0, t2 = 0;
     int ndraw = 0, npass = 0, i;
@@ -1191,6 +1236,7 @@ void rb_present(void)
         }
         g_swapchain_failed = !acquired;
     }
+    has_swapchain = sc != NULL;
     if (sc) {
         const rtex *t = &g_tex[g_win_tex];
         if (g_backend == RB_GPU_VULKAN && t->fmt == SDL_GetGPUSwapchainTextureFormat(g_dev, g_win) && (Uint32)t->w == sw && (Uint32)t->h == sh) {
@@ -1231,6 +1277,10 @@ void rb_present(void)
     } else submitted = SDL_SubmitGPUCommandBuffer(cb);
     if (!submitted && !g_submit_failed) report_gpu_error("submit frame");
     g_submit_failed = !submitted;
+    if (g_log_startup && submitted && has_swapchain && !g_first_frame_submitted) {
+        fprintf(stderr, "gpu: first swapchain frame submitted (%ux%u)\n", (unsigned)sw, (unsigned)sh);
+        g_first_frame_submitted = true;
+    }
     list_reset();
 }
 

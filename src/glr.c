@@ -257,7 +257,10 @@ static void glr_use_variant(glr *r, int dos)
 {
     /* (the DOS look's default is the per-pixel fill with the paint's 2D clip - exact for every polygon; the layers'
      * batches go twice when the draw list is up: the lean RB_PROG_WORLD_DOS first for the polygons with records) */
-    r->prog = !dos ? RB_PROG_WORLD : getenv("MW2_DOS_DEBUG") ? RB_PROG_WORLD_DOSDBG : RB_PROG_WORLD_DOSCLIP;
+    r->prog = dos ? RB_PROG_WORLD_DOSCLIP : RB_PROG_WORLD;
+#ifndef _WIN32
+    if (dos && getenv("MW2_DOS_DEBUG")) r->prog = RB_PROG_WORLD_DOSDBG;
+#endif
 }
 
 static const texture *asrc[GLR_SLOTS];   /* set_layer's texture average cache (glr_flush_textures and glr_create clear it) */
@@ -1734,6 +1737,12 @@ static void dos_cam_rows(float yaw_deg, float pitch_deg, float roll_deg, int64_t
                  (int32_t)lrint((double)roll_deg * 65536.0), m);
     for (int i = 0; i < 3; i++) { rows[i][0] = m[i]; rows[i][1] = m[3 + i]; rows[i][2] = m[6 + i]; }
 }
+/* DOS computes the world near plane from the view's horizontal focal length. */
+int glr_dos_near_cm(int width, uint32_t zoom)
+{
+    return (int)(((uint64_t)zoom * (uint64_t)(width / 2)) >> 17) + 1;
+}
+
 void glr_dos_cam_rows(float yaw_deg, float pitch_deg, float roll_deg, int64_t rows[3][3]) { dos_cam_rows(yaw_deg, pitch_deg, roll_deg, rows); }
 void glr_dos_vertex(const mech3d_part *p, const wtb_vertex *v, int32_t out[3]) { dl_vertex(p, v, out); }
 void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int *b, int *c) { dos_normal_corners(o, q, a, b, c); }
@@ -2733,11 +2742,9 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             U3(r->F.u_dos_ry, (float)((double)R[1][0] / 134217728.0), (float)((double)R[1][1] / 134217728.0), (float)((double)R[1][2] / 134217728.0));
             U3(r->F.u_dos_rz, (float)((double)R[2][0] / 134217728.0), (float)((double)R[2][1] / 134217728.0), (float)((double)R[2][2] / 134217728.0));
             U2(r->F.u_dos_ps, sh2[0], sh2[1]);
-            /* the view's near plane in the camera's quarter units (DAT_001617f8 = +0x3c x 4, +0x3c = (zoom x half width
-             * >> 17) + 1 from 0x3ef30): every listed polygon is clipped there (0x3ec8e -> 0x3e8fe; world.vert) - 257 cm at
-             * 1024 wide. ASSUMED for windows wider than the original's widest mode (1024): its near plane (half width 512),
-             * not one growing with the window (9 m at 3600 px) */
-            r->F.u_dos_near = (int32_t)((((uint64_t)zoom * (hw < 512 ? hw : 512)) >> 17) + 1) * 4;
+            /* Use the same width for clipping and projection. A fixed 1024-pixel near plane in a wider
+             * viewport lets close scenery project beyond the DOS span fill's coordinate range. */
+            r->F.u_dos_near = glr_dos_near_cm(w, zoom) * 4;
             if (r->dos_rec) {   /* (glr_dos_project: the HUD's markers through the same integers) */
                 memcpy(r->dos_R, R, sizeof r->dos_R);
                 r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
