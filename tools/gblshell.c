@@ -1,3 +1,4 @@
+#include "development.h"
 /*
  * gblshell - the MechWarrior 2: Ghost Bear's Legacy shell, rebuilt from GBL's MW2SHELL.EXE (1995 DOS expansion).
  *
@@ -152,7 +153,7 @@ static SDL_Keycode gbl_keyname(const char *n) { SDL_Keycode k = SDL_GetKeyFromNa
 /* the scripted events for this frame (headless tests) */
 static void gbl_script(gbl_input *in)
 {
-    const char *q = getenv("GBL_EVENTS");
+    const char *q = mw2_development_env("GBL_EVENTS");
     while (q && *q) {
         long fr = strtol(q, (char **)&q, 10);
         char cmd[256];
@@ -334,7 +335,7 @@ static gbl_input *gbl_frame(void)
         gbl_script(in);
         if (!in->lclick && ld) { in->ldown = 0; in->lup = 1; }   /* a scripted click is one frame long */
         if (!in->rclick) in->rdown = 0;
-        if (getenv("GBL_MAX_FRAMES") && g_frame_no > atol(getenv("GBL_MAX_FRAMES"))) { in->quit = 1; g_quit_all = 1; }
+        if (mw2_development_env("GBL_MAX_FRAMES") && g_frame_no > atol(mw2_development_env("GBL_MAX_FRAMES"))) { in->quit = 1; g_quit_all = 1; }
         gbl_pointer_keys(in);
         return in;
     }
@@ -377,7 +378,7 @@ static gbl_input *gbl_frame(void)
             }
         }
     }
-    if (getenv("GBL_EVENTS")) {   /* TEST ONLY: the event script also drives a real window (one script frame per frame,
+    if (mw2_development_env("GBL_EVENTS")) {   /* TEST ONLY: the event script also drives a real window (one script frame per frame,
                                    * paced to 30 a second as the headless clock) */
         static Uint32 t_last;
         int ld2 = in->ldown;
@@ -1257,7 +1258,7 @@ static int gbl_launch(const char *scen, int ret_state)
     gsnd_stop_all();
     snprintf(path, sizeof path, "%s/MW2MSN.CFG", save);
     remove(path);
-    if (getenv("GBL_NO_SIM")) { printf("gbl: sim command: %s\n", line); return 0; }   /* TEST ONLY */
+    if (mw2_development_env("GBL_NO_SIM")) { printf("gbl: sim command: %s\n", line); return 0; }   /* TEST ONLY */
     snprintf(logpath, sizeof logpath, "%s/" GBL_MISSION_LOG, save);
     if (g_cfg.mission_log) log = fopen(logpath, "w");
     have_log = log != NULL;
@@ -1268,7 +1269,22 @@ static int gbl_launch(const char *scen, int ret_state)
             fprintf(stderr, "gbl: could not pass the mission log path to the simulation\n");
     }
     if (g_win) SDL_HideWindow(g_win);
+#if defined(_WIN32) && !defined(MW2_RB_GL12)
+    {
+        int startup_crash;
+        rc = mw2_system_mission(line, &startup_crash);
+        if (startup_crash && setenv("GBL_D3D12_RETRY", "1", 1) == 0) {
+            if (have_log && (log = fopen(logpath, "a"))) {
+                fprintf(log, "gbl: Direct3D 12 startup exited with 0x%08X, retrying with Vulkan\n", (unsigned)rc);
+                fclose(log);
+            }
+            rc = system(line);
+            unsetenv("GBL_D3D12_RETRY");
+        }
+    }
+#else
     rc = system(line);
+#endif
     if (have_log) unsetenv("GBL_MISSION_LOG");
     result = fopen(path, "rb");
     result_ok = result && fread(result_header, 1, sizeof result_header, result) == sizeof result_header;
@@ -1418,7 +1434,7 @@ static int pick_folder(char *out, size_t n)
 #endif
     };
     size_t i;
-    if (getenv("GBL_PICKER")) return run_picker(getenv("GBL_PICKER"), out, n);   /* tests: a command standing in for the picker */
+    if (mw2_development_env("GBL_PICKER")) return run_picker(mw2_development_env("GBL_PICKER"), out, n);   /* tests: a command standing in for the picker */
     for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
         int r = run_picker(cmds[i], out, n);
         if (r >= 0) return r;
@@ -1564,10 +1580,10 @@ int main(int argc, char **argv)
         if (f) { if (fread(b, 1, 0x40, f) >= 0x40) g_transitions = b[0x3c] | b[0x3d] << 8; fclose(f); }
         gsnd_set_effects((int32_t)rd32(b + 4));
     }
-    if (getenv("GBL_LAB_DUMP")) return gl_lab_dump(getenv("GBL_LAB_DUMP"));   /* TEST ONLY */
-    if (getenv("GBL_PILOT")) { g_cur = atoi(getenv("GBL_PILOT")); if (pil() && pil()->in_use) g_gstar[0] = pil()->star; else g_cur = -1; }
-    if (getenv("GBL_SCREEN")) { g_state = atoi(getenv("GBL_SCREEN")); g_ctx = getenv("GBL_CTX") ? atoi(getenv("GBL_CTX")) : 0; g_flag = 1; }
-    else if (!getenv("MW2_NO_INTRO") && !(argc > 2 && !strcmp(argv[argc - 1], "sim"))) gbl_video("mintro");   /* 0x3a207 */
+    if (mw2_development_env("GBL_LAB_DUMP")) return gl_lab_dump(mw2_development_env("GBL_LAB_DUMP"));   /* TEST ONLY */
+    if (mw2_development_env("GBL_PILOT")) { g_cur = atoi(mw2_development_env("GBL_PILOT")); if (pil() && pil()->in_use) g_gstar[0] = pil()->star; else g_cur = -1; }
+    if (mw2_development_env("GBL_SCREEN")) { g_state = atoi(mw2_development_env("GBL_SCREEN")); g_ctx = mw2_development_env("GBL_CTX") ? atoi(mw2_development_env("GBL_CTX")) : 0; g_flag = 1; }
+    else if (!mw2_development_env("MW2_NO_INTRO") && !(argc > 2 && !strcmp(argv[argc - 1], "sim"))) gbl_video("mintro");   /* 0x3a207 */
     gbl_run();
     gs_close_all();
     if (g_sfx) sfx_destroy(g_sfx);

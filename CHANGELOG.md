@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.23 (2026-12-14)
+
+- Play in-mission menu clicks while mission audio is paused.
+- Retry a Windows Direct3D 12 startup access violation with Vulkan in a fresh simulation process.
+- Prepare pipelines for the selected renderer and mission target during loading. The optional mission log records loading and pipeline preparation times.
+- Build the Windows game with development hooks disabled, verify the SDL SDK download, and strip and audit both packaged binaries.
+- Hide laser impact cards when their animation finishes. The simulation still releases each effect slot at its original deadline.
+- Scale DOS radar contacts to the visible HUD area so a widescreen window preserves the marked range.
+
 ## 1.0.22 (2026-12-13)
 
 - Mission startup checks multisampling support for both color and depth and can fall back to Vulkan after a Direct3D shader setup failure.

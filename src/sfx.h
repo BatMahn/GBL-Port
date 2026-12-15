@@ -108,6 +108,8 @@ int  sfx_play_pcm_objloop(sfx *s, const unsigned char *pcm, int len, int rate, f
 void sfx_stop_loops(sfx *s);
 /* the in-game menu's pause (engine 0x10031f30 / 0x10031f50): one-shot effects end, voice, loops and music hold */
 void sfx_pause(sfx *s, int on);
+/* Menu feedback uses Effects volume and can play while mission audio is paused. */
+void sfx_play_menu(sfx *s, int index, float listener_yaw);
 /* 1 while a voice is playing sound `index` */
 int  sfx_playing(sfx *s, int index);
 /* 1 while a voice-channel sound (sfx_play_voice) plays */

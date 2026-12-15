@@ -1,3 +1,4 @@
+#include "development.h"
 /* glr.c - see glr.h. Draws through the render backend (rb.h); its shaders are shaders/world.vert / world.frag. */
 #include "glr.h"
 #include "rb.h"
@@ -259,7 +260,7 @@ static void glr_use_variant(glr *r, int dos)
      * batches go twice when the draw list is up: the lean RB_PROG_WORLD_DOS first for the polygons with records) */
     r->prog = dos ? RB_PROG_WORLD_DOSCLIP : RB_PROG_WORLD;
 #ifndef _WIN32
-    if (dos && getenv("MW2_DOS_DEBUG")) r->prog = RB_PROG_WORLD_DOSDBG;
+    if (dos && mw2_development_env("MW2_DOS_DEBUG")) r->prog = RB_PROG_WORLD_DOSDBG;
 #endif
 }
 
@@ -566,7 +567,7 @@ typedef struct {
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
-    const int ti_world_normals = getenv("MW2_TEST_TI_WORLDN") != NULL;   /* TEST ONLY: turn them as the 3D editions do */
+    const int ti_world_normals = mw2_development_env("MW2_TEST_TI_WORLDN") != NULL;   /* TEST ONLY: turn them as the 3D editions do */
     glr_layer *L = &r->layer[li];
     size_t cap = 0, n = 0, *counts, *positions;
     float *buf = NULL, *sph = NULL, *tic = NULL, *tipn = NULL, psph[4] = {0, 0, 0, 0}, mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
@@ -1379,7 +1380,7 @@ static void ti_colours(glr *r, int li, const glr_view *v, const float view[16], 
         if (lo < 0 || tp->first < lo) lo = tp->first;
         if (e > hi) hi = e;
     }
-    if (getenv("MW2_DEBUG_TISHADE")) {   /* (tests) */
+    if (mw2_development_env("MW2_DEBUG_TISHADE")) {   /* (tests) */
         static int last[2] = {-1, -1};
         int n_off = 0;
         for (i = 0; i < L->tip_n; i++) n_off += L->tip[i].kind == 1 && (L->tip[i].cls & notex) != 0;
@@ -1695,7 +1696,7 @@ void glr_gl_check(const char *stage)
     static char seen[64][96];
     static int nseen;
     char msg[256];
-    if (on < 0) on = getenv("MW2_GL_CHECK") != NULL;
+    if (on < 0) on = mw2_development_env("MW2_GL_CHECK") != NULL;
     if (!on) return;
     while (rb_error(msg, sizeof msg)) {
         char key[96];
@@ -2143,7 +2144,7 @@ static void glr_dos_records(glr *r, int li)
          * records - made, left to the per-pixel fill, not concerned */
         static int st = -1, calls;
         static long cnt[2][3], outl;
-        if (st < 0) st = getenv("MW2_DOS_REC_STATS") ? atoi(getenv("MW2_DOS_REC_STATS")) : 0;   /* (2: every list) */
+        if (st < 0) st = mw2_development_env("MW2_DOS_REC_STATS") ? atoi(mw2_development_env("MW2_DOS_REC_STATS")) : 0;   /* (2: every list) */
         if (st) {
             for (k = 0; k < L->dl_pn + r->pit_n; k++) {
                 const int pit = k >= L->dl_pn;
@@ -2165,7 +2166,7 @@ static void glr_dos_records(glr *r, int li)
 static int glr_dos_split(const glr *r)
 {
     static int split = -1;
-    if (split < 0) split = getenv("MW2_DOS_SPLIT") ? atoi(getenv("MW2_DOS_SPLIT")) != 0 : 1;
+    if (split < 0) split = mw2_development_env("MW2_DOS_SPLIT") ? atoi(mw2_development_env("MW2_DOS_SPLIT")) != 0 : 1;
     return split && r->F.u_dos != 0 && r->prog == RB_PROG_WORLD_DOSCLIP && rb_backend() != RB_GPU_OPENGL;
 }
 
@@ -2184,7 +2185,7 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
     int li, k, no = 0, total_o = 0;
     double t0 = 0;
     static int timing = -1;
-    if (timing < 0) timing = getenv("MW2_DOS_LIST_TIME") != NULL;
+    if (timing < 0) timing = mw2_development_env("MW2_DOS_LIST_TIME") != NULL;
     if (timing) t0 = (double)clock();
     dl_tables();
     memset(&X, 0, sizeof X);
@@ -2238,7 +2239,7 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
     qsort(ord, (size_t)no, 2 * sizeof *ord, dl_obj_cmp);
     {
         static int caps = -1;
-        if (caps < 0) caps = getenv("MW2_DOS_LIST_CAPS") ? atoi(getenv("MW2_DOS_LIST_CAPS")) != 0 : 1;
+        if (caps < 0) caps = mw2_development_env("MW2_DOS_LIST_CAPS") ? atoi(mw2_development_env("MW2_DOS_LIST_CAPS")) != 0 : 1;
         X.caps = caps;
     }
     /* the sky list (GBL 0x103c0: the first object of type 0x90 in the list at the start - the latest linked - taken off it,
@@ -2316,7 +2317,7 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
         r->dl_stat[0] = X.ne; r->dl_stat[1] = X.multi; r->dl_stat[2] = X.over; r->dl_stat[3] = paint;
         {   /* MW2_DOS_LIST_DUMP=n (a diagnostic): the n-th list, in painting order (and the objects walked) */
             static int calls, at = -2;
-            if (at == -2) at = getenv("MW2_DOS_LIST_DUMP") ? atoi(getenv("MW2_DOS_LIST_DUMP")) : -1;
+            if (at == -2) at = mw2_development_env("MW2_DOS_LIST_DUMP") ? atoi(mw2_development_env("MW2_DOS_LIST_DUMP")) : -1;
             if (++calls == at) {
                 fprintf(stderr, "dos list %d: sky object %d (%d entries); eye %lld %lld %lld, %d entries, %d multi, abort %d, over %d, painted %d, pool %d / %d\n", calls, sky_k, sky_ne, (long long)X.eye[0], (long long)X.eye[1], (long long)X.eye[2], X.ne, X.multi, X.abort, X.over, paint, X.pool_lo, X.pool_hi);
                 for (i2 = 0; i2 < no; i2++) {
@@ -2433,7 +2434,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     {   /* the TITANIUM look's draw order (world.vert; mercsw paints its sorted list without a working depth test).
          * MW2_TI_ORDER=0 (testing): the pixels' own depths, both faces. (The DOS look sets its own below) */
         static int tio = -1;
-        if (tio < 0) tio = getenv("MW2_TI_ORDER") ? atoi(getenv("MW2_TI_ORDER")) != 0 : 1;
+        if (tio < 0) tio = mw2_development_env("MW2_TI_ORDER") ? atoi(mw2_development_env("MW2_TI_ORDER")) != 0 : 1;
         r->F.u_dos_order = r->ti_slots && !r->dos ? tio : 0;
     }
     if (r->tint_on && !r->dos) UV(r->D.u_tint, r->tint, 3); else U3(r->D.u_tint, 1, 1, 1);
@@ -2696,14 +2697,14 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
              * on every platform (the macOS exception of the OpenGL renderer - Apple's OpenGL on Metal got that path wrong
              * - is gone with it). MW2_DOS_EXACT=0 (testing): the fill as GL covers it */
             static int exact = -1;
-            if (exact < 0) exact = getenv("MW2_DOS_EXACT") ? atoi(getenv("MW2_DOS_EXACT")) != 0 : 1;
+            if (exact < 0) exact = mw2_development_env("MW2_DOS_EXACT") ? atoi(mw2_development_env("MW2_DOS_EXACT")) != 0 : 1;
             r->F.u_dos_exact = exact;
         }
         {   /* the DOS draw order (MW2.EXE 0x3d9c0 / 0x3dad0: one list of every polygon, world and units alike, sorted by
              * its key, painted farthest first - world.vert): each polygon at its key's depth. MW2_DOS_ORDER=0 (testing):
              * the pixels' own depths */
             static int order = -1;
-            if (order < 0) order = getenv("MW2_DOS_ORDER") ? atoi(getenv("MW2_DOS_ORDER")) != 0 : 1;
+            if (order < 0) order = mw2_development_env("MW2_DOS_ORDER") ? atoi(mw2_development_env("MW2_DOS_ORDER")) != 0 : 1;
             r->F.u_dos_order = order;
         }
         r->F.u_dos_tc = v->dos_tc && !v->wire;      /* gbl ENHANCED: true colour + the Titanium fog */
@@ -2759,7 +2760,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             {   /* the draw list (glr_dos_list); MW2_DOS_LIST=0 (testing): each polygon at its own key's depth, as before */
                 static int dl = -1;
                 int l2;
-                if (dl < 0) dl = getenv("MW2_DOS_LIST") ? atoi(getenv("MW2_DOS_LIST")) != 0 : 1;
+                if (dl < 0) dl = mw2_development_env("MW2_DOS_LIST") ? atoi(mw2_development_env("MW2_DOS_LIST")) != 0 : 1;
                 if (dl && r->F.u_dos_order && r->F.u_dos && v->ortho_w <= 0)
                     glr_dos_list(r, (const int64_t (*)[3])R, (const int64_t (*)[3])rows, eye, w, h, sh2,
                                  zoom_raw, zoom, dos_y_scale, r->F.u_dos_near, v->far_cull, mvp, view, v->solo,

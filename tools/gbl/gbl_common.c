@@ -1,3 +1,4 @@
+#include "development.h"
 /*
  * gbl_common - the GBL shell's shared helpers: the frame buffer and DATABASE.MW2 access, the shell fonts and the text
  * layer (queued glyphs drawn at the display's resolution when windowed), backgrounds, Smacker clips and the full-screen
@@ -404,7 +405,7 @@ static int g_vfx_tw, g_vfx_th;
 static int video_look(void)
 {
     portcfg pc;
-    const char *e = getenv("MW2_VIDEOS");   /* tests: override the setting */
+    const char *e = mw2_development_env("MW2_VIDEOS");   /* tests: override the setting */
     int i;
     if (e) for (i = 0; i < PORTCFG_VID_COUNT; i++) if (!strcmp(e, PORTCFG_VID_NAME[i])) return i;
     portcfg_load(NULL, &pc);
@@ -414,7 +415,7 @@ static int video_look(void)
 static int video_fit(void)
 {
     portcfg pc;
-    const char *e = getenv("MW2_VIDEO_FIT");
+    const char *e = mw2_development_env("MW2_VIDEO_FIT");
     int i;
     if (e) for (i = 0; i < PORTCFG_FIT_COUNT; i++) if (!strcmp(e, PORTCFG_FIT_NAME[i])) return i;
     portcfg_load(NULL, &pc);
@@ -448,7 +449,7 @@ static SDL_Texture *video_fx_texture(SDL_Renderer *rd, int look, smk *s)
  * 1280x960) - headless, where nothing is presented; MW2_VIDEO_FRAMES=n decodes n frames headless */
 static void video_fx_shot(int look, smk *s)
 {
-    const char *path = getenv("MW2_VIDEO_SHOT"), *sz = getenv("MW2_VIDEO_SHOT_SIZE");
+    const char *path = mw2_development_env("MW2_VIDEO_SHOT"), *sz = mw2_development_env("MW2_VIDEO_SHOT_SIZE");
     int ow = 1280, oh = 960;
     uint8_t *buf;
     vidfx *v;
@@ -460,7 +461,7 @@ static void video_fx_shot(int look, smk *s)
     if ((o = fopen(path, "wb"))) { fprintf(o, "P6\n%d %d\n255\n", ow, oh); fwrite(buf, 1, (size_t)ow * (size_t)oh * 3, o); fclose(o); }
     vidfx_free(v); free(buf);
 }
-static int video_headless_frames(int dflt) { const char *e = getenv("MW2_VIDEO_FRAMES"); return e && atoi(e) > 0 ? atoi(e) : dflt; }
+static int video_headless_frames(int dflt) { const char *e = mw2_development_env("MW2_VIDEO_FRAMES"); return e && atoi(e) > 0 ? atoi(e) : dflt; }
 static int mission_record(const char *scen, const char *suffix, prj_record *r);
 static SDL_Window *g_win;
 
@@ -483,7 +484,7 @@ static void edition_files(void)
 /* the archive the simulation will use (record ids differ between editions): MW2_SIM_PRJ (tests), else the edition's */
 static const char *sim_archive(void)
 {
-    const char *e = getenv("MW2_SIM_PRJ");
+    const char *e = mw2_development_env("MW2_SIM_PRJ");
     if (e) return e;
     edition_files();
     return g_edf.models[0] ? g_edf.models : gpath("MW2.PRJ");
@@ -506,7 +507,7 @@ static void sim_returned(int rc)
  * child's paths and look go in its environment */
 static void sim_command(char *line, size_t n, const char *scen, const char *save)
 {
-    const char *cmd = getenv("MW2_SIM");
+    const char *cmd = mw2_development_env("MW2_SIM");
     setenv("MW2_INSTALL_DIR", save, 1);   /* (the only place the child gets its paths) */
     if (g_cfg.cd[0]) {
         size_t k = strlen(g_cfg.cd);

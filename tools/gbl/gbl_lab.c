@@ -1,3 +1,4 @@
+#include "development.h"
 /* gbl_lab.c - the Combat Simulator (state 7, FUN_0002cc80) and the Mech Lab (state 9, FUN_000374e0) of Ghost Bear's
  * Legacy. Spec: docs/gbl/D_ia_mechlab.md (addresses are GBL MW2SHELL.EXE VAs; re/shellgbl_decomp.c). DOSBox references:
  * /home/claude/gbl/ref/D_ia*.png, D2_*.png.
@@ -111,7 +112,7 @@ static int gbl_combat_sim(void)
      * slot 0). D2_ia_back.png (back from the lab) shows the IA star's chassis, so the live star 0 slot 0 is read in both
      * cases (INFERRED: same value whenever the pilot record holds the current star) */
     idx = g_gstar[0].size > 0 ? g_gstar[0].slot[0].mech : -1;
-    if (getenv("GBL_LAB_DEBUG")) fprintf(stderr, "ia from %d scen %s camo %s skill %d chassis %d cnt %d star0 %s/%s/%s star1 %s/%s/%s size %d/%d\n", from, g_scen, g_camo, g_skill_base, idx, cnt,
+    if (mw2_development_env("GBL_LAB_DEBUG")) fprintf(stderr, "ia from %d scen %s camo %s skill %d chassis %d cnt %d star0 %s/%s/%s star1 %s/%s/%s size %d/%d\n", from, g_scen, g_camo, g_skill_base, idx, cnt,
         g_gstar[0].slot[0].loadout, g_gstar[0].slot[1].loadout, g_gstar[0].slot[2].loadout, g_gstar[1].slot[0].loadout, g_gstar[1].slot[1].loadout, g_gstar[1].slot[2].loadout, (int)g_gstar[0].size, (int)g_gstar[1].size);   /* TEST ONLY */
     gbl_bg(9);   /* DATABASE entry 8 */
     {
@@ -185,7 +186,7 @@ static int gbl_combat_sim(void)
                     else { if (--idx == -2) idx = cnt - 1; }
                 } while (!gstar_slot(0, idx < 0 ? "" : GBL_MECHS[idx].code, NULL, NULL) && ++tries < 64);
                 gia_showcase(idx);
-                if (getenv("GBL_LAB_DEBUG")) fprintf(stderr, "ia chassis %d (%s) star tons %d\n", idx, idx >= 0 ? gmech_name(idx) : "-", (int)g_gstar[0].tons);   /* TEST ONLY */
+                if (mw2_development_env("GBL_LAB_DEBUG")) fprintf(stderr, "ia chassis %d (%s) star tons %d\n", idx, idx >= 0 ? gmech_name(idx) : "-", (int)g_gstar[0].tons);   /* TEST ONLY */
                 break;
             }
             }

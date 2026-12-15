@@ -458,6 +458,14 @@ void fx_update(fx_world *w, int32_t now)
 int fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now)
 {
     if (!e->alive) return -1;
-    const int slot = e->slot >= 0 && e->slot < 32 ? d->card_slot[e->type][e->slot] : d->anim[e->type];
-    return fx_slot_frame(d, w, slot >= 0 ? slot : d->anim[e->type], now);
+    int slot = e->slot >= 0 && e->slot < 32 ? d->card_slot[e->type][e->slot] : d->anim[e->type];
+    if (slot < 0) slot = d->anim[e->type];
+    if (slot >= 0 && slot < 512 && e->type >= 0 && e->type <= 2) {
+        const fx_anim *anim = &d->tex[slot];
+        const int rate = anim->rate > 0 ? anim->rate : 45;
+        /* The pool still owns the slot until its DOS deadline. The laser
+         * impact card disappears after its animation instead of showing cel zero again. */
+        if (anim->frames > 1 && (int64_t)now - e->start >= (int64_t)anim->frames * rate) return -1;
+    }
+    return fx_slot_frame(d, w, slot, now);
 }

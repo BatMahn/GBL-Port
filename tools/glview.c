@@ -1,3 +1,4 @@
+#include "development.h"
 /* glview - Ghost Bear's Legacy's simulation (gbl --sim) and viewer. SDL3 (its GPU API: rb.h).
  *   glview MW2.PRJ TEXTURES.PRJ dos|titanium [RECORD] [MISSION]
  *   (dos: the DOS GBL MW2.PRJ twice - the DOS look, or ENHANCED with MW2_EDITION=enhanced; titanium: the Titanium
@@ -211,7 +212,7 @@ static int pilot_control_first(uint32_t *handled, unsigned control)
 }
 /* the port's own development key in a mission (G free camera): only with MW2_DEBUG_KEYS=1 - in play every key belongs to
  * GAMEKEY.MAP / INPUT.MAP (base port user report 2026-10-23: rebinding to G dropped the piloting) */
-static int dbg_keys(void) { static int v = -1; if (v < 0) v = getenv("MW2_DEBUG_KEYS") && atoi(getenv("MW2_DEBUG_KEYS")) > 0; return v; }
+static int dbg_keys(void) { static int v = -1; if (v < 0) v = mw2_development_env("MW2_DEBUG_KEYS") && atoi(mw2_development_env("MW2_DEBUG_KEYS")) > 0; return v; }
 #define H(name) (g_im_ok && im_held(&g_im, name, ks))
 /* the gamepad (port addition, "gamepad" in INPUT.MAP): the first SDL game controller; plugged in later: taken if none is
  * open; pulled out: the next one present, if any */
@@ -524,7 +525,7 @@ static void hud_message_ex(const char *m, int ticks, int pri)
     g_msg_line[pick].until = now + ticks * 1000 / 182;
     g_msg_line[pick].pri = pri;
     g_msg_t = 1;
-    if (getenv("MW2_STATE_DUMP")) printf("MSG now=%d %s\n", (int)now, m);   /* TEST hook (tests/sequences) */
+    if (mw2_development_env("MW2_STATE_DUMP")) printf("MSG now=%d %s\n", (int)now, m);   /* TEST hook (tests/sequences) */
 }
 /* a message line's text (0x10002e40): in the line's window - the bar across the top (line 0) or the bottom (1), as tall as
  * the MSGBAR drawn there - at x = (0.01) of the width (0x10249854 = 0x28f, 0x10005ec0 rounded) and y = (the bar's height -
@@ -619,7 +620,7 @@ static void cd_music_cb(void *u, float *out, int frames)
     (void)u;
     if (g_cd) got = cdaudio_render(g_cd, out, (size_t)frames);
     if (got < (size_t)frames) memset(out + got * 2, 0, ((size_t)frames - got) * 2 * sizeof(float));
-    if (getenv("MW2_MUSIC_PROBE")) {   /* tests: the level reaching the mixer, after ~1.5 s */
+    if (mw2_development_env("MW2_MUSIC_PROBE")) {   /* tests: the level reaching the mixer, after ~1.5 s */
         static long total;
         static double acc;
         int i;
@@ -671,7 +672,7 @@ static void music_start(int track)
     sfx_unlock(g_sfx);
     sfx_set_music(g_sfx, cd_music_cb, NULL);
     printf("music: CD track %d\n", track);
-    if (getenv("MW2_SFX_LOG")) fprintf(stderr, "SFXLOG %.3f music %d\n", sfx_log_time, track);   /* TEST ONLY */
+    if (mw2_development_env("MW2_SFX_LOG")) fprintf(stderr, "SFXLOG %.3f music %d\n", sfx_log_time, track);   /* TEST ONLY */
 }
 static void music_poll(void)   /* the track ended: again (the original's loop) */
 {
@@ -764,7 +765,7 @@ static int actor_draw_repr(int k, float distance, float scale)
     const int previous = (int)g_draw_lod[k] - 1;
     int repr = 0;
     while (repr < 3 && distance >= range[repr] * (previous < 0 ? 1.0f : repr >= previous ? 1.05f : 0.95f)) repr++;
-    if (repr != previous && getenv("MW2_LOD_TRACE"))
+    if (repr != previous && mw2_development_env("MW2_LOD_TRACE"))
         fprintf(stderr, "display LOD actor %d %.1f m -> repr %d\n", k, (double)distance / 100.0, repr);
     g_draw_lod[k] = (unsigned char)(repr + 1);
     return repr;
@@ -776,7 +777,7 @@ static mech3d *actor_lod(int k, const mech3d *full, const char *skel, int r, flo
     if (r == 0 || k < 0 || k > 64 || !g_ma) return NULL;
     prepare_actor_lods(k, full, skel);
     while (r > 0 && !g_alod[k].ok[r]) r--;
-    if (getenv("MW2_LOD_TRACE")) fprintf(stderr, "lod actor %d %s %.0f m -> repr %d (%d parts)\n", k, skel, distance / 100.0f, r, r ? g_alod[k].m[r].part_count : 0);
+    if (mw2_development_env("MW2_LOD_TRACE")) fprintf(stderr, "lod actor %d %s %.0f m -> repr %d (%d parts)\n", k, skel, distance / 100.0f, r, r ? g_alod[k].m[r].part_count : 0);
     if (r == 0) return NULL;
     m = &g_alod[k].m[r];
     memcpy(m->origin, full->origin, sizeof m->origin);
@@ -844,7 +845,7 @@ static void dos_links_frame(glr *r)
             for (k = 0; k < g_mech.part_count; k++)
                 if ((g_mech.parts[k].objtype & 0xf0) == 0x90 && !g_mech.parts[k].hidden && (sky < 0 || g_sim.clist_seq[k] > g_sim.clist_seq[sky])) sky = k;
             for (k = 0; k < g_mech.part_count; k++) if (g_mech.parts[k].dos_sky != (k == sky)) { g_mech.parts[k].dos_sky = k == sky; changed = 1; }
-            if (getenv("MW2_DOS_LIST_DUMP") && sky >= 0) fprintf(stderr, "sky object: part %d %s seq %d\n", sky, g_mech.parts[sky].model_name, g_sim.clist_seq[sky]);
+            if (mw2_development_env("MW2_DOS_LIST_DUMP") && sky >= 0) fprintf(stderr, "sky object: part %d %s seq %d\n", sky, g_mech.parts[sky].model_name, g_sim.clist_seq[sky]);
             if (changed) glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
         }
     }
@@ -968,7 +969,7 @@ static void ti_particles(glr *r, const glr_view *v, float now_ticks, const char 
     static glr_particle *pp;
     static int pcap;
     int k, q, n = 0;
-    if (!g_sim_ok || getenv("MW2_NO_PARTICLES")) { glr_set_particles(r, NULL, 0, 0); g_tip_n = 0; last = -1; return; }
+    if (!g_sim_ok || mw2_development_env("MW2_NO_PARTICLES")) { glr_set_particles(r, NULL, 0, 0); g_tip_n = 0; last = -1; return; }
     if (c3d_ti && g_tip_state == 0) g_tip_state = ti_tip_load(mission);
     if (last < 0 || now_ticks < last) last = now_ticks;
     while (now_ticks - last >= 182.0f / 30.0f) {   /* the 30 fps reference steps */
@@ -1045,7 +1046,7 @@ static void ti_world_attach(mech3d *world)
             for (k = 0; k < world->part_count; k++)
                 if (world->parts[k].rec[0] && strncasecmp(world->parts[k].rec, "MW2_", 4) != 0 && !world->parts[k].ti_model) {
                     miss++;
-                    if (getenv("MW2_TI_LOG")) printf("titanium: no model for %s obj %d %s\n", world->parts[k].rec, world->parts[k].obj_index, world->parts[k].model_name);   /* TEST hook */
+                    if (mw2_development_env("MW2_TI_LOG")) printf("titanium: no model for %s obj %d %s\n", world->parts[k].rec, world->parts[k].obj_index, world->parts[k].model_name);   /* TEST hook */
                 }
             printf("titanium: %d world objects without a Titanium model\n", miss);
         }
@@ -1166,7 +1167,7 @@ static void on_effect(void *u, int type, const float pos[3], int snd)
             } else g_fxw.e[fi].end = g_fxw.e[fi].start + 0xb6;
         }
     }
-    if (getenv("MW2_FX_TRACE")) fprintf(stderr, "fx %.1fs type %x at %.0f,%.0f,%.0f\n", g_sim.now / 1000.0, type, pos[0], pos[1], pos[2]);
+    if (mw2_development_env("MW2_FX_TRACE")) fprintf(stderr, "fx %.1fs type %x at %.0f,%.0f,%.0f\n", g_sim.now / 1000.0, type, pos[0], pos[1], pos[2]);
     /* GBL 0x5262e halves effect sounds in the cockpit unless the effect flags mark a hit on the player. */
     /* (0x10045fca: the vector camera - position, the pan mirrored; DOSBox YELLSCN1, LRMs fired straight ahead with the
      * view glanced right: their explosion L 0.095 R 0.435 - pan 15, halved) */
@@ -1286,7 +1287,7 @@ static void obj_sounds(const glr_view *view)
         if (len) sfx_play_pcm_objloop(g_sfx, ch[c].pcm, len, rate, 0.0f);
         pan = sfx_pan(sfx_pan_engine_ang(yaw, (float)geometry[0] / 65536.0f));
         sfx_update_objloop(g_sfx, ch[c].pcm, vol, pan, rate);
-        if (getenv("MW2_SFX_LOG")) fprintf(stderr, "LOOPLOG task %d %s run %d vol %d rate %d\n", s[i].task, s[i].name, s[i].runs, vol, rate);   /* TEST ONLY */
+        if (mw2_development_env("MW2_SFX_LOG")) fprintf(stderr, "LOOPLOG task %d %s run %d vol %d rate %d\n", s[i].task, s[i].name, s[i].runs, vol, rate);   /* TEST ONLY */
     }
 }
 /* engine 0x10037880: the display toggles (MFD cycle, HTAL, rear / down view, weapon / damage / target display, HUD)
@@ -1295,7 +1296,7 @@ static void obj_sounds(const glr_view *view)
  * kept while shut down) */
 static int ui_click(void)
 {
-    if (g_sfx && g_sim_ok && !g_sim.player_unit.destroyed && !(g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")))
+    if (g_sfx && g_sim_ok && !g_sim.player_unit.destroyed && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")))
         sfx_play(g_sfx, 0xdc, SFX_V64, 0.0f);
     return 1;
 }
@@ -1636,7 +1637,7 @@ static void inspect_now(void)
         g_inspect_until = g_sim.now + 0x16c * 1000 / 182;   /* GBL 0x30065: clock + 0x16c */
         if (r != 2 && g_sfx) sfx_play(g_sfx, 0xdc, SFX_V64, 0.0f);   /* 0x10020f63: 0x10032b60(0xdc, 0x64, 0x40, 5, 0x32) */
     }
-    if (getenv("MW2_STATE_DUMP")) {   /* TEST hook (tests/sequences) */
+    if (mw2_development_env("MW2_STATE_DUMP")) {   /* TEST hook (tests/sequences) */
         const char *t = r ? inspect_text(g_tgt_sel, g_tgt_sel < 0 ? g_tgt_thing : -1) : NULL;
         printf("INSPECT r=%d text=%s\n", r, t ? t : "-");
     }
@@ -1831,7 +1832,7 @@ static void fx_test_spawn(void)
     /* TEST hook: type[:secs[:n]]. Place the first n - 1 effects behind the
      * player so the one ahead of the cockpit occupies pool slot n - 1. */
     static int done;
-    const char *spec = getenv("MW2_FX_TEST");
+    const char *spec = mw2_development_env("MW2_FX_TEST");
     if (done || !spec) return;
     const char *at = strchr(spec, ':'), *cnt = at ? strchr(at + 1, ':') : NULL;
     if (g_sim.now < (at ? (int32_t)(atof(at + 1) * 1000.0) : 1000)) return;
@@ -1876,9 +1877,11 @@ static void sat_effects(satmap *map)
 {
     static mech3d_part parts[FX_LIVE];
     static wtb_object objects[FX_LIVE];
+    const int32_t now = (int32_t)((int64_t)g_sim.now * 182 / 1000);
     for (int i = 0; g_fx_ok && i < FX_LIVE; i++) {
         const fx_live *e = &g_fxw.e[i];
         if (!e->alive || e->slot < 0 || e->slot >= 32) continue;
+        if (e->type <= 2 && fx_frame(&g_fxd, &g_fxw, e, now) < 0) continue;
         fx_map_card *card = &g_fxd.map_card[e->type][e->slot];
         if (card->poly_count == 0) continue;
         fx_mesh(e, card, &parts[i], &objects[i]);
@@ -2445,7 +2448,7 @@ static void red_flash(int dur, int32_t now)
     int dos = g_tex_kind == 3;
     float half = (float)(dur >> 1), frames = g_frame_ticks > 0 ? half / g_frame_ticks : 20.0f;
     if (fade_running(now)) {   /* mode 1 while a fade runs: dropped (0x1002ad50 / DOS 0x3e7d0 return 0) */
-        if (getenv("MW2_STATE_DUMP")) printf("FLASH_DROPPED now=%d dur=%d n=%d\n", (int)now, dur, g_flash_n);   /* TEST hook */
+        if (mw2_development_env("MW2_STATE_DUMP")) printf("FLASH_DROPPED now=%d dur=%d n=%d\n", (int)now, dur, g_flash_n);   /* TEST hook */
         return;
     }
     g_flash_from = flash_level(now, NULL);
@@ -2454,7 +2457,7 @@ static void red_flash(int dur, int32_t now)
     g_flash_t0 = now;
     g_flash_in = half;
     g_flash_back = dos ? frames : half;
-    if (getenv("MW2_STATE_DUMP")) printf("FLASH now=%d dur=%d in=%.0f back=%.0f from=%.2f n=%d\n", (int)now, dur, (double)g_flash_in, (double)g_flash_back, (double)g_flash_from, g_flash_n);   /* TEST hook */
+    if (mw2_development_env("MW2_STATE_DUMP")) printf("FLASH now=%d dur=%d in=%.0f back=%.0f from=%.2f n=%d\n", (int)now, dur, (double)g_flash_in, (double)g_flash_back, (double)g_flash_from, g_flash_n);   /* TEST hook */
 }
 static void flash_upkeep(void)
 {
@@ -2551,7 +2554,7 @@ static void pal3_upkeep(int amp_now, int amp_was)
         if (g_pal3.want != g_pal3.cur) {
             g_pal3.cur = g_pal3.want;
             hud_slot(g_pal3.cur);
-            if (getenv("MW2_STATE_DUMP")) printf("PALSLOT now=%d slot=%d\n", (int)now, g_pal3.cur);   /* TEST hook */
+            if (mw2_development_env("MW2_STATE_DUMP")) printf("PALSLOT now=%d slot=%d\n", (int)now, g_pal3.cur);   /* TEST hook */
         }
     }
 }
@@ -2636,7 +2639,7 @@ static void scrub_follow(glr *r, float camx, float camz)
             dx = nx * step - gx; dz = nz * step - gz;
             gx += dx; gz += dz; cellx = nx; cellz = nz;
             moved = 1;
-            if (getenv("MW2_STATE_DUMP")) {   /* TEST hook: the grid point and the patch's first piece */
+            if (mw2_development_env("MW2_STATE_DUMP")) {   /* TEST hook: the grid point and the patch's first piece */
                 const mech3d_part *pp = NULL;
                 for (k = 0; k < g_mech.part_count && !pp; k++) if (g_mech.parts[k].scrg) pp = &g_mech.parts[k];
                 printf("SCRG now=%d at %d,%d piece %d,%d\n", (int)g_sim.now, gx, gz, pp ? (int)pp->pos[0] : 0, pp ? (int)pp->pos[2] : 0);
@@ -2661,7 +2664,7 @@ static void scene_anim(glr *r)
         if (c3d_ti_scene.nfr[i] < 2 || c3d_ti_scene.rate[i] <= 0 || c3d_ti_scene.mode[i] == 0) continue;
         const int f = c3d_frame_at(t, c3d_ti_scene.nfr[i], c3d_ti_scene.rate[i], c3d_ti_scene.mode[i]);
         if (c3d_ti_scene.fr[i][f]) c3d_ti_draw[i] = c3d_ti_scene.fr[i][f];
-        if (getenv("MW2_ANIM_LOG") && i == (int)strtol(getenv("MW2_ANIM_LOG"), NULL, 0)) {   /* TEST hook: one slot's frame */
+        if (mw2_development_env("MW2_ANIM_LOG") && i == (int)strtol(mw2_development_env("MW2_ANIM_LOG"), NULL, 0)) {   /* TEST hook: one slot's frame */
             static int last = -1;
             if (f != last) { last = f; printf("TIANIM t=%.3f slot %#x frame %d of %d rate %d\n", g_sim.now / 1000.0, i, f, c3d_ti_scene.nfr[i], c3d_ti_scene.rate[i]); }
         }
@@ -2681,7 +2684,7 @@ static void scene_anim(glr *r)
         if (g_scene.nfr[i] < 2 || g_scene.rate[i] <= 0 || g_scene.mode[i] == 0) continue;
         const int f = c3d_frame_at(scenery_ticks, g_scene.nfr[i], g_scene.rate[i], g_scene.mode[i]);
         glr_slot_frame(r, i, g_scene.fr[i][f]);
-        if (getenv("MW2_ANIM_LOG") && i == (int)strtol(getenv("MW2_ANIM_LOG"), NULL, 0)) {   /* TEST hook: one slot's frame */
+        if (mw2_development_env("MW2_ANIM_LOG") && i == (int)strtol(mw2_development_env("MW2_ANIM_LOG"), NULL, 0)) {   /* TEST hook: one slot's frame */
             static int last = -1;
             if (f != last) { last = f; printf("ANIM t=%.3f slot %#x frame %d of %d rate %d\n", g_sim.now / 1000.0, i, f, g_scene.nfr[i], g_scene.rate[i]); }
         }
@@ -2734,7 +2737,7 @@ static void camera_modes(glr_view *v, int advancing)
 {
     {   /* TEST ONLY: MW2_TEST_CAMODE=1 starts in the external orbit camera (as C pressed once) */
         static int done;
-        if (!done && getenv("MW2_TEST_CAMODE")) { done = 1; g_camode = atoi(getenv("MW2_TEST_CAMODE")); }
+        if (!done && mw2_development_env("MW2_TEST_CAMODE")) { done = 1; g_camode = atoi(mw2_development_env("MW2_TEST_CAMODE")); }
     }
     if (g_camode == 3) {   /* 0x1002e210: AT the projectile, level, along its course (0x10045b90 -> DAT_1007dc50), zoom 2.0 */
         int k = followed();
@@ -2957,7 +2960,7 @@ static void speech_drain(void)
             return;
         }
         if (g_speech_phase != SPEECH_QUEUED) { speech_pop(); continue; }
-        if (line->name[0] && getenv("MW2_STATE_DUMP"))
+        if (line->name[0] && mw2_development_env("MW2_STATE_DUMP"))
             printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, line->name, line->voice);
         if (!g_sfx || g_voice_off) {
             if (line->text[0]) {
@@ -3016,13 +3019,13 @@ static void on_radio_msg(void *user, const char *sound, const char *text)
         snprintf(line.name, sizeof line.name, "%s", sound);
         const int type = g_ma ? prj_find_type(g_ma, "SNDS") : -1;
         line.voice = type >= 0 ? prj_find_id(g_ma, type, line.name) : -1;
-        if (getenv("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", line.name);
+        if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", line.name);
     }
     if (text && text[0]) {
         const size_t limit = sizeof line.text - 1;
         const size_t len = strlen(text) < limit ? strlen(text) : limit;
         snprintf(line.text, sizeof line.text, "%.*s%s", (int)len, text, len < limit ? "." : "");
-        if (g_sfx && !g_voice_off && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
+        if (g_sfx && !g_voice_off && mw2_development_env("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
     }
     if (line.name[0] || line.text[0]) speech_post(&line);
 }
@@ -3031,7 +3034,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
 {
     speech_line line = {.voice = voice > 0 ? voice : 0, .suffix = suffix > 0 ? suffix : 0,
                         .priority = voice > 0 ? vq_rec(voice, 1) : -1};
-    if (getenv("MW2_STATE_DUMP")) {
+    if (mw2_development_env("MW2_STATE_DUMP")) {
         if (line.suffix) printf("MSGV now=%d voice=%d %s +%d\n", (int)g_sim.now, line.voice, m, line.suffix);
         else printf("MSGV now=%d voice=%d %s\n", (int)g_sim.now, line.voice, m);
     }
@@ -3040,7 +3043,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
     const size_t len = strnlen(m, limit);
     memcpy(line.text, m, len);
     if (len && len < limit && m[len - 1] != '.') line.text[len] = '.';
-    if (g_sfx && !g_voice_off && getenv("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
+    if (g_sfx && !g_voice_off && mw2_development_env("MW2_VOICE_TEXT")) hud_message_ex(line.text, 0x71c, 0x32);
     speech_post(&line);
 }
 /* a message with one voice line (0 = none: a plain acknowledgement, 0x16c ticks at 0x32 - GBL's 0x11020 callers all
@@ -3048,7 +3051,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
 static void hud_message_v(const char *m, int voice)
 {
     if (voice <= 0) {
-        if (getenv("MW2_STATE_DUMP")) printf("MSGV now=%d voice=0 %s\n", (int)g_sim.now, m);   /* TEST hook (tests/sequences) */
+        if (mw2_development_env("MW2_STATE_DUMP")) printf("MSGV now=%d voice=0 %s\n", (int)g_sim.now, m);   /* TEST hook (tests/sequences) */
         hud_message_ex(m, 0x16c, 0x32);
         return;
     }
@@ -3214,7 +3217,7 @@ static void build_pit(void)
         }
         dst = &g_pit[g_pit_n++];
         *dst = *src;
-        if (getenv("MW2_DEBUG_PIT")) fprintf(stderr, "cockpit piece: %s (node %d, eye node %d)\n", src->model_name, src->node, g_pl.eye_node);
+        if (mw2_development_env("MW2_DEBUG_PIT")) fprintf(stderr, "cockpit piece: %s (node %d, eye node %d)\n", src->model_name, src->node, g_pl.eye_node);
         memset(&dst->model, 0, sizeof dst->model);
         dst->model.object_count = 1;
         dst->model.extended = src->model.extended;
@@ -3406,7 +3409,7 @@ static int32_t player_nav_drive(int32_t now, float feet)
         if (g_ap_avoiding) { g_ap_avoiding = 0; g_throttle = g_ap_saved_thr; }
         g_ap_saved_thr = g_throttle;
     }
-    if (getenv("MW2_AP_TRACE")) printf("APTRACE t=%.3f x=%d z=%d hd=%.1f err=%.1f avoid=%d side=%d turn=%.1f thr=%.3f\n",
+    if (mw2_development_env("MW2_AP_TRACE")) printf("APTRACE t=%.3f x=%d z=%d hd=%.1f err=%.1f avoid=%d side=%d turn=%.1f thr=%.3f\n",
                                       now / 182.0, g_pl.origin[0], g_pl.origin[2], (double)g_pl.heading, (double)error / 65536.0,
                                       g_ap_avoiding, g_sim.pav_side, (double)g_ap_turn / 65536.0, (double)g_throttle);
     return g_ap_turn;
@@ -3567,7 +3570,7 @@ static int    g_perf_n;
 static double perf_now(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 static void perf_frame_start(void)
 {
-    if (g_perf < 0) g_perf = getenv("MW2_PERF") ? atoi(getenv("MW2_PERF")) : 0;
+    if (g_perf < 0) g_perf = mw2_development_env("MW2_PERF") ? atoi(mw2_development_env("MW2_PERF")) : 0;
     if (g_perf <= 0) return;
     g_perf_t[4] = perf_now();
 }
@@ -3655,7 +3658,7 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
     uint8_t pal[256][3], tpal[256][3];
     uint32_t *rgba;
     int x, y;
-    if (getenv("MW2_NO_LOADING") || !mission || !mission[0]) return;
+    if (mw2_development_env("MW2_NO_LOADING") || !mission || !mission[0]) return;
     snprintf(brf, sizeof brf, "%.4sBRF2", mission);
     if (prj_read_named(ma, "BWD", brf, &r) == PRJ_OK) {
         bwd_chunk ch[96];
@@ -3799,7 +3802,7 @@ static void range_text(char *out, size_t n, int32_t cm)
         }
         snprintf(out, n, "%lld.%02lldk", v / 100, v % 100);
     } else snprintf(out, n, "%2.2fk", (double)((float)m * 0.001f));
-    if (getenv("MW2_TEST_TARGET_RANGE")) printf("HUDRANGE %d %s\n", cm, out);
+    if (mw2_development_env("MW2_TEST_TARGET_RANGE")) printf("HUDRANGE %d %s\n", cm, out);
 }
 
 /* the target viewer's wireframe (DOS footage: the targeted mech or structure drawn as a blue line model in the box,
@@ -4210,7 +4213,7 @@ static void dos_scene_data(prj_archive *ma, const char *mission)
             }
         bwd_mission_free(&bm);
     }
-    if (getenv("MW2_TEST_TOD_START")) g_dos_t0 = atoi(getenv("MW2_TEST_TOD_START"));   /* TEST ONLY: INIT +8 */
+    if (mw2_development_env("MW2_TEST_TOD_START")) g_dos_t0 = atoi(mw2_development_env("MW2_TEST_TOD_START"));   /* TEST ONLY: INIT +8 */
     {
         prj_record lr;
         int lt = prj_find_type(ma, "LUMA");
@@ -4220,7 +4223,7 @@ static void dos_scene_data(prj_archive *ma, const char *mission)
         }
     }
     g_dos_pal_id = pal_id; g_dos_have_luma = have_luma;
-    if (getenv("MW2_DEBUG_DOS")) fprintf(stderr, "dos: PAL %d, LUMA %d%s, light %.0f %.0f %.0f amb %.0f dir %.0f fog %.0f\n", pal_id, luma_id,
+    if (mw2_development_env("MW2_DEBUG_DOS")) fprintf(stderr, "dos: PAL %d, LUMA %d%s, light %.0f %.0f %.0f amb %.0f dir %.0f fog %.0f\n", pal_id, luma_id,
                                          have_luma ? "" : " (missing)", (double)g_dos_lite[0], (double)g_dos_lite[1], (double)g_dos_lite[2],
                                          (double)g_dos_lite[3], (double)g_dos_lite[4], (double)g_dos_lite[5]);
 }
@@ -4240,8 +4243,8 @@ static void dos_scene(glr *r, prj_archive *ma)
             prj_record_free(&pr);
         }
     }
-    if (getenv("MW2_DEBUG_DOS")) fprintf(stderr, "dos: %d textures\n", g_scene.textures_loaded);
-    if (getenv("MW2_DEBUG_DOS")) { int s2, q; for (s2 = 0; s2 < 20; s2++) if (g_dos_slot_ok[s2]) { fprintf(stderr, "slot %d:", s2); for (q = 0; q < 256; q++) if (s2 != 17 || g_dos_slotpal[s2][q * 3] != 63 || g_dos_slotpal[s2][q * 3 + 1]) fprintf(stderr, " %02x=%d,%d,%d", q, g_dos_slotpal[s2][q * 3], g_dos_slotpal[s2][q * 3 + 1], g_dos_slotpal[s2][q * 3 + 2]); fprintf(stderr, "\n"); } }
+    if (mw2_development_env("MW2_DEBUG_DOS")) fprintf(stderr, "dos: %d textures\n", g_scene.textures_loaded);
+    if (mw2_development_env("MW2_DEBUG_DOS")) { int s2, q; for (s2 = 0; s2 < 20; s2++) if (g_dos_slot_ok[s2]) { fprintf(stderr, "slot %d:", s2); for (q = 0; q < 256; q++) if (s2 != 17 || g_dos_slotpal[s2][q * 3] != 63 || g_dos_slotpal[s2][q * 3 + 1]) fprintf(stderr, " %02x=%d,%d,%d", q, g_dos_slotpal[s2][q * 3], g_dos_slotpal[s2][q * 3 + 1], g_dos_slotpal[s2][q * 3 + 2]); fprintf(stderr, "\n"); } }
     glr_set_dos(r, (const uint8_t (*)[3])g_scene.palette, g_dos_have_luma ? g_dos_luma : NULL);
 }
 
@@ -4338,7 +4341,7 @@ static void hud_mission_palette(prj_archive *ma, const char *mission)
             }
         bwd_mission_free(&bm);
     }
-    if (getenv("MW2_TEST_TOD_START")) t0 = atoi(getenv("MW2_TEST_TOD_START"));   /* TEST ONLY: INIT +8 */
+    if (mw2_development_env("MW2_TEST_TOD_START")) t0 = atoi(mw2_development_env("MW2_TEST_TOD_START"));   /* TEST ONLY: INIT +8 */
     g_tod_day = day;
     g_tod_start = t0;
     if (day > 0) {   /* the time of day at the start (0x10007900: (ticks / 0xb5 + start) % day; hour = day / 24) */
@@ -4349,7 +4352,7 @@ static void hud_mission_palette(prj_archive *ma, const char *mission)
     g_hud_slot = -1;
     if (g_pal_slot_ok[slot]) hud_slot(slot);
     else for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
-    if (getenv("MW2_DEBUG_HUDPAL")) fprintf(stderr, "hud palette: %s slot %d (%s) start %d day %d plnt52 %d\n", name, slot, g_pal_slot_ok[slot] ? "PALG" : "COCKPIT", g_tod_start, day, g_plnt52);
+    if (mw2_development_env("MW2_DEBUG_HUDPAL")) fprintf(stderr, "hud palette: %s slot %d (%s) start %d day %d plnt52 %d\n", name, slot, g_pal_slot_ok[slot] ? "PALG" : "COCKPIT", g_tod_start, day, g_plnt52);
 }
 
 /* the panel (0x10065cb0 -> 0x10065df0), laid out by 0x10065580 from the menu record: rect -> pixels (0x10005b70: fraction
@@ -4394,7 +4397,7 @@ static void cc_draw(void)
         if (r[q].val[0]) hud_text(g_hud, vx, y, r[q].val, col);
     }
     (void)num;
-    if (getenv("MW2_CC_TRACE")) fprintf(stderr, "cc layout: title %.1f,%.1f rows %.1f,%.1f pitch %.2f value x %.1f\n", tx, ty, nx, iy * uy, pitch * uy, vx);
+    if (mw2_development_env("MW2_CC_TRACE")) fprintf(stderr, "cc layout: title %.1f,%.1f rows %.1f,%.1f pitch %.2f value x %.1f\n", tx, ty, nx, iy * uy, pitch * uy, vx);
 }
 
 /* ---- the in-game MAIN MENU (GAMEKEY.MAP MAIN_MENU, Esc). The 3D editions' menu system (MW2.DLL 0x10065xxx): menu 4,
@@ -4456,7 +4459,7 @@ static void hud_message_v(const char *m, int voice);
 static int player_self_destruct(void)
 {
     const combat_unit *pu2 = &g_sim.player_unit;
-    if (pu2->destroyed || pu2->shutdown || (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP"))) return 0;
+    if (pu2->destroyed || pu2->shutdown || (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) return 0;
     hud_message_v("Self-destruct sequence initiated", 16);   /* message 4 */
     player_eject(0); g_sim.player_unit.down_in_update = 1;   /* DOS: at once, inside the unit's update (its case 4 at once: msim on_player_down) */
     return 1;
@@ -4641,7 +4644,7 @@ static void mm_activate(int k)
         g_mm_stack[g_mm_depth++] = sub; g_mm_sel = 0;
         while (g_mm_sel < MM_PAGE[sub].n && MM_PAGE[sub].it[g_mm_sel].type == MI_LABEL) g_mm_sel++;
         mm_load_page(sub);
-        if (g_sfx) { float L[3], yaw; snd_listener(L, &yaw); sfx_play_at3(g_sfx, 0xe1, 0, 0, 0, yaw, 0); }   /* see mm_key */
+        if (g_sfx) { float L[3], yaw; snd_listener(L, &yaw); sfx_play_menu(g_sfx, 0xe1, yaw); }   /* see mm_key */
     } else if (it->type == MI_ACCEPT) { mm_commit_page(pg); mm_pop(); }
     else if (it->type == MI_CONFIRM) {
         mm_close_all();
@@ -4677,7 +4680,7 @@ static void mm_key(SDL_Keycode k, Uint16 mod)
      * zero vector, not halved (edx 0): level 100 (0.8), the pan by the camera's yaw against the zero vector's 45 degrees
      * (sfx_pos_pan). DOSBox YELLSCN1 (heading 158): MECGCLX1 / MECMENU1 L 0.790 / 0.794, R 0.197 / 0.200 (pan 111);
      * the view glanced right (yaw ~215): L 0.72 R 0.59 */
-    if (g_mm_depth && g_mm_sel != prev && g_mm_stack[g_mm_depth - 1] == pg && g_sfx) { float L[3], yaw; snd_listener(L, &yaw); sfx_play_at3(g_sfx, 0xdb, 0, 0, 0, yaw, 0); }
+    if (g_mm_depth && g_mm_sel != prev && g_mm_stack[g_mm_depth - 1] == pg && g_sfx) { float L[3], yaw; snd_listener(L, &yaw); sfx_play_menu(g_sfx, 0xdb, yaw); }
 }
 static void mm_draw(void)
 {
@@ -4740,7 +4743,7 @@ static void load_view_far(prj_archive *ma, const char *scene)
                 g_view_far = (float)(int32_t)(ch->data[4] | ch->data[5] << 8 | ch->data[6] << 16 | (uint32_t)ch->data[7] << 24);
         }
     bwd_mission_free(&bm);
-    if (getenv("MW2_NO_FAR_CULL")) g_view_far = 0;   /* comparison shots */
+    if (mw2_development_env("MW2_NO_FAR_CULL")) g_view_far = 0;   /* comparison shots */
 }
 
 /* the Titanium SKYGND.PAR (TITANIUM's sky file, ENHANCED's fog): the look's (MW2_SKYGND / MW2_SKYGND_FOG), else the game
@@ -4826,7 +4829,7 @@ static void vision_toggle(int mode, int from_menu)
      * The Systems menu (0x19d8b) can engage it throughout startup. */
     if (dos && mode == VISION_ENHANCE && !active && !from_menu &&
         (g_sim.player_unit.destroyed ||
-         (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")))) {
+         (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")))) {
         g_cheat_xray = 0;
         return;
     }
@@ -4872,7 +4875,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                     actor->mech.parts[q].no_insignia = 1;
             }
         }
-        if (getenv("MW2_LIST_ACTORS")) {   /* TEST ONLY: "actor <k> <group> <skeleton> flags <GPS +0x1a> at <x> <z>" */
+        if (mw2_development_env("MW2_LIST_ACTORS")) {   /* TEST ONLY: "actor <k> <group> <skeleton> flags <GPS +0x1a> at <x> <z>" */
             int k;
             for (k = 0; k < g_actor_count; k++) printf("actor %d %s %s flags %#x at %d %d\n", k, g_actors[k].group, g_actors[k].skel, g_actors[k].unit_flags, g_actors[k].mech.origin[0], g_actors[k].mech.origin[2]);
         }
@@ -4890,7 +4893,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
         g_nav_sel = -1;
         memset(g_nav_seen, 0, sizeof g_nav_seen);
-        const char *seen = getenv("MW2_TEST_NAVSEEN");
+        const char *seen = mw2_development_env("MW2_TEST_NAVSEEN");
         while (seen && *seen) {   /* TEST ONLY: navs already visited */
             const int nav = atoi(seen);
             if (nav >= 0 && nav < g_sim.nav_count && nav < 256) {
@@ -4904,14 +4907,14 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         if (g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* with the drop screen: when it fades (main loop) */
         g_sim.log = sim_log;
         g_sim.on_message = cc_message;                 /* lancemate acknowledgements on the message bar, with voice */
-        if (getenv("MW2_CC_PAGE")) g_cc_page = atoi(getenv("MW2_CC_PAGE"));   /* tests: open a COMMAND COMPUTER page */
+        if (mw2_development_env("MW2_CC_PAGE")) g_cc_page = atoi(mw2_development_env("MW2_CC_PAGE"));   /* tests: open a COMMAND COMPUTER page */
         g_sim.on_shot = on_shot;
         g_sim.on_effect = on_effect;
         g_sim.on_sound = on_sound;
         g_sim.on_player_down = on_player_down;
         g_sim.player_unit.on_display_hit = on_display_hit;
         g_sim.on_radio_msg = on_radio_msg;
-        g_sim.debug_invulnerable = getenv("MW2_DEBUG_INVULN") != NULL;   /* tests: the player survives */
+        g_sim.debug_invulnerable = mw2_development_env("MW2_DEBUG_INVULN") != NULL;   /* tests: the player survives */
         memset(&g_fxw, 0, sizeof g_fxw);
         g_pool_n = fx_pool_records(ma, scene, g_pool_names, 8);   /* the mission's projectile / effect pool records */
         {   /* a later mission: its own effect pool (the sim's effects come with their slot in it, msim fx_start) */
@@ -4922,19 +4925,19 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         if (!g_fx_ok) {
             g_fx_ok = fx_load_scene(ma, &g_fxd, scene) == 0;
             g_fx_ta = ta; g_fx_da = ma; g_fx_ati = ati;   /* before the dump: it loads frames */
-            if (g_fx_ok && getenv("MW2_DUMP_FXTEX")) {   /* tests: list effect texture slots and dump the first frame of some */
+            if (g_fx_ok && mw2_development_env("MW2_DUMP_FXTEX")) {   /* tests: list effect texture slots and dump the first frame of some */
                 int q;
                 for (q = 0; q < 512; q++) if (g_fxd.tex[q].frames > 0) {
                     texture *t0 = fx_texture(g_fxd.tex[q].cel[0]);
                     fprintf(stderr, "fxtex %03x frames %d rate %d %dx%d\n", q, g_fxd.tex[q].frames, g_fxd.tex[q].rate, t0 ? t0->w : 0, t0 ? t0->h : 0);
-                    if (t0) { char pn[64]; FILE *tf; int i3; snprintf(pn, sizeof pn, "%s/fxtex_%03x.ppm", getenv("MW2_DUMP_FXTEX"), q); tf = fopen(pn, "wb"); fprintf(tf, "P6 %d %d 255\n", t0->w, t0->h); for (i3 = 0; i3 < t0->w * t0->h; i3++) { const unsigned char *px = (const unsigned char *)t0->rgba + i3 * 4; fputc(px[3] < 128 ? 255 : px[0], tf); fputc(px[3] < 128 ? 0 : px[1], tf); fputc(px[3] < 128 ? 255 : px[2], tf); } fclose(tf); }
+                    if (t0) { char pn[64]; FILE *tf; int i3; snprintf(pn, sizeof pn, "%s/fxtex_%03x.ppm", mw2_development_env("MW2_DUMP_FXTEX"), q); tf = fopen(pn, "wb"); fprintf(tf, "P6 %d %d 255\n", t0->w, t0->h); for (i3 = 0; i3 < t0->w * t0->h; i3++) { const unsigned char *px = (const unsigned char *)t0->rgba + i3 * 4; fputc(px[3] < 128 ? 255 : px[0], tf); fputc(px[3] < 128 ? 0 : px[1], tf); fputc(px[3] < 128 ? 255 : px[2], tf); } fclose(tf); }
                 }
             }
             g_fx_ta = ta; g_fx_da = ma; g_fx_ati = ati;
         }
         g_sim.player_unit.hold_fire_above = 0;     /* a human pilot fires as they choose */
         g_sim.player_unit.human = 1;               /* edge-triggered fire, no range check (0x100437a0) */
-        if (getenv("MW2_HUD_TEST")) {             /* debug: show the damage colours */
+        if (mw2_development_env("MW2_HUD_TEST")) {             /* debug: show the damage colours */
             g_sim.player_unit.armor[MEK_RA] = 0;
             g_sim.player_unit.armor[MEK_LT] /= 2;
             g_sim.player_unit.loc_gone[MEK_LL] = 1; g_sim.player_unit.internal[MEK_LL] = 0; g_sim.player_unit.armor[MEK_LL] = 0;
@@ -4944,26 +4947,26 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         int lod_keep = mech3d_lod, pl_loaded;
         mech3d_lod = 0;   /* the player's own mech (the cockpit) always at full detail */
         pl_loaded = g_sim_ok && mech3d_load(ma, g_sim.player_skel, 0, &g_pl) == 0;
-        if (pl_loaded && getenv("MW2_FLY_DUMP")) { int l, q; for (l = 1; l <= 8; l++) { fprintf(stderr, "loc %d:", l); for (q = 0; q < g_pl.part_count; q++) if (mech3d_fly_loc(&g_pl, q, 1u << l)) fprintf(stderr, " %s(%d)", g_pl.parts[q].model_name, g_pl.parts[q].group); fprintf(stderr, "\n"); } }   /* TEST ONLY */
+        if (pl_loaded && mw2_development_env("MW2_FLY_DUMP")) { int l, q; for (l = 1; l <= 8; l++) { fprintf(stderr, "loc %d:", l); for (q = 0; q < g_pl.part_count; q++) if (mech3d_fly_loc(&g_pl, q, 1u << l)) fprintf(stderr, " %s(%d)", g_pl.parts[q].model_name, g_pl.parts[q].group); fprintf(stderr, "\n"); } }   /* TEST ONLY */
         if (g_plpit_ok) { mech3d_free(&g_plpit); g_plpit_ok = 0; }
         /* the cockpit view (engine 0x100267d0: in the cockpit the player's object takes level of detail 4, the
          * record's fifth representation - KF5_HEAD, the upper legs and arms - drawn like any object from the eye) */
         if (pl_loaded) g_plpit_ok = mech3d_load(ma, g_sim.player_skel, 4, &g_plpit) == 0 && g_plpit.part_count > 0;
-        if (g_plpit_ok && !getenv("MW2_PIT_OWN_SKEL")) mech3d_use_skeleton(&g_plpit, &g_pl);   /* the engine's single skeleton (mech3d.c) */
-        if (getenv("MW2_DEBUG_PIT")) fprintf(stderr, "cockpit repr 4: %d (%d parts, repr_count %d)\n", g_plpit_ok, g_plpit.part_count, g_pl.repr_count);
-        if (getenv("MW2_DEBUG_PIT") && g_plpit_ok) { int q, k; for (q = 0; q < g_plpit.part_count; q++) fprintf(stderr, "pit part %d %s node %d group %d\n", q, g_plpit.parts[q].model_name, g_plpit.parts[q].node, g_plpit.parts[q].group); for (k = 0; k < g_plpit.skel_count; k++) fprintf(stderr, "skel %d idx %d parent %d off %d %d %d%s%s\n", k, g_plpit.skel_index[k], g_plpit.skel_parent[k], g_plpit.skel_offset[k][0], g_plpit.skel_offset[k][1], g_plpit.skel_offset[k][2], g_plpit.skel_index[k] == g_plpit.twist_node ? " TWIST" : "", g_plpit.skel_index[k] == g_plpit.eye_node ? " EYE" : ""); }
+        if (g_plpit_ok && !mw2_development_env("MW2_PIT_OWN_SKEL")) mech3d_use_skeleton(&g_plpit, &g_pl);   /* the engine's single skeleton (mech3d.c) */
+        if (mw2_development_env("MW2_DEBUG_PIT")) fprintf(stderr, "cockpit repr 4: %d (%d parts, repr_count %d)\n", g_plpit_ok, g_plpit.part_count, g_pl.repr_count);
+        if (mw2_development_env("MW2_DEBUG_PIT") && g_plpit_ok) { int q, k; for (q = 0; q < g_plpit.part_count; q++) fprintf(stderr, "pit part %d %s node %d group %d\n", q, g_plpit.parts[q].model_name, g_plpit.parts[q].node, g_plpit.parts[q].group); for (k = 0; k < g_plpit.skel_count; k++) fprintf(stderr, "skel %d idx %d parent %d off %d %d %d%s%s\n", k, g_plpit.skel_index[k], g_plpit.skel_parent[k], g_plpit.skel_offset[k][0], g_plpit.skel_offset[k][1], g_plpit.skel_offset[k][2], g_plpit.skel_index[k] == g_plpit.twist_node ? " TWIST" : "", g_plpit.skel_index[k] == g_plpit.eye_node ? " EYE" : ""); }
         mech3d_lod = lod_keep;
         if (pl_loaded) {   /* the player's mech (USERSTAR.BWD) */
             float kps;
             int first = 0, cnt = 12;
             g_pl_ok = 1;
             g_frame_mech++;
-            if (getenv("MW2_START")) {   /* debug: start the player at "x,z" (or "x,z,y": the feet's height too) */
+            if (mw2_development_env("MW2_START")) {   /* debug: start the player at "x,z" (or "x,z,y": the feet's height too) */
                 float sx0 = 0, sz0 = 0, sy0 = 0;
-                int nst = sscanf(getenv("MW2_START"), "%f,%f,%f", &sx0, &sz0, &sy0);
+                int nst = sscanf(mw2_development_env("MW2_START"), "%f,%f,%f", &sx0, &sz0, &sy0);
                 if (nst >= 2) { g_sim.player[0] = sx0; g_sim.player[2] = sz0; }
                 if (nst == 3) { g_sim.player_unit.y = sy0; g_sim.player_unit.vy = 0; }
-                if (getenv("MW2_START_HEADING")) g_sim.player_heading = (float)atof(getenv("MW2_START_HEADING"));   /* debug */
+                if (mw2_development_env("MW2_START_HEADING")) g_sim.player_heading = (float)atof(mw2_development_env("MW2_START_HEADING"));   /* debug */
             }
             g_pl.origin[0] = (int32_t)g_sim.player[0]; g_pl.origin[2] = (int32_t)g_sim.player[2];
             g_pl.heading = remainderf(g_sim.player_heading, 360.0f);
@@ -4978,7 +4981,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
             g_fire_was = 0;
             g_pow_last = -1;   /* the start-up animation from the mission's tick 0 */
             g_sel_weapon = g_sim_ok && g_sim.player_unit.weapon_count > 0 ? weapon_next(&g_sim.player_unit, -1, UINT32_MAX) : 0;   /* the panel's first (top left) */
-            if (getenv("MW2_WEAPON_ORDER") && g_sim_ok) {   /* tests: the selector's order, with each weapon's panel window */
+            if (mw2_development_env("MW2_WEAPON_ORDER") && g_sim_ok) {   /* tests: the selector's order, with each weapon's panel window */
                 int q, w = g_sel_weapon;
                 for (q = 0; q < g_sim.player_unit.weapon_count; q++) { printf("weapon %d %s window %d\n", w, sim_weapon_name(g_sim.player_unit.weapons[w].weapon), weapon_window(&g_sim.player_unit, w)); w = weapon_next(&g_sim.player_unit, w, UINT32_MAX); }
             }
@@ -5001,11 +5004,11 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                 char dmg[16];
                 if (!g_hud) g_hud = hud_create(ma);
                 hud_mission_palette(ma, mission);   /* the mission's palette for the HUD (0x10260324, see there) */
-                glr_set_damage_shade(r, getenv("MW2_TEST_DSIGN") ? atoi(getenv("MW2_TEST_DSIGN")) : g_plnt52);  /* PLNT +52 (0x1003ded8 -> DAT_1024e428, 0x1002bf85); TEST ONLY override */
+                glr_set_damage_shade(r, mw2_development_env("MW2_TEST_DSIGN") ? atoi(mw2_development_env("MW2_TEST_DSIGN")) : g_plnt52);  /* PLNT +52 (0x1003ded8 -> DAT_1024e428, 0x1002bf85); TEST ONLY override */
                 g_hud_s = g_render_w == 320 ? 0.5f : 1.0f;
                 g_hud_sfx = g_render_w == 320 ? "" : g_render_w == 640 ? "6" : g_render_w == 1024 ? "K" :
                             abs(1024 - g_win_cols) + abs(768 - g_win_lines) < abs(640 - g_win_cols) + abs(480 - g_win_lines) ? "K" : "6";
-                if (getenv("MW2_DEBUG_HUDPAL")) fprintf(stderr, "hud set: '%s' for %dx%d\n", g_hud_sfx, g_win_cols, g_win_lines);
+                if (mw2_development_env("MW2_DEBUG_HUDPAL")) fprintf(stderr, "hud set: '%s' for %dx%d\n", g_hud_sfx, g_win_cols, g_win_lines);
                 if (g_hud) {
                     hud_sprite_free(&g_hs_compass); hud_sprite_free(&g_hs_reticle); hud_sprite_free(&g_hs_damage);
                     hud_sprite_load(g_hud, ma, HN("COMPASS"), 0, &g_hs_compass);
@@ -5164,9 +5167,9 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_view->dos_tc = g_dos_tc;
         if (g_dos_tc) enhanced_fog(mission, g_view);
     }
-    if (getenv("MW2_DUMP_PAL")) { int q; for (q = 0; q < 256; q++) fprintf(stderr, "pal %02x: %d %d %d\n", q, g_scene.palette[q][0], g_scene.palette[q][1], g_scene.palette[q][2]); }
-    if (getenv("MW2_DUMP_SLOTS")) {   /* tests: write the listed texture slots as PPM */
-        const char *q = getenv("MW2_DUMP_SLOTS");
+    if (mw2_development_env("MW2_DUMP_PAL")) { int q; for (q = 0; q < 256; q++) fprintf(stderr, "pal %02x: %d %d %d\n", q, g_scene.palette[q][0], g_scene.palette[q][1], g_scene.palette[q][2]); }
+    if (mw2_development_env("MW2_DUMP_SLOTS")) {   /* tests: write the listed texture slots as PPM */
+        const char *q = mw2_development_env("MW2_DUMP_SLOTS");
         while (*q) {
             int sl = (int)strtol(q, (char **)&q, 16);
             if (sl >= 0 && sl < 256 && g_scene.slot[sl]) {
@@ -5227,7 +5230,7 @@ static void edition_look(glr_view *v)
     /* the 3D editions' laser bolts by default (user choice); MW2_DOS_LASERS=1: glowing balls (a port option). The DOS
      * edition draws its own LASER1-3 objects (DOS MW2_SHT1: scale 3, 3, 12; Gouraud vertices a 33 / 37, 13 / 15, 45 / 47 -
      * all under 48, so drawn as those palette indices unscaled, 0x3bb80) like any object */
-    g_dos_lasers = getenv("MW2_DOS_LASERS") != NULL;
+    g_dos_lasers = mw2_development_env("MW2_DOS_LASERS") != NULL;
     /* the DOS look: texel indices, point sampled (glr forces it). TITANIUM (the Direct3D plugin dx5draw.dll, GBL's only
      * Titanium renderer): D3DRENDERSTATE_TEXTUREMAG / MIN = D3DFILTER_LINEAR, no mipmaps (dx5draw 0x100034a0,
      * 0x100056ae; see agents/M/M_notes.md) */
@@ -5321,7 +5324,7 @@ static int look_rebuild(glr **pr, glr_view *v, prj_archive *ma, int look, const 
     g_ta = g_fx_ta = nta; g_fx_ati = ati; g_fx_da = ma;
     g_tex_kind = ati;
     g_drop_dos = ati == 3;
-    g_dos_tc = look == PORTCFG_GBL_ENHANCED && !getenv("MW2_TEST_NO_TC");
+    g_dos_tc = look == PORTCFG_GBL_ENHANCED && !mw2_development_env("MW2_TEST_NO_TC");
     if (ati == 5) { setenv("MW2_SKYGND", tsky, 1); unsetenv("MW2_SKYGND_FOG"); }
     else {
         unsetenv("MW2_SKYGND");
@@ -5352,7 +5355,7 @@ static int look_rebuild(glr **pr, glr_view *v, prj_archive *ma, int look, const 
     }
     /* the drawing side again, as the load makes it */
     hud_mission_palette(ma, mission);   /* (the 3D looks' start time of day differs: tod3d_start) */
-    glr_set_damage_shade(r, getenv("MW2_TEST_DSIGN") ? atoi(getenv("MW2_TEST_DSIGN")) : g_plnt52);
+    glr_set_damage_shade(r, mw2_development_env("MW2_TEST_DSIGN") ? atoi(mw2_development_env("MW2_TEST_DSIGN")) : g_plnt52);
     look_scene(r, &g_mech, ma, nta, ati, MECHS[0], mission, g_camo, g_clan);
     if (ati == 3) {
         if (g_dos_tod_have) dos_apply_palette(r, g_dos_cur);   /* the time of day as it stands */
@@ -5483,7 +5486,7 @@ static int pl_move_tests(void)
 {
     if (!g_sim_ok || g_sim.player_unit.destroyed) return 1;   /* state 4: tested */
     if (g_sim.player_unit.shutdown) return 0;                 /* state 3 */
-    return !(g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP"));   /* states 0 / 1 */
+    return !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"));   /* states 0 / 1 */
 }
 static int pl_move(float dt, float top, float previous_heading, int whole_frame)
 {
@@ -5689,7 +5692,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                                             (cosf(h) * g_pl_speed - sinf(h) * across) / 182.0f);
             float x0 = (float)g_pl.origin[0] + (touched ? g_pl_frac[0] : fx), z0 = (float)g_pl.origin[2] + (touched ? g_pl_frac[1] : fz), bx = nx, bz = nz;
             int imp;
-            if (getenv("MW2_WALK_TRACE")) { static int32_t wtl = -1000; if (g_sim.now - wtl >= 500) { wtl = g_sim.now; wt_block((float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz); } }   /* TEST ONLY */
+            if (mw2_development_env("MW2_WALK_TRACE")) { static int32_t wtl = -1000; if (g_sim.now - wtl >= 500) { wtl = g_sim.now; wt_block((float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz); } }   /* TEST ONLY */
             imp = msim_world_impact3(&g_sim, x0, z0, &bx, &bz, g_sim.player_unit.y + g_pl_dy_done, &dyi, g_sim.player_centre_h,
                                      g_sim.player_radius, g_pl.heading, &g_pl_speed, &g_pl_across, &vyi);
             if (dy_sub != 0.0f || dyi != 0.0f || vyi != 0.0f) {
@@ -5949,7 +5952,7 @@ static SDL_Keycode test_keycode(const char *kn, int *mods)
 static const Uint8 *test_ks(void)
 {
     static Uint8 ks[SDL_SCANCODE_COUNT];
-    const char *q = getenv("MW2_HOLD");
+    const char *q = mw2_development_env("MW2_HOLD");
     int n = 0;
     const Uint8 *real = (const Uint8 *)SDL_GetKeyboardState(&n);   /* (bool: one byte, 0 / 1) */
     if (!q || !g_auto_on) return real;
@@ -5975,7 +5978,7 @@ static const Uint8 *test_ks(void)
 /* "t:a:b:c,..." entries whose time has come, once each (up to 32 per variable): calls fn with the numbers after t */
 static void test_timed(const char *var, int *done, void (*fn)(const char *rest))
 {
-    const char *q = getenv(var);
+    const char *q = mw2_development_env(var);
     int idx = 0;
     while (q && *q && idx < 32) {
         float t = (float)atof(q);
@@ -6107,7 +6110,7 @@ static void test_dump(const char *tag)
 {
     const combat_unit *pu = &g_sim.player_unit;
     int i, gone = 0, dead = 0, armed = 0, intact = 0;
-    if (!getenv("MW2_STATE_DUMP") || !g_sim_ok) return;
+    if (!mw2_development_env("MW2_STATE_DUMP") || !g_sim_ok) return;
     for (i = 0; i < 8; i++) gone |= (pu->loc_gone[i] != 0) << i;
     for (i = 0; i < g_actor_count; i++) if (g_sim.armed[i]) { armed++; dead += g_sim.units[i].destroyed != 0; intact += g_sim.units[i].intact_out != 0; }
     printf("STATE %s t=%.2f now=%d pow=%d shut=%d pend=%d ovr=%d manual=%d dead=%d heat=%.1f kmh=%.1f heading=%.1f twist=%.1f "
@@ -6171,15 +6174,15 @@ static void test_dump(const char *tag)
         }
         printf(" poff=%.2f poff_tr=%d pseq=%d", (double)om, qm, g_pl_ap.cur);
     }
-    if (getenv("MW2_WATCH_ACTOR") && g_sim_ok && g_sim.anim_pl) {   /* TEST ONLY: an actor's walk animation (idle_mech_rests) */
-        int wa = atoi(getenv("MW2_WATCH_ACTOR"));
+    if (mw2_development_env("MW2_WATCH_ACTOR") && g_sim_ok && g_sim.anim_pl) {   /* TEST ONLY: an actor's walk animation (idle_mech_rests) */
+        int wa = atoi(mw2_development_env("MW2_WATCH_ACTOR"));
         if (wa >= 0 && wa < g_actor_count)
             printf(" w_key=%.3f w_seq=%d w_on=%d w_thr=%.3f w_x=%d w_z=%d w_hd=%.1f w_st=%d", (double)g_actors[wa].t, g_sim.anim_pl[wa].cur, g_sim.anim_pl[wa].on,
                    (double)(g_sim.minds ? g_sim.minds[wa].thr_servo : 0.0f), g_actors[wa].mech.origin[0], g_actors[wa].mech.origin[2],
                    (double)g_actors[wa].mech.heading, g_sim.minds ? g_sim.minds[wa].state : -1);
     }
-    if (getenv("MW2_KILL_ACTOR")) {
-        int ka = atoi(getenv("MW2_KILL_ACTOR"));
+    if (mw2_development_env("MW2_KILL_ACTOR")) {
+        int ka = atoi(mw2_development_env("MW2_KILL_ACTOR"));
         if (ka >= 0 && ka < g_actor_count)
             printf(" k_key=%.3f k_dead=%d k_gone=0x%02x", (double)g_actors[ka].t, g_sim.units[ka].destroyed,
                    (g_sim.units[ka].loc_gone[0] != 0) | (g_sim.units[ka].loc_gone[2] != 0) << 2);
@@ -6224,8 +6227,8 @@ static void test_simhash(void)
 {
     uint64_t h = 0xcbf29ce484222325ull;
     int k;
-    if (!getenv("MW2_TEST_SIMHASH") || !g_sim_ok) return;
-    const int dbg = atoi(getenv("MW2_TEST_SIMHASH")) == 2;
+    if (!mw2_development_env("MW2_TEST_SIMHASH") || !g_sim_ok) return;
+    const int dbg = atoi(mw2_development_env("MW2_TEST_SIMHASH")) == 2;
 #define SHN(p, n) do { h = sh_fnv(h, p, n); if (dbg) printf("SHC %s %016llx\n", #p, (unsigned long long)h); } while (0)
 #define SH(x) SHN(&(x), sizeof (x))
     const size_t display_callback = offsetof(combat_unit, on_display_hit);
@@ -6270,7 +6273,7 @@ static void test_lookswitch_report(int look)
 {
     long c[3];
     long heap = -1;
-    if (!getenv("MW2_TEST_SIMHASH")) return;
+    if (!mw2_development_env("MW2_TEST_SIMHASH")) return;
     rb_test_counts(c);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
     { struct mallinfo2 mi = mallinfo2(); heap = (long)mi.uordblks; }
@@ -6293,7 +6296,7 @@ static void test_frame(int w, int h)
     test_simhash();
     static int d_phit, d_heat, d_thing, d_bld, d_shot, dump_idx, d_node;
     static float next_every = -1;
-    const char *sd = getenv("MW2_STATE_DUMP"), *sh = getenv("MW2_SHOT");
+    const char *sd = mw2_development_env("MW2_STATE_DUMP"), *sh = mw2_development_env("MW2_SHOT");
     if (!g_auto_on || !g_sim_ok || !g_world) return;
     {
         static int prev[COMBAT_MAX_WEAPONS];
@@ -6304,7 +6307,7 @@ static void test_frame(int w, int h)
             prev[i] = st;
         }
     }
-    if (getenv("MW2_TEST_BLD_LIST")) {   /* the structures: index, hit points, type, name, position */
+    if (mw2_development_env("MW2_TEST_BLD_LIST")) {   /* the structures: index, hit points, type, name, position */
         static int listed;
         int b;
         for (b = 0; !listed && b < g_sim.bld_count; b++)
@@ -6320,9 +6323,9 @@ static void test_frame(int w, int h)
     { static int d_fireline; test_timed("MW2_TEST_FIRELINE", &d_fireline, test_fireline); }
     { static int d_watch; test_timed("MW2_TEST_WATCH", &d_watch, test_watch); }
     { static int d_parmor; test_timed("MW2_TEST_PARMOR", &d_parmor, test_parmor); }
-    if (getenv("MW2_TEST_WHEAT")) {   /* TEST ONLY */
+    if (mw2_development_env("MW2_TEST_WHEAT")) {   /* TEST ONLY */
         int w = -1; float hh = 0;
-        if (sscanf(getenv("MW2_TEST_WHEAT"), "%d:%f", &w, &hh) == 2 && w >= 0 && w < 64) combat_test_wheat[w] = hh;
+        if (sscanf(mw2_development_env("MW2_TEST_WHEAT"), "%d:%f", &w, &hh) == 2 && w >= 0 && w < 64) combat_test_wheat[w] = hh;
     }
     if (test_heat_next >= 0) { g_sim.player_unit.heat = g_sim.player_unit.heat_mark = test_heat_next; test_heat_next = -1; }
     test_timed("MW2_TEST_HEAT", &d_heat, test_heat);
@@ -6421,7 +6424,7 @@ static void syskeys_update(int want)
     if (!registered) { atexit(syskeys_restore); registered = 1; }   /* any exit gives them back */
     syskeys_apply(want);
     g_syskeys_off = want;
-    if (getenv("MW2_STATE_DUMP")) printf("SYSKEYS now=%d %s text=%d\n", (int)g_sim.now, want ? "off" : "on", (int)SDL_TextInputActive(SDL_GetKeyboardFocus()));   /* TEST hook */
+    if (mw2_development_env("MW2_STATE_DUMP")) printf("SYSKEYS now=%d %s text=%d\n", (int)g_sim.now, want ? "off" : "on", (int)SDL_TextInputActive(SDL_GetKeyboardFocus()));   /* TEST hook */
 }
 
 /* the DOS look's radar (MW2.EXE 0x11950 -> 0x12c20): a view looking straight down from above the player's eye object (x,
@@ -6577,7 +6580,7 @@ int main(int argc, char **argv)
     g_drop_dos = ati == 3;
     g_tex_kind = ati;
     g_sim_kind = 3;   /* the DOS game decides all behaviour: every look simulates with the DOS renderer's placement and levels */
-    if (getenv("MW2_TEST_SIM_LOOK")) g_sim_kind = strcmp(getenv("MW2_TEST_SIM_LOOK"), "titanium") == 0 ? 5 : 3;   /* TEST ONLY */
+    if (mw2_development_env("MW2_TEST_SIM_LOOK")) g_sim_kind = strcmp(mw2_development_env("MW2_TEST_SIM_LOOK"), "titanium") == 0 ? 5 : 3;   /* TEST ONLY */
     mech3d_dos_hips = g_sim_kind == 3;   /* the DOS edition's unit placement (the DOS and ENHANCED looks: GBL's DOS renderer) -
                                           * the simulation's, kept through a look switch (g_sim_kind) */
 
@@ -6590,9 +6593,9 @@ int main(int argc, char **argv)
         char gerr[512];
         SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
         const char *drv = getenv("SDL_VIDEODRIVER");
-        int test = getenv("MW2_SIZE") || (drv && strcmp(drv, "offscreen") == 0) || getenv("MW2_AUTOPILOT");
+        int test = mw2_development_env("MW2_SIZE") || (drv && strcmp(drv, "offscreen") == 0) || mw2_development_env("MW2_AUTOPILOT");
         portcfg_load(getenv("MW2_INSTALL_DIR"), &pc);
-        if (getenv("MW2_SIZE")) sscanf(getenv("MW2_SIZE"), "%dx%d", &ww, &wh);   /* e.g. 1024x768 to compare with DOS */
+        if (mw2_development_env("MW2_SIZE")) sscanf(mw2_development_env("MW2_SIZE"), "%dx%d", &ww, &wh);   /* e.g. 1024x768 to compare with DOS */
         if (!test) {
             const SDL_DisplayMode *dm = pc.mode == 0 ? SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()) : NULL;
             if (dm) { ww = dm->w; wh = dm->h; flags |= SDL_WINDOW_FULLSCREEN; }   /* no mode set: the desktop's (SDL2's FULLSCREEN_DESKTOP) */
@@ -6601,8 +6604,8 @@ int main(int argc, char **argv)
         g_win_w = ww; g_win_h = wh;
         aa = pc.aa;
         g_render_w = pc.render_w; g_render_h = pc.render_h;
-        g_cockpit_frame = getenv("MW2_COCKPIT_FRAME") ? atoi(getenv("MW2_COCKPIT_FRAME")) : 0;   /* 0: the engine's (repr 4), -1: none, 1: the old attempt */
-        if (getenv("MW2_RENDER")) { g_render_w = g_render_h = 0; sscanf(getenv("MW2_RENDER"), "%dx%d", &g_render_w, &g_render_h); }   /* tests */
+        g_cockpit_frame = mw2_development_env("MW2_COCKPIT_FRAME") ? atoi(mw2_development_env("MW2_COCKPIT_FRAME")) : 0;   /* 0: the engine's (repr 4), -1: none, 1: the old attempt */
+        if (mw2_development_env("MW2_RENDER")) { g_render_w = g_render_h = 0; sscanf(mw2_development_env("MW2_RENDER"), "%dx%d", &g_render_w, &g_render_h); }   /* tests */
         if (g_render_w) aa = 0;   /* the original resolutions: no multisampling (the window is only blitted to) */
         gpu = pc.gpu == PORTCFG_GPU_D3D12 ? RB_GPU_D3D12 : pc.gpu == PORTCFG_GPU_VULKAN ? RB_GPU_VULKAN : RB_GPU_AUTO;
         /* (the render backend's own flags added - the OpenGL backend: an OpenGL window, 8-8-8 colour / 24-bit depth, else
@@ -6656,38 +6659,38 @@ int main(int argc, char **argv)
         }
         g_aa = aa;
         dos_native = !g_render_w && !pc.render_full_native &&
-                     (rb_backend() == RB_GPU_METAL || getenv("MW2_TEST_DOS_NATIVE"));
+                     (rb_backend() == RB_GPU_METAL || mw2_development_env("MW2_TEST_DOS_NATIVE"));
         if (aa < 2) msaa = 0;
         g_syskeys_allow = pc.system_shortcuts;
         g_hud_wide = !pc.hud_original;
-        if (getenv("MW2_HUD_LAYOUT")) g_hud_wide = strcmp(getenv("MW2_HUD_LAYOUT"), "original") != 0;   /* tests */
+        if (mw2_development_env("MW2_HUD_LAYOUT")) g_hud_wide = strcmp(mw2_development_env("MW2_HUD_LAYOUT"), "original") != 0;   /* tests */
         g_dos_sky_smooth = pc.dos_sky_smooth;
-        if (getenv("MW2_DOS_SKY")) g_dos_sky_smooth = strcmp(getenv("MW2_DOS_SKY"), "smooth") == 0;   /* tests */
-        if (getenv("MW2_DOS_SHADING")) g_dos_sky_smooth = strcmp(getenv("MW2_DOS_SHADING"), "smooth") == 0;   /* tests */
+        if (mw2_development_env("MW2_DOS_SKY")) g_dos_sky_smooth = strcmp(mw2_development_env("MW2_DOS_SKY"), "smooth") == 0;   /* tests */
+        if (mw2_development_env("MW2_DOS_SHADING")) g_dos_sky_smooth = strcmp(mw2_development_env("MW2_DOS_SHADING"), "smooth") == 0;   /* tests */
     }
     /* port: no text input in the simulation - SDL2 started it with the video (SDL3 leaves it off; said again here), and
      * on macOS active text input passes the keys through the input method (Cocoa_HandleKeyEvent -> interpretKeyEvents):
      * holding z (zoom) opened the press-and-hold accent picker and the arrow keys then moved in it. Nothing here reads
      * SDL_EVENT_TEXT_INPUT (the keys come as SDL_EVENT_KEY_DOWN) */
     SDL_StopTextInput(win);
-    if (getenv("MW2_STATE_DUMP")) printf("TEXTINPUT active=%d\n", (int)SDL_TextInputActive(win));   /* TEST hook */
+    if (mw2_development_env("MW2_STATE_DUMP")) printf("TEXTINPUT active=%d\n", (int)SDL_TextInputActive(win));   /* TEST hook */
     { int dw0, dh0; SDL_GetWindowSizeInPixels(win, &dw0, &dh0); g_win_lines = dh0; g_win_cols = dw0; }   /* the HUD set for native rendering */
     glr_default_view(&v);
     g_view = &v;
     if (rec[0] == '@') { g_world = 1; rec = MECHS[0]; SDL_SetWindowRelativeMouseMode(win, true); }
-    if (!g_world && getenv("MW2_TEST_VIEWER")) {   /* TEST ONLY: the single-mech viewer's orbit "yaw,pitch" (with MW2_AUTOPILOT's
+    if (!g_world && mw2_development_env("MW2_TEST_VIEWER")) {   /* TEST ONLY: the single-mech viewer's orbit "yaw,pitch" (with MW2_AUTOPILOT's
                                                     * seconds and file: a picture of it) */
         float vy = 0, vp = 0, vh = 0;
-        if (sscanf(getenv("MW2_TEST_VIEWER"), "%f,%f,%f", &vy, &vp, &vh) >= 1) { v.yaw = vy; v.pitch = vp; g_test_vhead = vh; }
+        if (sscanf(mw2_development_env("MW2_TEST_VIEWER"), "%f,%f,%f", &vy, &vp, &vh) >= 1) { v.yaw = vy; v.pitch = vp; g_test_vhead = vh; }
         g_walk = 0;   /* (a still pose) */
     }
-    if (getenv("MW2_AUTOPILOT")) {
+    if (mw2_development_env("MW2_AUTOPILOT")) {
         char out[256] = "autopilot.ppm";
         int fire = 0, ck = 0;
         int jt = 0;
-        if (sscanf(getenv("MW2_AUTOPILOT"), "%f,%f,%f,%d,%255[^,],%d,%d", &g_auto_secs, &g_auto_throttle, &g_auto_twist, &fire, out, &ck, &jt) >= 4) {
+        if (sscanf(mw2_development_env("MW2_AUTOPILOT"), "%f,%f,%f,%d,%255[^,],%d,%d", &g_auto_secs, &g_auto_throttle, &g_auto_twist, &fire, out, &ck, &jt) >= 4) {
             g_auto_on = 1; g_auto_fire = fire; g_auto_cockpit = ck; g_auto_jet = jt;
-            if (getenv("MW2_TEST_FPS") && atof(getenv("MW2_TEST_FPS")) >= 1.0) g_auto_dt = (float)(1.0 / atof(getenv("MW2_TEST_FPS")));   /* TEST ONLY */
+            if (mw2_development_env("MW2_TEST_FPS") && atof(mw2_development_env("MW2_TEST_FPS")) >= 1.0) g_auto_dt = (float)(1.0 / atof(mw2_development_env("MW2_TEST_FPS")));   /* TEST ONLY */
             snprintf(g_auto_out, sizeof g_auto_out, "%s", out);
         }
     }
@@ -6719,11 +6722,11 @@ int main(int argc, char **argv)
             SDL_free(ids);
         }
         if (g_im_ok && im_uses(&g_im, 4) && SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
-            if (getenv("MW2_TEST_PAD")) {   /* TEST ONLY: a virtual game controller held as given: "aN=value,bN,..." (SDL axis /
+            if (mw2_development_env("MW2_TEST_PAD")) {   /* TEST ONLY: a virtual game controller held as given: "aN=value,bN,..." (SDL axis /
                                              * button numbers, axis values -32768..32767) */
                 SDL_JoystickID vi = im_attach_virtual(SDL_JOYSTICK_TYPE_GAMEPAD, SDL_GAMEPAD_AXIS_COUNT, SDL_GAMEPAD_BUTTON_COUNT, 0);
                 SDL_Joystick *vj = vi ? SDL_OpenJoystick(vi) : NULL;
-                const char *q = getenv("MW2_TEST_PAD");
+                const char *q = mw2_development_env("MW2_TEST_PAD");
                 while (vj && *q) {
                     int n = 0, v = 0;
                     if (sscanf(q, "a%d=%d", &n, &v) == 2) SDL_SetJoystickVirtualAxis(vj, n, (Sint16)v);
@@ -6752,7 +6755,7 @@ int main(int argc, char **argv)
             fclose(fs);
         }
     }
-    if (mission && mission[0] && !getenv("MW2_AUTOPILOT")) {   /* the drop screen while the mission loads */
+    if (mission && mission[0] && !mw2_development_env("MW2_AUTOPILOT")) {   /* the drop screen while the mission loads */
         drop_screen_build(ma, mission);
         g_drop_t0 = SDL_GetTicks();
         {   /* a new window settles over its first events (macOS: a Retina window's drawable reports its point size until
@@ -6762,15 +6765,18 @@ int main(int argc, char **argv)
             for (q = 0; q < 8; q++) { SDL_PumpEvents(); drop_screen_draw(win); SDL_Delay(16); }
         }
     }
+    const Uint64 load_started = SDL_GetTicks();
     {   /* the look (the shell's Combat Variables RENDERER, gblport.cfg renderer=): known before the mission loads (the
          * Titanium textures are taken as it does). DOS archive: DOS, or ENHANCED with MW2_EDITION=enhanced; the Titanium
          * archive: TITANIUM with MW2_TEXTURES=titanium and the titanium/ folder there */
         const char *e = getenv("MW2_EDITION"), *t = getenv("MW2_TEXTURES");
         if (ati != 3 && t && strcmp(t, "titanium") == 0) titanium_open(1);
-        g_dos_tc = ati == 3 && e && strcmp(e, "enhanced") == 0 && !getenv("MW2_TEST_NO_TC");   /* ENHANCED */
+        g_dos_tc = ati == 3 && e && strcmp(e, "enhanced") == 0 && !mw2_development_env("MW2_TEST_NO_TC");   /* ENHANCED */
     }
     if ((r = glr_create())) glr_set_dos_ie_triangles(r, 1);   /* DOS image enhancement as GBL 0x39573 */
     if (!r || load(r, ma, ta, ati, rec, mission, camo, clan) != 0) return 1;
+    if (mission && mission[0] && getenv("GBL_MISSION_LOG"))
+        fprintf(stderr, "sim: mission data loaded in %llu ms\n", (unsigned long long)(SDL_GetTicks() - load_started));
     g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
     if (g_world && g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* the mission was loaded before the mixer existed (with the drop screen: as it fades) */
     if (g_sfx && getenv("MW2_INSTALL_DIR")) {   /* the EFFECTS and VOICE sliders: MW2SND.CFG +4 / +8, 16.16 */
@@ -6787,10 +6793,10 @@ int main(int argc, char **argv)
             fclose(f);
         }
     }
-    g_show_objectives = getenv("MW2_SHOW_OBJECTIVES") != NULL;   /* tests: open the F12 display */
+    g_show_objectives = mw2_development_env("MW2_SHOW_OBJECTIVES") != NULL;   /* tests: open the F12 display */
     edition_look(&v);
-    if (getenv("MW2_GROUPS")) {   /* tests: "g:w,w;g:w" e.g. "1:2,3" puts weapons 2 and 3 in group 1 */
-        const char *p = getenv("MW2_GROUPS");
+    if (mw2_development_env("MW2_GROUPS")) {   /* tests: "g:w,w;g:w" e.g. "1:2,3" puts weapons 2 and 3 in group 1 */
+        const char *p = mw2_development_env("MW2_GROUPS");
         while (*p) {
             int g = atoi(p) - 1;
             while (*p && *p != ':') p++;
@@ -6800,13 +6806,13 @@ int main(int argc, char **argv)
         }
     }
     load_projectiles(ma);
-    if (getenv("MW2_SFX_TEST")) {   /* debug: play SNDS records at start ("199,75") */
-        const char *p = getenv("MW2_SFX_TEST");
+    if (mw2_development_env("MW2_SFX_TEST")) {   /* debug: play SNDS records at start ("199,75") */
+        const char *p = mw2_development_env("MW2_SFX_TEST");
         while (*p) { sfx_play(g_sfx, atoi(p), 0.9f, 0.0f); while (*p && *p != ',') p++; if (*p) p++; SDL_Delay(700); }
     }
 
     /* Test replays can use a file of DOS frame lengths in 182 Hz ticks, one integer per frame. */
-    const char *clock_path = g_auto_on && g_world ? getenv("MW2_TEST_FRAME_TICKS") : NULL;
+    const char *clock_path = g_auto_on && g_world ? mw2_development_env("MW2_TEST_FRAME_TICKS") : NULL;
     g_auto_ticks = 0;
     g_auto_input_ticks = 0;
     if (clock_path && !(g_auto_clock = fopen(clock_path, "r"))) {
@@ -6849,10 +6855,22 @@ int main(int argc, char **argv)
             if (el >= 2000 && !music_on) { music_on = 1; if (g_world && g_sim_ok) music_start(g_sim.music_track); }
             {   /* the pipelines the mission will use, built behind the drop screen, one a frame (rb_prewarm); the screen
                  * holds until they are done */
-                static int pw;
-                if (pw < rb_prewarm_count()) {
-                    rb_prewarm(pw++);
-                    if (el > 1900) { g_drop_t0 = SDL_GetTicks() - 1900; el = 1900; }
+                static int pw, prewarm_done;
+                static Uint64 prewarm_ms;
+                if (!prewarm_done) {
+                    const Uint64 begin = SDL_GetTicks();
+                    while (pw < rb_prewarm_count()) {
+                        if (rb_prewarm(pw++, g_tex_kind == 3, !g_render_w)) {
+                            if (el > 1900) { g_drop_t0 = SDL_GetTicks() - 1900; el = 1900; }
+                            break;
+                        }
+                    }
+                    prewarm_ms += SDL_GetTicks() - begin;
+                    if (pw == rb_prewarm_count()) {
+                        prewarm_done = 1;
+                        if (getenv("GBL_MISSION_LOG"))
+                            fprintf(stderr, "sim: mission pipelines prepared in %llu ms\n", (unsigned long long)prewarm_ms);
+                    }
                 }
             }
             if (el < 2000 + 860) {
@@ -6880,7 +6898,7 @@ int main(int argc, char **argv)
              * does not repeat it) at 0x64, pan 0x1f. The port's lock exists only with a guided weapon selected */
             static int l_lock, l_trk;
             const combat_unit *pu3 = &g_sim.player_unit;
-            int up = !pu3->destroyed && !pu3->shutdown && !(g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP"));
+            int up = !pu3->destroyed && !pu3->shutdown && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"));
             if (t_trk < 0) { int st = g_ma ? prj_find_type(g_ma, "SNDS") : -1; t_trk = st >= 0 ? prj_find_id(g_ma, st, "MECBYHLX") : 0; t_lock = st >= 0 ? prj_find_id(g_ma, st, "MECXLOCK") : 0; }
             if (VIEW_IN_COCKPIT) {
                 if (lk & 0x80) { if (!l_lock && up) { l_lock = 1; if (t_lock > 0) sfx_play(g_sfx, t_lock, SFX_V64, sfx_pan(0x5f)); } }
@@ -6891,9 +6909,9 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (g_auto_on && getenv("MW2_MOUSE")) {   /* TEST ONLY: "secs:dx:dy,..." mouse motion (SDL relative units) at autopilot times */
+        if (g_auto_on && mw2_development_env("MW2_MOUSE")) {   /* TEST ONLY: "secs:dx:dy,..." mouse motion (SDL relative units) at autopilot times */
             static int msent;
-            const char *q = getenv("MW2_MOUSE");
+            const char *q = mw2_development_env("MW2_MOUSE");
             int idx = 0, dx, dy;
             float at;
             while (*q && sscanf(q, "%f:%d:%d", &at, &dx, &dy) == 3) {
@@ -6910,10 +6928,10 @@ int main(int argc, char **argv)
                 q++;
             }
         }
-        if (g_auto_on && getenv("MW2_KEYS")) {   /* tests: "secs:key,..." key presses at autopilot times (esc, 0-9, up, down,
+        if (g_auto_on && mw2_development_env("MW2_KEYS")) {   /* tests: "secs:key,..." key presses at autopilot times (esc, 0-9, up, down,
                                                   * left, right, space, enter, tab, or a letter; "ctrl+" before one holds Ctrl) */
             static int sent;
-            const char *q = getenv("MW2_KEYS");
+            const char *q = mw2_development_env("MW2_KEYS");
             int idx = 0;
             while (*q) {
                 float at = (float)atof(q);
@@ -7115,7 +7133,7 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && A("EJECT")) player_eject(1);   /* 0x3b: 0x100174f0(c, 1) */
                 else if (g_world && g_sim_ok && A("TOGGLE_AUTOEJECT")) {   /* 0x3c: only with the mech up (+0x15 & 0x20) */
                     const combat_unit *pu2 = &g_sim.player_unit;
-                    if (!pu2->destroyed && !(g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP"))) {
+                    if (!pu2->destroyed && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) {
                         combat_set_auto_eject(!combat_auto_eject());
                         hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", 0x16c, 0x32);
                     }
@@ -7241,7 +7259,7 @@ int main(int argc, char **argv)
                 if (speed < 0) {
                     portcfg pc;
                     portcfg_load(NULL, &pc);
-                    speed = getenv("MW2_SPEED") ? (float)atof(getenv("MW2_SPEED")) : pc.speed;
+                    speed = mw2_development_env("MW2_SPEED") ? (float)atof(mw2_development_env("MW2_SPEED")) : pc.speed;
                     if (speed < 0.5f || speed > 1.5f) speed = 1.0f;
                 }
                 dt *= speed;
@@ -7264,34 +7282,34 @@ int main(int argc, char **argv)
             g_mission_frame_ticks = (int)(((int64_t)g_sim.now + frame_ms) * 182 / 1000 - (int64_t)g_sim.now * 182 / 1000);
             (void)i;
             if (g_sim_ok) g_sim.player_nav = g_nav_sel;   /* Disengage goes to the player's selected nav point */
-            if (g_sim_ok && getenv("MW2_KILL_ACTOR")) {   /* tests: "k,secs" - stand 60 m from actor k facing it; destroy it at secs */
+            if (g_sim_ok && mw2_development_env("MW2_KILL_ACTOR")) {   /* tests: "k,secs" - stand 60 m from actor k facing it; destroy it at secs */
                 static int placed;
-                int ka = atoi(getenv("MW2_KILL_ACTOR"));
-                const char *kc = strchr(getenv("MW2_KILL_ACTOR"), ',');
+                int ka = atoi(mw2_development_env("MW2_KILL_ACTOR"));
+                const char *kc = strchr(mw2_development_env("MW2_KILL_ACTOR"), ',');
                 if (ka >= 0 && ka < g_actor_count && g_sim.armed[ka]) {
                     if (!placed) {
                         placed = 1;
                         g_pl.origin[0] = g_actors[ka].mech.origin[0];
-                        g_pl.origin[2] = g_actors[ka].mech.origin[2] - (getenv("MW2_TEST_STANDOFF") ? atoi(getenv("MW2_TEST_STANDOFF")) : 6000);   /* TEST hook: distance (cm) */
+                        g_pl.origin[2] = g_actors[ka].mech.origin[2] - (mw2_development_env("MW2_TEST_STANDOFF") ? atoi(mw2_development_env("MW2_TEST_STANDOFF")) : 6000);   /* TEST hook: distance (cm) */
                         g_pl.heading = 0;
                         g_sim.player[0] = (float)g_pl.origin[0]; g_sim.player[2] = (float)g_pl.origin[2];
                     }
                     if (kc && g_sim.now >= (int32_t)(atof(kc + 1) * 1000) && !g_sim.units[ka].destroyed) g_sim.units[ka].destroyed = 1;
                 }
             }
-            if (g_sim_ok && getenv("MW2_TEST_STRAFE")) {   /* TEST ONLY: "k,cm_per_s,t0,t1" - actor k slides sideways (world +x)
+            if (g_sim_ok && mw2_development_env("MW2_TEST_STRAFE")) {   /* TEST ONLY: "k,cm_per_s,t0,t1" - actor k slides sideways (world +x)
                                                              * at cm_per_s from t0 to t1 s (with MW2_TEST_HOLD_ACTOR: no own moves) */
                 static int32_t x0;
                 static int have;
-                int ka = atoi(getenv("MW2_TEST_STRAFE"));
+                int ka = atoi(mw2_development_env("MW2_TEST_STRAFE"));
                 float v = 0, t0 = 0, t1 = 1e9f, tn = (float)g_sim.now / 1000.0f;
-                sscanf(getenv("MW2_TEST_STRAFE"), "%*d,%f,%f,%f", &v, &t0, &t1);
+                sscanf(mw2_development_env("MW2_TEST_STRAFE"), "%*d,%f,%f,%f", &v, &t0, &t1);
                 if (ka >= 0 && ka < g_actor_count && g_sim.armed[ka] && !g_sim.units[ka].destroyed) {
                     if (!have || tn < t0) { have = 1; x0 = g_actors[ka].mech.origin[0]; }
                     else g_actors[ka].mech.origin[0] = x0 + (int32_t)lrintf(v * ((tn < t1 ? tn : t1) - t0));
                 }
             }
-            if (g_sim_ok && getenv("MW2_MISSILE_TRACE")) {   /* TEST ONLY: the player's missiles in flight (table types 3 / 4, GBL 9 / 10 / 12) */
+            if (g_sim_ok && mw2_development_env("MW2_MISSILE_TRACE")) {   /* TEST ONLY: the player's missiles in flight (table types 3 / 4, GBL 9 / 10 / 12) */
                 int q;
                 for (q = 0; q < g_sim.shot_count; q++) {
                     const msim_shot *ms = &g_sim.shots[q];
@@ -7304,16 +7322,16 @@ int main(int argc, char **argv)
                     fprintf(stderr, "mtarget %.3f %d at %d %.0f %d destroyed %d lock %#x\n", g_sim.now / 1000.0, g_tgt_sel, g_actors[g_tgt_sel].mech.origin[0],
                             g_sim.units[g_tgt_sel].y, g_actors[g_tgt_sel].mech.origin[2], g_sim.units[g_tgt_sel].destroyed, g_sim.player_lock);
             }
-            if (g_sim_ok && getenv("MW2_HIT_BUILDINGS") && g_sim.now >= 1000 && !g_sim.buildings_destroyed) {   /* tests */
+            if (g_sim_ok && mw2_development_env("MW2_HIT_BUILDINGS") && g_sim.now >= 1000 && !g_sim.buildings_destroyed) {   /* tests */
                 int b3;
                 for (b3 = 0; b3 < g_sim.bld_count; b3++) msim_damage_building(&g_sim, b3, 50.0f);
             }
-            if (g_sim_ok && getenv("MW2_DEBRIS_TRACE")) {   /* tests */
+            if (g_sim_ok && mw2_development_env("MW2_DEBRIS_TRACE")) {   /* tests */
                 static int32_t last;
                 if (g_sim.now - last >= 1000) { int q, n3 = 0, nh = 0; last = g_sim.now; for (q = 0; q < g_sim.debris_count; q++) n3 += g_sim.debris[q].kind == 3;
                     for (q = 0; q < g_mech.part_count; q++) nh += g_mech.parts[q].hidden;
                     fprintf(stderr, "debris %.1fs: %d pieces (%d world), %d hidden world parts, %d destroyed\n", g_sim.now / 1000.0, g_sim.debris_count, n3, nh, g_sim.buildings_destroyed);
-                    if (atoi(getenv("MW2_DEBRIS_TRACE")) > 1) for (q = 0; q < g_sim.debris_count; q++) fprintf(stderr, "  piece %d kind %d at %.0f %.0f %.0f v %.1f %.1f %.1f moving %d ground %.0f\n", q, g_sim.debris[q].kind,
+                    if (atoi(mw2_development_env("MW2_DEBRIS_TRACE")) > 1) for (q = 0; q < g_sim.debris_count; q++) fprintf(stderr, "  piece %d kind %d at %.0f %.0f %.0f v %.1f %.1f %.1f moving %d ground %.0f\n", q, g_sim.debris[q].kind,
                         g_sim.debris[q].p[0], g_sim.debris[q].p[1], g_sim.debris[q].p[2], g_sim.debris[q].v[0], g_sim.debris[q].v[1], g_sim.debris[q].v[2], g_sim.debris[q].moving, msim_ground(&g_sim, g_sim.debris[q].p[0], g_sim.debris[q].p[2], g_sim.debris[q].p[1])); }
             }
             if (g_sim_ok && g_sim.world_dirty && g_world) {   /* a building was destroyed: its destroyed variant shows */
@@ -7323,7 +7341,7 @@ int main(int argc, char **argv)
             if (g_auto_on && g_pl_ok) {   /* the held controls (a twist demand is discarded while the mech is down, as the keys') */
                 if (g_auto_throttle >= -1.5f) { g_throttle = g_auto_throttle; g_reverse = g_throttle < 0; }   /* TEST hook: throttle -9 = the keys drive it */
                 g_cockpit = g_auto_cockpit;
-                if (g_auto_twist > -900.0f && !(g_sim_ok && (g_sim.player_unit.shutdown || (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP"))))) g_pl.twist = g_auto_twist;   /* twist -999 = free */
+                if (g_auto_twist > -900.0f && !(g_sim_ok && (g_sim.player_unit.shutdown || (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))))) g_pl.twist = g_auto_twist;   /* twist -999 = free */
             }
             g_sim.no_player_muzzle = VIEW_IN_COCKPIT;
             if (g_pl_ok && g_pilot && !g_sim.player_unit.destroyed) {
@@ -7334,7 +7352,7 @@ int main(int argc, char **argv)
                 const Uint8 *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                 /* start-up (engine 0x1001a180 states 0-1): until the player's mech is online (5.97-7.95 s) every tick clears
                  * the throttle and the leg turn - input is discarded, not held - and the weapons stay off */
-                int starting = g_sim_ok && g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP");
+                int starting = g_sim_ok && g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP");
                 /* not up (engine 0x1001a180 LAB_1001aae9: controller state != 2 - starting or shut down): every tick the
                  * throttle input (+8), the twist demand c[2], the leg turn c[0xe], the drive c[10] and the pitch demand c[6]
                  * are cleared; the controls block runs only in state 2. DOSBox (GREESCN1, s at full speed): no leg turn or
@@ -7450,7 +7468,7 @@ int main(int argc, char **argv)
                     pan_out = g_twist_dem; tilt_out = g_pitch_dem; thr_out = fabsf(g_throttle);
                     /* GBL 0x2861d compares the new input with the advanced pose. */
                     g_sim.player_torso_sound = snd_cockpit() && fabsf(g_twist_dem - g_pl.twist) > 2.0f;
-                    if (getenv("MW2_SINK_TRACE")) printf("SINK t=%.3f pan=%.4f tilt=%.4f thr=%.4f twist=%.2f pitch=%.2f dtw=%.2f dpi=%.2f mouse=%d,%d\n", g_sim.now / 1000.0, (double)sp.val, (double)st.val, (double)sth.val,
+                    if (mw2_development_env("MW2_SINK_TRACE")) printf("SINK t=%.3f pan=%.4f tilt=%.4f thr=%.4f twist=%.2f pitch=%.2f dtw=%.2f dpi=%.2f mouse=%d,%d\n", g_sim.now / 1000.0, (double)sp.val, (double)st.val, (double)sth.val,
                                                          (double)g_pl.twist, (double)g_pitch, (double)g_twist_dem, (double)g_pitch_dem, g_im_dev.mouse_x, g_im_dev.mouse_y);   /* tests */
                 }
                 {   /* analog controls (INPUT.MAP axis blocks): a stick sets the position over the control's range (control
@@ -7469,7 +7487,7 @@ int main(int argc, char **argv)
                     if (a != 0) { g_eye_tilt += a * 60.0f * dt; if (g_eye_tilt > 60.0f) g_eye_tilt = 60.0f; if (g_eye_tilt < -60.0f) g_eye_tilt = -60.0f; }
                 }
                 /* the pilot's view: pan / tilt keys, recenter and zoom */
-                if (getenv("MW2_EYE_PAN")) g_eye_pan = (float)atof(getenv("MW2_EYE_PAN"));   /* tests */
+                if (mw2_development_env("MW2_EYE_PAN")) g_eye_pan = (float)atof(mw2_development_env("MW2_EYE_PAN"));   /* tests */
                 /* the engine's key-driven controls (0x10039ee0): while a _plus / _minus key is held the control's velocity
                  * grows at a constant acceleration (3 << shift per tick, velocity capped at half scale per tick) and the
                  * value (-1..1) moves by it; the velocity drops to 0 on release. pilot_pan spans -70..70, pilot_tilt
@@ -7496,7 +7514,7 @@ int main(int argc, char **argv)
                     g_zoom_ramp.val = (g_zoom - 1.0f) / 1.5f - 1.0f;
                     zoom_ramp(&g_zoom_ramp, zp, zm, dt);
                     g_zoom = 1.0f + (g_zoom_ramp.val + 1.0f) * 1.5f;
-                    if (getenv("MW2_RAMP_TRACE")) printf("RAMP t=%.3f pan=%.2f tilt=%.2f zoom=%.3f\n", g_sim.now / 1000.0, (double)g_eye_pan, (double)g_eye_tilt, (double)g_zoom);   /* tests */
+                    if (mw2_development_env("MW2_RAMP_TRACE")) printf("RAMP t=%.3f pan=%.2f tilt=%.2f zoom=%.3f\n", g_sim.now / 1000.0, (double)g_eye_pan, (double)g_eye_tilt, (double)g_zoom);   /* tests */
                 }
                 if (g_eye_pan > 180) g_eye_pan = 180;
                 if (g_eye_pan < -180) g_eye_pan = -180;
@@ -7559,7 +7577,7 @@ int main(int argc, char **argv)
                 const int32_t leg_step_fixed = (int32_t)((int64_t)lrintf(g_leg_srv * 65536.0f) * g_mission_frame_ticks / 182);
                 const float leg_step = (float)leg_step_fixed / 65536.0f;
                 g_pl.heading = fmodf(heading_before + leg_step, 360.0f);
-                if (getenv("MW2_POW_TRACE")) {   /* tests: power state, speed, torso, heading every 0.25 s */
+                if (mw2_development_env("MW2_POW_TRACE")) {   /* tests: power state, speed, torso, heading every 0.25 s */
                     static int32_t last_tr = -1000;
                     if (g_sim.now - last_tr >= 250) { last_tr = g_sim.now; fprintf(stderr, "pow %.2fs state %d speed %.0f twist %.1f pitch %.1f heading %.1f throttle %.2f heat %.1f pend %d ovr %d down %d dead %d\n", g_sim.now / 1000.0, g_pow, g_pl_speed, g_pl.twist, g_pitch, g_pl.heading, g_throttle,
                                                                                     g_sim.player_unit.heat, g_sim.player_unit.shutdown_pending, g_sim.player_unit.override, g_sim.player_unit.shutdown, g_sim.player_unit.destroyed); }
@@ -7638,7 +7656,7 @@ int main(int argc, char **argv)
                     const float throttle = fabsf(g_thr_srv);
                     if (g_sim_ok) g_sim.player_unit.throttle_frac = fminf(throttle, 1.0f);
                     g_pl_gait_request = anim_walk_request(throttle, g_reverse && !offline, g_pl_ap.cur, &g_pl_gait);
-                    if (getenv("MW2_STEP_TRACE")) { static int lq = -9; if (lq != g_pl_ap.cur) { lq = g_pl_ap.cur; fprintf(stderr, "seq %d key %d\n", g_pl_ap.cur, g_pl_ap.key); } }
+                    if (mw2_development_env("MW2_STEP_TRACE")) { static int lq = -9; if (lq != g_pl_ap.cur) { lq = g_pl_ap.cur; fprintf(stderr, "seq %d key %d\n", g_pl_ap.cur, g_pl_ap.key); } }
                     g_sim.masc_key = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count && (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
                     if (g_sim.masc_key && !steer_jets) g_drive_slow = 1;   /* GBL 0x2835f sets T = 91 for the next movement pass. */
                     if ((ev & ANIM_EV_STEP) && !g_sim.player_unit.destroyed) {
@@ -7646,7 +7664,7 @@ int main(int argc, char **argv)
                         float p3[3];
                         snd_player_pos(p3);
                         snd_at(g_pl.footstep_sound, p3, 1, snd_cockpit());
-                        if (getenv("MW2_STEP_TRACE")) fprintf(stderr, "footstep key %d sound %d\n", g_pl_ap.key, g_pl.footstep_sound);
+                        if (mw2_development_env("MW2_STEP_TRACE")) fprintf(stderr, "footstep key %d sound %d\n", g_pl_ap.key, g_pl.footstep_sound);
                     }
                     {   /* gait sounds (engine 0x1000b4e0, from the gait code 0x1000b3a0 every frame, the player only): by the
                          * sequence playing cur (+0x84, -1 none) and the one asked for req (+0x88: -1 stop, 0 walk, 1 run
@@ -7670,7 +7688,7 @@ int main(int argc, char **argv)
                         if (snd2 > 0 && !g_sim.player_unit.destroyed) { float p3[3]; snd_player_pos(p3); snd_at(snd2, p3, 1, snd_cockpit()); }   /* 0x1f93d */
                     }
                 }
-                const int live_anim = !getenv("MW2_NO_POSE_OFF");
+                const int live_anim = !mw2_development_env("MW2_NO_POSE_OFF");
                 g_pl.pose_off = live_anim && !mech3d_dos_hips ? g_pl_ap.off : NULL;
                 g_pl.pose_dos = live_anim && mech3d_dos_hips ? &g_pl_ap : NULL;
                 /* the torso node pitches by half the tilt servo (GBL MW2.EXE 0x26d05: unit +0x68 = c[7] >> 1 when the
@@ -7685,7 +7703,7 @@ int main(int argc, char **argv)
                     g_plpit.heading = g_pl.heading; g_plpit.twist = g_pl.twist; g_plpit.tilt = g_pl.tilt; g_plpit.pose_off = g_pl.pose_off;
                     g_plpit.pose_dos = g_pl.pose_dos;
                     g_plpit.gun_pitch = g_pl.gun_pitch;
-                    mech3d_pose(&g_plpit, getenv("MW2_PIT_NOANIM") ? NULL : &g_pl_anim, g_pl_t);
+                    mech3d_pose(&g_plpit, mw2_development_env("MW2_PIT_NOANIM") ? NULL : &g_pl_anim, g_pl_t);
                 }
                 if (g_sim_ok) {   /* the mounts as drawn (walk animation, torso twist) for the shots and jet flames */
                     memcpy(g_sim.pl_shown.mount_pos, g_pl.mount_pos, sizeof g_pl.mount_pos);
@@ -7750,7 +7768,7 @@ int main(int argc, char **argv)
                     g_sim.player_unit.ground = msim_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2],
                                                            g_sim.player_unit.y + g_sim.player_centre_h);
                     const Uint8 *ks = test_ks();   /* TEST hook: + MW2_HOLD */
-                    int jet = (H("jumpjet_enabled") || (g_auto_on && g_auto_jet)) && !(g_sim_ok && ((g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")) || g_sim.player_unit.shutdown));
+                    int jet = (H("jumpjet_enabled") || (g_auto_on && g_auto_jet)) && !(g_sim_ok && ((g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) || g_sim.player_unit.shutdown));
                     if (!whole_player_move) {   /* directional jets during subdivided contacts:
                          * INPUT.MAP jumpjet_fire_left / right / forward / backward, each also enabling
                          * the jets; engine physics 0x10019310, DOS 0x26990): while jetting and the legs are not turning, the
@@ -7875,8 +7893,8 @@ int main(int argc, char **argv)
                     }
                 }
                 g_pl.origin[1] = (int32_t)g_sim.player_unit.y;
-                if (getenv("MW2_TEST_PASSIVE")) { g_sim.player_unit.invulnerable = 1; g_sim.player_unit.no_heat = 1; }   /* TEST ONLY: no damage, no heat */
-                if (getenv("MW2_WALK_TRACE")) {   /* TEST ONLY (tools/sweep_walk.py): navs once, then the walk every 0.5 s */
+                if (mw2_development_env("MW2_TEST_PASSIVE")) { g_sim.player_unit.invulnerable = 1; g_sim.player_unit.no_heat = 1; }   /* TEST ONLY: no damage, no heat */
+                if (mw2_development_env("MW2_WALK_TRACE")) {   /* TEST ONLY (tools/sweep_walk.py): navs once, then the walk every 0.5 s */
                     static int32_t wtl = -1000; static int hdr;
                     if (!hdr++) { int q; fprintf(stderr, "walkstart %.0f %.0f %.0f heading %.1f\n", (float)g_pl.origin[0], g_sim.player_unit.y, (float)g_pl.origin[2], g_pl.heading);
                         for (q = 0; q < g_sim.nav_count; q++) fprintf(stderr, "walknav %d %s sel %d %.0f %.0f r %.0f\n", q, g_sim.navs[q].name, g_sim.navs[q].selectable, g_sim.navs[q].x, g_sim.navs[q].z, g_sim.navs[q].radius); }
@@ -7986,15 +8004,15 @@ int main(int argc, char **argv)
                         g_sim.player_unit.fire_held = !g_sim.player_attacks ? 0 : all ? ((auto_tog ^= 1) ? 0xFFFFFFFFu : 0) : mask;
                         g_sim.player_unit.fire_group_held = all ? g_sim.player_unit.fire_held != 0 : group_held;
                     }
-                    if (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")) { g_sim.player_fire_mask = 0; g_sim.player_attacks = 0; }   /* starting up */
+                    if (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) { g_sim.player_fire_mask = 0; g_sim.player_attacks = 0; }   /* starting up */
                 }
                 g_sim.player_sel_w = g_sel_weapon;
                 g_sim.player_aim_free = 1;
-                if (getenv("MW2_TEST_AIM")) {   /* TEST ONLY: "k,dist,dy" - stand dist cm south of actor k facing north, the
+                if (mw2_development_env("MW2_TEST_AIM")) {   /* TEST ONLY: "k,dist,dy" - stand dist cm south of actor k facing north, the
                                                   * reticle held on its centre + dy cm (dy -1e6: the ground at dist instead) */
                     static int placed;
                     int ka = -1; float dist = 10000.0f, dy = 0.0f, ep[3];
-                    sscanf(getenv("MW2_TEST_AIM"), "%d,%f,%f", &ka, &dist, &dy);
+                    sscanf(mw2_development_env("MW2_TEST_AIM"), "%d,%f,%f", &ka, &dist, &dy);
                     if (ka >= 0 && ka < g_actor_count) {
                         float tx = (float)g_actors[ka].mech.origin[0], tz = (float)g_actors[ka].mech.origin[2], ty;
                         if (!placed) { placed = 1; g_pl.origin[0] = (int32_t)tx; g_pl.origin[2] = (int32_t)(tz - dist); g_sim.player[0] = tx; g_sim.player[2] = tz - dist; }
@@ -8009,17 +8027,17 @@ int main(int argc, char **argv)
                 g_sim.player_aim_yaw = g_pl.heading + g_pl.twist;
                 g_sim.player_aim_pitch = g_pitch;
                 g_sim.player_twist = g_pl.twist;   /* poses the player's collision pieces */
-                g_sim.player_cockpit = g_camode == 0 && !getenv("MW2_HULL_FULL");   /* 0x100267d0: LOD 4 in camera mode 0 (TEST ONLY: MW2_HULL_FULL the full model) */
+                g_sim.player_cockpit = g_camode == 0 && !mw2_development_env("MW2_HULL_FULL");   /* 0x100267d0: LOD 4 in camera mode 0 (TEST ONLY: MW2_HULL_FULL the full model) */
                 {   /* the aim ray's origin: the eye the cockpit camera rides (repr 4's EYEO, else the full model's) */
                     float ep[3];
                     const mech3d *eye = &g_pl;
-                    if (g_plpit_ok && !getenv("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, ep) == 0) {
+                    if (g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, ep) == 0) {
                         eye = &g_plpit;
                         g_sim.player_eye_ok = 1;
                     } else g_sim.player_eye_ok = mech3d_head_point(&g_pl, ep) == 0;
                     if (g_sim.player_eye_ok) {
                         /* GBL 0x54650 takes yaw from EYEO, including the gait and torso pitch. */
-                        if (mech3d_dos_hips && eye->eye_ok && !getenv("MW2_TEST_AIM") && !getenv("MW2_AIM_BODY"))
+                        if (mech3d_dos_hips && eye->eye_ok && !mw2_development_env("MW2_TEST_AIM") && !mw2_development_env("MW2_AIM_BODY"))
                             g_sim.player_aim_yaw = msim_eye_yaw(eye);
                         /* The jets and falling can translate the mech after posing.
                          * Move the convergence ray with the eye used by 0x545e0. */
@@ -8078,18 +8096,18 @@ int main(int argc, char **argv)
                     /* the eye: in the cockpit the player's object is at level of detail 4, so the camera rides that
                      * representation's EYEO node (engine 0x100267d0 + the camera's attached object, 0x395d0 in DOS) - for
                      * some mechs well above the full model's (Timber Wolf +1.7 m, Mad Dog +1.5 m) */
-                    if ((g_plpit_ok && !getenv("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, hp) == 0) || mech3d_head_point(&g_pl, hp) == 0) {
-                        if (getenv("MW2_EYE_DY")) hp[1] += (float)atof(getenv("MW2_EYE_DY"));   /* tests */
-                        if (getenv("MW2_EYE_DF")) { float df = (float)atof(getenv("MW2_EYE_DF")), hh2 = g_pl.heading * 3.14159265f / 180.0f; hp[0] += sinf(hh2) * df; hp[2] += cosf(hh2) * df; }
+                    if ((g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, hp) == 0) || mech3d_head_point(&g_pl, hp) == 0) {
+                        if (mw2_development_env("MW2_EYE_DY")) hp[1] += (float)atof(mw2_development_env("MW2_EYE_DY"));   /* tests */
+                        if (mw2_development_env("MW2_EYE_DF")) { float df = (float)atof(mw2_development_env("MW2_EYE_DF")), hh2 = g_pl.heading * 3.14159265f / 180.0f; hp[0] += sinf(hh2) * df; hp[2] += cosf(hh2) * df; }
                         for (int axis = 0; axis < 3; axis++) v.eye[axis] = hp[axis] + (float)player_pose_delta[axis];
                         {   /* the view's roll: half the eye object's (0x3a060: 0x1e190's roll, from 0x3c33f: atan2 of the
                              * matrix's +3 / +4 - its x axis' rise against its y axis') - nonzero when the torso is both twisted
                              * and tilted: the tilt turns the torso about the legs' x axis, then the twist (0x26d05 ->
                              * 0x1e350 -> 0x3bfb2: pitch, yaw, roll 0) */
-                            const mech3d *em = g_plpit_ok && !getenv("MW2_EYE_FULL") && g_plpit.eye_ok ? &g_plpit : &g_pl;
+                            const mech3d *em = g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && g_plpit.eye_ok ? &g_plpit : &g_pl;
                             if (em->eye_ok) v.look_roll = atan2f(em->eye_rot[3], em->eye_rot[4]) * 0.5f * 180.0f / 3.14159265f;
                         }
-                        if (getenv("MW2_DEBUG_EYE")) fprintf(stderr, "eye %.0f %.0f %.0f  origin %d %d %d\n", (double)hp[0], (double)hp[1], (double)hp[2], g_pl.origin[0], g_pl.origin[1], g_pl.origin[2]);
+                        if (mw2_development_env("MW2_DEBUG_EYE")) fprintf(stderr, "eye %.0f %.0f %.0f  origin %d %d %d\n", (double)hp[0], (double)hp[1], (double)hp[2], g_pl.origin[0], g_pl.origin[1], g_pl.origin[2]);
                     } else {
                         v.eye[0] = (float)g_pl.origin[0] + sinf(aim) * 250.0f;
                         v.eye[1] = 1050.0f + g_sim.player_unit.y;
@@ -8110,7 +8128,7 @@ int main(int argc, char **argv)
                         g_eye_view_tilt = msim_angle_servo(g_eye_view_tilt, g_eye_tilt, 36, g_mission_frame_ticks);
                         v.look_yaw += g_eye_view_pan;
                         v.look_pitch = g_pitch * 0.5f - g_eye_view_tilt +
-                            (getenv("MW2_EYE_PITCH") ? (float)atof(getenv("MW2_EYE_PITCH")) : 0.0f);
+                            (mw2_development_env("MW2_EYE_PITCH") ? (float)atof(mw2_development_env("MW2_EYE_PITCH")) : 0.0f);
                     }
                 } else {
                     v.eye[0] = (float)g_pl.origin[0] - sinf(aim) * 2600.0f;
@@ -8191,7 +8209,7 @@ int main(int argc, char **argv)
                         const float scale = g_dos_b8 > 0 ? g_dos_b8 : cockpit_lod_scale(g_win_lines, g_zoom);
                         int repr = dead ? 1 : msim_unit_repr(&g_sim, k);
                         if (!dead && k < 64 && !g_auto_clock) {
-                            if (g_lodq == 1 && !getenv("MW2_NO_LOD") && !g_sim.no_col_lod)
+                            if (g_lodq == 1 && !mw2_development_env("MW2_NO_LOD") && !g_sim.no_col_lod)
                                 repr = actor_draw_repr(k, distance, scale);
                             else g_draw_lod[k] = 0;
                         }
@@ -8356,7 +8374,7 @@ int main(int argc, char **argv)
                             all.parts[all.part_count].has_rot = 0;
                             all.parts[all.part_count].yaw = mech3d_heading(eye[0] - (float)fp->pos[0], eye[2] - (float)fp->pos[2]);
                             ie_world_colour(&all.parts[all.part_count]);
-                            if (getenv("MW2_FACING_LOG") && fp->model.object_count > 0) {   /* TEST hook: once per card */
+                            if (mw2_development_env("MW2_FACING_LOG") && fp->model.object_count > 0) {   /* TEST hook: once per card */
                                 static unsigned char said[4096];
                                 if (q < 4096 && !said[q]) {
                                     const wtb_object *fo = &fp->model.objects[0];
@@ -8513,7 +8531,7 @@ int main(int argc, char **argv)
         {   /* TEST ONLY: MW2_TEST_VIDEO=t:look[,t:look] - the GRAPHICS menu's choice at t autopilot seconds; look = a
              * renderer (enhanced, 3dfx, ...), a texture set (original, titanium) or renderer+textures */
             static int vdone;
-            const char *q = getenv("MW2_TEST_VIDEO");
+            const char *q = mw2_development_env("MW2_TEST_VIDEO");
             int idx = 0;
             while (q && *q) {
                 char nm[32] = "", *plus;
@@ -8537,7 +8555,7 @@ int main(int argc, char **argv)
              * seconds as the Renderer does it, without its message; with MW2_TEST_SIMHASH the GPU's live textures / buffers
              * and the heap after each switch (tools/audit/lookswitch.py) */
             static int ldone;
-            const char *q = getenv("MW2_TEST_LOOKSWITCH");
+            const char *q = mw2_development_env("MW2_TEST_LOOKSWITCH");
             int idx = 0;
             while (q && *q && idx < 64) {
                 char nm[32] = "";
@@ -8562,7 +8580,7 @@ int main(int argc, char **argv)
             g_mm_world_dirty = 0;
         }
         if (g_mm_quit) { write_results(); running = 0; exit_code = 42; }   /* Flee to Windows: the shell leaves too */
-        if (g_sim_ok && g_world && g_sim.over && g_tex_kind == 3 && g_exit_fade_t0 < 0 && !getenv("MW2_NO_EXIT_FADE"))
+        if (g_sim_ok && g_world && g_sim.over && g_tex_kind == 3 && g_exit_fade_t0 < 0 && !mw2_development_env("MW2_NO_EXIT_FADE"))
             g_exit_fade_t0 = g_sim.now;   /* DOS: the exit fade first (exit_fade_level) */
         if (g_sim_ok && g_world && g_sim.over && exit_fade_level(NULL) >= 1.0f) {   /* the mission has ended: results for the shell, then leave */
             test_dump("over");   /* TEST hook */
@@ -8570,8 +8588,8 @@ int main(int argc, char **argv)
             running = 0;
             if (g_mm_flee) exit_code = 42;   /* Flee, after its self-destruct: the shell leaves too */
         }
-        if (g_world && g_sim_ok && getenv("MW2_DEBUG_KILL") && g_sim.now >= 1000) {   /* test: destroy actor n at 1 s */
-            int q = atoi(getenv("MW2_DEBUG_KILL"));
+        if (g_world && g_sim_ok && mw2_development_env("MW2_DEBUG_KILL") && g_sim.now >= 1000) {   /* test: destroy actor n at 1 s */
+            int q = atoi(mw2_development_env("MW2_DEBUG_KILL"));
             if (q >= 0 && q < g_actor_count) g_sim.units[q].destroyed = 1;
         }
         if (g_world && g_fx_ok) {   /* live weapon effects as camera-facing cards */
@@ -8610,7 +8628,7 @@ int main(int argc, char **argv)
                         memcpy(spr[n].quv, g_fxd.card_uv[e->type][cs][pq], sizeof spr[n].quv);
                         drawn = 1;
                     }
-                    if (getenv("MW2_FX_TEST") && getenv("MW2_STATE_DUMP") && e->pos[0] != 0)   /* TEST hook: the card's pool slot, front faces drawn */
+                    if (mw2_development_env("MW2_FX_TEST") && mw2_development_env("MW2_STATE_DUMP") && e->pos[0] != 0)   /* TEST hook: the card's pool slot, front faces drawn */
                         printf("FXCARD now=%d type %x slot %d polys %d drawn %d\n", (int)g_sim.now, e->type, e->slot, g_fxd.card_n[e->type][cs], drawn);
                     if (!drawn) continue;
                 }
@@ -8722,7 +8740,7 @@ int main(int argc, char **argv)
                 spr[n].bb = 1;
                 spr[n].wire_code = 2;   /* image enhancement: red (the projectile pool's type word 0x400) */
                 spr[n].has_tri = 0;
-                { static int said; if (!said && getenv("MW2_FX_TRACE")) { said = 1; fprintf(stderr, "flamer card pool %d slot %d\n", sh->pool, slot); } }
+                { static int said; if (!said && mw2_development_env("MW2_FX_TRACE")) { said = 1; fprintf(stderr, "flamer card pool %d slot %d\n", sh->pool, slot); } }
                 n++;
             }
             if (g_dos_lasers) {   /* MW2_DOS_LASERS=1 - the lasers as glowing beams: a row of camera-facing cards along the beam (1 per 75 cm, 12 m at least).
@@ -8806,7 +8824,7 @@ int main(int argc, char **argv)
                  * moves its light to the blast); the PowerVR edition set its light once, and the enhanced mix follows it */
                 {
                     int ed_light = g_tex_kind == 3;   /* the DOS archive (the DOS and ENHANCED looks) */
-                    if (!(ed_light || getenv("MW2_FXLIGHT")) || getenv("MW2_NO_FXLIGHT")) bi = -1;
+                    if (!(ed_light || mw2_development_env("MW2_FXLIGHT")) || mw2_development_env("MW2_NO_FXLIGHT")) bi = -1;
                 }
                 v.point_light = bi >= 0;
                 if (g_tex_kind == 3 && g_lito_node >= 0 && !v.point_light) {   /* the light object (g_lito_node) */
@@ -8830,7 +8848,7 @@ int main(int argc, char **argv)
                  * The port's effects keep only the resulting type: 3, 6, 0x13, 0x15 come from visual 3 / 6 alone, 0x0c and
                  * 0x11 also from visual 4 (which does not light) - taken as lighting (ASSUMED). The 4 nearest the eye. */
                 v.ti_dyn_n = 0;
-                if (c3d_ti && v.ti_light && !getenv("MW2_NO_FXLIGHT")) {
+                if (c3d_ti && v.ti_light && !mw2_development_env("MW2_NO_FXLIGHT")) {
                     float dist2[GLR_TI_DYN];
                     for (k = 0; k < FX_LIVE; k++) {
                         const fx_live *e = &g_fxw.e[k];
@@ -8899,29 +8917,29 @@ int main(int argc, char **argv)
             last_camode = g_camode;
         }
         v.ortho_w = 0;
-        if (getenv("MW2_VPORT") && g_vport == 0) g_vport = atoi(getenv("MW2_VPORT"));   /* tests: start with a viewport open */
-        if (getenv("MW2_VISION")) g_vision = atoi(getenv("MW2_VISION"));   /* tests */
-        if (getenv("MW2_TGTDISP")) { g_tgtdisp = atoi(getenv("MW2_TGTDISP")); g_tgtdisp_off = g_tgtdisp == 0; }   /* tests */
-        if (getenv("MW2_TEST_NAVAUTO")) { static int set; if (!set++) g_autopilot = 1; }   /* tests */
-        if (getenv("MW2_TEST_TARGET")) { static int set; if (!set++) { g_tgt_sel = atoi(getenv("MW2_TEST_TARGET")); g_tgt_any = 1; } }   /* tests (as q would) */
-        if (getenv("MW2_TEST_DMG") && g_tgt_sel >= 0 && g_sim.armed[g_tgt_sel]) {   /* tests: right arm yellow, left leg red, left arm off */
+        if (mw2_development_env("MW2_VPORT") && g_vport == 0) g_vport = atoi(mw2_development_env("MW2_VPORT"));   /* tests: start with a viewport open */
+        if (mw2_development_env("MW2_VISION")) g_vision = atoi(mw2_development_env("MW2_VISION"));   /* tests */
+        if (mw2_development_env("MW2_TGTDISP")) { g_tgtdisp = atoi(mw2_development_env("MW2_TGTDISP")); g_tgtdisp_off = g_tgtdisp == 0; }   /* tests */
+        if (mw2_development_env("MW2_TEST_NAVAUTO")) { static int set; if (!set++) g_autopilot = 1; }   /* tests */
+        if (mw2_development_env("MW2_TEST_TARGET")) { static int set; if (!set++) { g_tgt_sel = atoi(mw2_development_env("MW2_TEST_TARGET")); g_tgt_any = 1; } }   /* tests (as q would) */
+        if (mw2_development_env("MW2_TEST_DMG") && g_tgt_sel >= 0 && g_sim.armed[g_tgt_sel]) {   /* tests: right arm yellow, left leg red, left arm off */
             static int set; combat_unit *tu = &g_sim.units[g_tgt_sel];
             if (!set++) { tu->armor[4] = tu->armor_max[4] / 2; tu->armor[7] = tu->armor_max[7] / 10; tu->loc_gone[5] = 1; }
         }
-        if (getenv("MW2_TEST_LEG") && g_tgt_sel >= 0 && g_sim.armed[g_tgt_sel] && g_sim.now > 3000) {   /* tests: shoot off the left leg at 3 s */
+        if (mw2_development_env("MW2_TEST_LEG") && g_tgt_sel >= 0 && g_sim.armed[g_tgt_sel] && g_sim.now > 3000) {   /* tests: shoot off the left leg at 3 s */
             static int set; static double last; combat_unit *tu = &g_sim.units[g_tgt_sel];
             if (!set++) { int q; for (q = 0; q < 60 && !tu->loc_gone[7]; q++) combat_hit(tu, 11, 8, 180.0f, &g_sim.rng); }
             if (g_sim.now - last >= 1000) { last = g_sim.now; fprintf(stderr, "leg test %.1fs: at %d,%d heading %.0f gone %d immobile %d destroyed %d\n", g_sim.now / 1000.0,
                 g_actors[g_tgt_sel].mech.origin[0], g_actors[g_tgt_sel].mech.origin[2], g_actors[g_tgt_sel].mech.heading, tu->loc_gone[7], tu->immobile, tu->destroyed); }
         }
-        if (getenv("MW2_TEST_MSG")) { static int sent; if (!sent++) hud_message_v(getenv("MW2_TEST_MSG"), 0); }   /* tests */
-        if (getenv("MW2_TEST_AMMO") && g_sim_ok && g_sim.now >= (int32_t)(atof(getenv("MW2_TEST_AMMO")) * 1000.0)) {
+        if (mw2_development_env("MW2_TEST_MSG")) { static int sent; if (!sent++) hud_message_v(mw2_development_env("MW2_TEST_MSG"), 0); }   /* tests */
+        if (mw2_development_env("MW2_TEST_AMMO") && g_sim_ok && g_sim.now >= (int32_t)(atof(mw2_development_env("MW2_TEST_AMMO")) * 1000.0)) {
             /* tests: "secs" an ammunition bin of the player explodes; "secs:ai" one of the nearest armed enemy with ammo */
             static int done;
             if (!done++) {
                 combat_unit *tu = &g_sim.player_unit;
                 int q, who = -1;
-                if (strstr(getenv("MW2_TEST_AMMO"), "ai")) {
+                if (strstr(mw2_development_env("MW2_TEST_AMMO"), "ai")) {
                     float bd = 1e30f;
                     tu = NULL;
                     for (q = 0; q < g_actor_count; q++) {
@@ -8942,7 +8960,7 @@ int main(int argc, char **argv)
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */
         v.dos_sky_smooth = g_dos_sky_smooth;        /* the port's dos_shading= (the DOS look's Gouraud fill and haze band) */
-        if (getenv("MW2_RADARMODE")) { g_radar_big = atoi(getenv("MW2_RADARMODE")) == 1; g_satmap = atoi(getenv("MW2_RADARMODE")) == 2; g_radar_mode = g_radar_big ? 2 : 1; }   /* tests */
+        if (mw2_development_env("MW2_RADARMODE")) { g_radar_big = atoi(mw2_development_env("MW2_RADARMODE")) == 1; g_satmap = atoi(mw2_development_env("MW2_RADARMODE")) == 2; g_radar_mode = g_radar_big ? 2 : 1; }   /* tests */
         world_fade(r);
         if (g_world) scrub_follow(r, v.free_cam ? v.eye[0] : (float)g_pl.origin[0], v.free_cam ? v.eye[2] : (float)g_pl.origin[2]);
         if (g_world && g_sim_ok && g_sim.now > 0 && !g_paused && !g_mm_depth)
@@ -8951,8 +8969,8 @@ int main(int argc, char **argv)
         if (v.free_cam && w > 1 && h > 0 && v.vfov > 0 && g_tex_kind == 3) {
             g_dos_b8 = g_sim_b8 > 0 ? g_sim_b8 : cockpit_lod_scale(g_win_lines, g_zoom);
         }
-        if (getenv("MW2_TEST_SPARSE") && g_auto_on) {   /* TEST ONLY: draw the pixels only of the frames MW2_SHOT / the autopilot write */
-            const char *q = getenv("MW2_SHOT");
+        if (mw2_development_env("MW2_TEST_SPARSE") && g_auto_on) {   /* TEST ONLY: draw the pixels only of the frames MW2_SHOT / the autopilot write */
+            const char *q = mw2_development_env("MW2_SHOT");
             int need = g_auto_elapsed + g_auto_dt >= g_auto_secs;
             while (q && *q && !need) {
                 float t = (float)atof(q);
@@ -8962,7 +8980,7 @@ int main(int argc, char **argv)
             }
             rb_test_tiny = !need;
         }
-        if (getenv("MW2_TEST_NOHUD")) g_hud_off = 1;   /* TEST ONLY: the 3D picture without the HUD (masks for frame comparisons) */
+        if (mw2_development_env("MW2_TEST_NOHUD")) g_hud_off = 1;   /* TEST ONLY: the 3D picture without the HUD (masks for frame comparisons) */
         perf_mark(0);
         if (g_world && g_satmap && g_pl_ok && g_sim_ok) {   /* F3: the map in place of the 3D view (GBL 0x118e0) */
             static const float black[4] = {0, 0, 0, 1};
@@ -8980,7 +8998,7 @@ int main(int argc, char **argv)
         }
         perf_mark(1);
 #ifndef _WIN32
-        if (getenv("MW2_DOS_DEBUG")) {   /* (MW2_DOS_DEBUG: the DOS-vs-GL corner offsets over a 16 x 12 grid, every 2 s) */
+        if (mw2_development_env("MW2_DOS_DEBUG")) {   /* (MW2_DOS_DEBUG: the DOS-vs-GL corner offsets over a 16 x 12 grid, every 2 s) */
             static Uint32 dbg_last;
             unsigned char *fr = NULL;
             if (SDL_GetTicks() - dbg_last > 2000 && (fr = malloc((size_t)w * (size_t)h * 3))) {
@@ -9003,7 +9021,7 @@ int main(int argc, char **argv)
 #endif
         if (g_sim_ok) {   /* the HUD's power state (see pow_update): 3 shut down, 1 starting, else 2 */
             const combat_unit *pp = &g_sim.player_unit;
-            int st = pp->destroyed ? 4 : pp->shutdown ? 3 : (g_sim.now < g_sim.player_online_at && !getenv("MW2_NO_STARTUP")) ? 1 : 2;
+            int st = pp->destroyed ? 4 : pp->shutdown ? 3 : (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) ? 1 : 2;
             static int prev_st = -1;
             pow_update(st == 4 ? 2 : st, g_sim.now);
             /* engine 0x1001e6c0 (end): the player's controller state changing to 2 (operational - the start-up done, also
@@ -9031,7 +9049,7 @@ int main(int argc, char **argv)
         float vp_wf = 1, vp_hf = 1, td_wf = 1, td_hf = 1;
         int vp_on = pow_window(1, &vp_wf, &vp_hf), td_on = pow_window(1, &td_wf, &td_hf);   /* windows 2 and 17 (see pow_update) */
         const int hud_drawn = g_world && g_hud && g_pl_ok && g_pilot && !g_hud_off &&
-                              (HUD_VIEW || (getenv("MW2_HUD") && g_camode != 4));
+                              (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4));
         if (g_sim_ok && g_world) {
             inst_update(hud_drawn && vp_on && g_vport != 0,
                         hud_drawn && td_on && g_layout_n > HUD_TVIEW && !g_tgtdisp_off);
@@ -9177,7 +9195,7 @@ int main(int argc, char **argv)
              * by a fade (only reloaded with the same slot when the fade back ends, see pal3_upkeep): no HUD flash */
             hud_set_flash(g_hud, 1.0f, 0.0f, 0.0f, g_tex_kind == 3 ? k : 0.0f);
         }
-        if (g_hud && g_world && g_pl_ok && g_pilot && !g_hud_off && (HUD_VIEW || (getenv("MW2_HUD") && g_camode != 4))) {   /* F11: TOGGLE_HUD */
+        if (g_hud && g_world && g_pl_ok && g_pilot && !g_hud_off && (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4))) {   /* F11: TOGGLE_HUD */
             /* The cockpit HUD, laid out as the original (PowerVR edition screenshots): layout values are
              * 320x200 units mapped x2 across and x2.4 down (480 / 200), as the engine scales them (0x10005db0). */
 #define LX(x) ((float)(x) * 2.0f)
@@ -9302,7 +9320,7 @@ int main(int argc, char **argv)
                             /* DOSBox (YELL, E on the Falcon 43 degrees right): CMPMKR1 right of the centre, CRTRGHT beside the
                              * tape - the marker sits on the target's own side, although the tape's numbers rise leftward */
                             mx = dosc ? (float)(cw.rx + fx16_round(cpd * (long long)rel)) * ux : cxu + ux * (float)(int)(rel * ppd);
-                            if (getenv("MW2_DEBUG_CMP")) fprintf(stderr, "cmp rel %.1f mx %.1f tex %u\n", rel, mx, g_hs_cmpmk[0].tex);
+                            if (mw2_development_env("MW2_DEBUG_CMP")) fprintf(stderr, "cmp rel %.1f mx %.1f tex %u\n", rel, mx, g_hs_cmpmk[0].tex);
                             if (mx >= wl && mx <= wr && g_hs_cmpmk[0].tex) hud_draw(g_hud, &g_hs_cmpmk[0], mx, cyu, NULL);
                         }
                         if (elev > -3.0f && ar[2].tex) hud_draw(g_hud, &ar[2], cxu, cyu - 11.0f * uy, NULL);
@@ -9326,7 +9344,7 @@ int main(int argc, char **argv)
                 g_rcl = -1;
                 /* the DOS look (default): the base-set sprites at the DOS pixel size - the original at 1024 x 768 drew
                  * them 1:1 (the bracket 23 px, measured 21); MW2_HUD_3D=1 keeps the 3D editions' 640 / 1024 set */
-                int dos = getenv("MW2_HUD_BASE") && g_hs_reticle_dos.tex;   /* tests: the 320 x 200 set at the DOS size */
+                int dos = mw2_development_env("MW2_HUD_BASE") && g_hs_reticle_dos.tex;   /* tests: the 320 x 200 set at the DOS size */
                 if (g_sim_ok && g_sel_weapon >= 0 && g_sel_weapon < g_sim.player_unit.weapon_count) {
                     const combat_weapon *cw = &g_sim.player_unit.weapons[g_sel_weapon];
                     int wid = cw->weapon, kind = combat_weapon_kind(wid), on = 0;
@@ -9505,9 +9523,10 @@ int main(int argc, char **argv)
                  * (1.5 px, a lighter yellow) */
                 const int rmode = g_radar_big ? 2 : 1, pxr = !g_satmap;
                 const hud_win rdw = rmode == 1 ? hud_window(0, 0, 0, 0, 0, 0xa3d) : hud_window(0, 0, 0, 0, 0x147b, 0x2148);
+                const int radar_w = (int)lrintf(640.0f / rdw.ux), radar_h = (int)lrintf(480.0f / rdw.uy);
                 hud_win rw = rdw;
                 {
-                    const int W1 = (int)lrintf(640.0f / rdw.ux) - 1, H1 = (int)lrintf(480.0f / rdw.uy) - 1;
+                    const int W1 = radar_w - 1, H1 = radar_h - 1;
                     rw.x0 = fx16_round((long long)(rmode == 1 ? 1311 : 8520) * W1); rw.x1 = fx16_round((long long)(rmode == 1 ? 17039 : 57015) * W1);
                     rw.y0 = fx16_round((long long)(rmode == 1 ? 1311 : 0) * H1); rw.y1 = fx16_round((long long)(rmode == 1 ? 22282 : 65536) * H1);
                     rw.rx = rw.x0 + fx16_round((long long)(rw.x1 - rw.x0) * (rmode == 1 ? 0 : 0x147b));
@@ -9641,9 +9660,9 @@ int main(int argc, char **argv)
                             const int RW = rw.x1 - rw.x0 + 1, RH = rw.y1 - rw.y0 + 1;
                             dos_radar_point(RW, RH, wx, wz, g_sim.player_eye_ok ? g_sim.player_eye[0] : (float)g_pl.origin[0],
                                             g_sim.player_eye_ok ? g_sim.player_eye[2] : (float)g_pl.origin[2], g_pl.heading,
-                                            (int)lrintf(rcm * 2.0f), w, h, &rx2, &ry2);
-                            dd2 = dos_radar_inside(RW, RH, rx2, ry2, w, h) ? 0.0f : 1e12f;
-                            if (dd2 > 0 && istgt) dos_radar_edge(RW, RH, rx2, ry2, w, h, &rx2, &ry2);
+                                            (int)lrintf(rcm * 2.0f), radar_w, radar_h, &rx2, &ry2);
+                            dd2 = dos_radar_inside(RW, RH, rx2, ry2, radar_w, radar_h) ? 0.0f : 1e12f;
+                            if (dd2 > 0 && istgt) dos_radar_edge(RW, RH, rx2, ry2, radar_w, radar_h, &rx2, &ry2);
                             bx = (float)(rw.x0 + rx2) * rw.ux; by = (float)(rw.y0 + ry2) * rw.uy;
                         }
                         if (dd2 > rad * rad) {
@@ -9664,10 +9683,10 @@ int main(int argc, char **argv)
                         if (sp->tex) hud_draw(g_hud, sp, bx, by, NULL);
                         else if (nvq < 0) hud_rect(g_hud, bx - 1.5f, by - 1.5f, 3.0f, 3.0f, blipc);
                         if (nvq < 0 && !istgt) { if (q >= g_actor_count) nblip_t++; else nblip_u++; }
-                        if (nvq < 0 && !istgt && q >= g_actor_count && getenv("MW2_RADAR_LOG") && g_tex_kind == 3 && pxr && dd2 <= rad * rad)
+                        if (nvq < 0 && !istgt && q >= g_actor_count && mw2_development_env("MW2_RADAR_LOG") && g_tex_kind == 3 && pxr && dd2 <= rad * rad)
                             printf("RADARTHING now=%d %d %d\n", (int)g_sim.now, (int)lrintf(bx / rw.ux), (int)lrintf(by / rw.uy));   /* TEST hook: a thing's blip, screen pixels */
                     }
-                    if (getenv("MW2_RADAR_LOG")) {   /* TEST hook: the plain blips drawn (units, things) */
+                    if (mw2_development_env("MW2_RADAR_LOG")) {   /* TEST hook: the plain blips drawn (units, things) */
                         static double last = -1;
                         if (g_sim.now / 1000.0 >= last + 1.0) { last = g_sim.now / 1000.0; printf("RADAR t=%.1f units %d things %d\n", g_sim.now / 1000.0, nblip_u, nblip_t); }
                     }
@@ -9957,7 +9976,7 @@ int main(int argc, char **argv)
                         if (ax < ay) { t3 = ax; ax = ay; ay = t3; }
                         snprintf(kph, sizeof kph, "%d kph", (int)((double)(((4 * ax + az + ay) >> 2) / 10002) * 1.5) * (g_spd_srv < 0 ? -1 : 1));   /* the sign c[0xb]'s (+0x2c, 0x100184bf) */
                     }
-                    if (getenv("MW2_KPH_TRACE")) fprintf(stderr, "kph %.2fs %s (%.1f cm/s, heading %.2f)\n", g_sim.now / 1000.0, kph, g_pl_speed, g_pl.heading);   /* tests */
+                    if (mw2_development_env("MW2_KPH_TRACE")) fprintf(stderr, "kph %.2fs %s (%.1f cm/s, heading %.2f)\n", g_sim.now / 1000.0, kph, g_pl_speed, g_pl.heading);   /* tests */
                     {   /* at instrument 17's window (DOS table entry 17: (275,130)-(317,195)) and its reference (0, 0.9) (0x96ac0 ->
                          * +0x34, drawn there by 0x32085; 3Dfx 0x10018470 the same): 640 x 480 (551, 453), 1024 x 768 (882, 727)
                          * (the port had (551, 453) in HUD units: 2 px high at 1024 x 768). Reversing (+0x2c < 0) in blue,
@@ -10022,7 +10041,7 @@ int main(int argc, char **argv)
                                 rgy = (float)(txw.ry + fhp) * txw.uy;
                     if (tgt >= 0) {
                         dmg_set *ds = NULL;
-                        if (getenv("MW2_TARGET_OUTLINE") && g_sim.armed[tgt]) ds = target_outline(g_ma ? g_ma : NULL, g_actors[tgt].skel);   /* the damage outline instead (tests) */
+                        if (mw2_development_env("MW2_TARGET_OUTLINE") && g_sim.armed[tgt]) ds = target_outline(g_ma ? g_ma : NULL, g_actors[tgt].skel);   /* the damage outline instead (tests) */
                         if (!shaded && !snow) {   /* the target's wireframe, from where the player stands */
                             const world_actor *ta2 = &g_actors[tgt];
                             /* the posed parts are already in the world (heading applied): only the viewing direction turns */
@@ -10182,7 +10201,7 @@ int main(int argc, char **argv)
                 }
             }
             }
-            if (getenv("MW2_HUD_RECTS")) {   /* TEST hook: the HUD elements' rectangles in window pixels (x0 y0 x1 y1), once a
+            if (mw2_development_env("MW2_HUD_RECTS")) {   /* TEST hook: the HUD elements' rectangles in window pixels (x0 y0 x1 y1), once a
                                               * second: side -1 left-hand, 1 right-hand, 0 centred (hud_side) */
                 static double last = -1;
                 if (g_sim.now / 1000.0 >= last + 1.0 || g_sim.now / 1000.0 < last) {
@@ -10328,7 +10347,7 @@ int main(int argc, char **argv)
         if (g_hud && g_exit_tint_due) { HUD_BEGIN(g_hud, w, h); exit_tint(w, h); hud_end(g_hud); }   /* no HUD pass this frame */
         if (g_hud) hud_set_flash(g_hud, 0, 0, 0, 0);
         if (g_render_w && g_world && g_lr_fbo[0]) { lowres_present(g_out_w, g_out_h); w = g_out_w; h = g_out_h; }
-        if (g_sim_ok && g_world && g_hud && !getenv("MW2_NO_STARTUP") && (g_tex_kind == 3 || c3d_ti)) {
+        if (g_sim_ok && g_world && g_hud && !mw2_development_env("MW2_NO_STARTUP") && (g_tex_kind == 3 || c3d_ti)) {
             /* the palette fade from black at the mission start (engine 0x10007900 -> 0x100079d0 -> 0x1002b090 ->
              * 0x1002ad50; DOS 0x15070 -> 0x3eae0 -> 0x3e7d0): the palette starts all black (slot 0x10, 0x1002b0c0); the
              * time-of-day code skips its first two frames, on the third it fades to the day's palette over 0x16a ticks
@@ -10364,8 +10383,8 @@ int main(int argc, char **argv)
         }
         test_frame(w, h);   /* TEST hook (tests/sequences) */
         if (g_auto_clock) g_auto_elapsed = (float)g_auto_ticks / 182.0f;
-        else if (g_auto_on && (g_world || getenv("MW2_TEST_VIEWER"))) g_auto_elapsed += g_auto_dt;
-        if (g_auto_on && (g_world || getenv("MW2_TEST_VIEWER")) && g_auto_elapsed >= g_auto_secs) {
+        else if (g_auto_on && (g_world || mw2_development_env("MW2_TEST_VIEWER"))) g_auto_elapsed += g_auto_dt;
+        if (g_auto_on && (g_world || mw2_development_env("MW2_TEST_VIEWER")) && g_auto_elapsed >= g_auto_secs) {
             test_dump("final");   /* TEST hook */
             unsigned char *px = malloc((size_t)w * (size_t)h * 3);
             FILE *of = fopen(g_auto_out, "wb");
@@ -10377,7 +10396,7 @@ int main(int argc, char **argv)
             }
             if (of) fclose(of);
             free(px);
-            if (getenv("MW2_DEBUG_FIRE")) printf("fire: hits %d misses %d ending %d shots %d shutdown %d attacks %d mask %x w0 state %d ammo %d\n", g_sim.hits, g_sim.misses, g_sim.ending, g_sim.shot_count, g_sim.player_unit.shutdown, g_sim.player_attacks, g_sim.player_fire_mask, g_sim.player_unit.weapons[0].state, g_sim.player_unit.weapons[0].ammo);
+            if (mw2_development_env("MW2_DEBUG_FIRE")) printf("fire: hits %d misses %d ending %d shots %d shutdown %d attacks %d mask %x w0 state %d ammo %d\n", g_sim.hits, g_sim.misses, g_sim.ending, g_sim.shot_count, g_sim.player_unit.shutdown, g_sim.player_attacks, g_sim.player_fire_mask, g_sim.player_unit.weapons[0].state, g_sim.player_unit.weapons[0].ammo);
             printf("autopilot: %.1f s, height %.1f m, at %d,%d heading %.0f, %.0f km/h, armour %d, %s\n", (double)g_auto_elapsed,
                    (double)(g_sim.player_unit.y / 100.0f),
                    g_pl.origin[0], g_pl.origin[2], (double)g_pl.heading, (double)(g_pl_speed * 0.036f),
@@ -10442,7 +10461,7 @@ static void on_shot(void *u, int weapon, int owner, int sound, float x, float z)
 {
     int snd = combat_weapon_sound(weapon);
     (void)u;
-    if (getenv("MW2_SFX_TRACE")) fprintf(stderr, "shot w=%d owner=%d sound=%d snd=%d sfx=%p\n", weapon, owner, sound, snd, (void *)g_sfx);
+    if (mw2_development_env("MW2_SFX_TRACE")) fprintf(stderr, "shot w=%d owner=%d sound=%d snd=%d sfx=%p\n", weapon, owner, sound, snd, (void *)g_sfx);
     if (!sound || snd <= 0) return;
     if (owner < 0) {
         /* the player's own (0x100437a0 -> 0x10043b52, DOS 0x52080: the volley's first projectile): in the cockpit view

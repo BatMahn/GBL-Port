@@ -1,3 +1,4 @@
+#include "development.h"
 /* msim.c - see msim.h. */
 #include "msim.h"
 static unsigned rnd_ms(unsigned *x);
@@ -303,7 +304,7 @@ static int tgt_within(msim *s, int table, int type, int idx)
      * cleared while starting and when destroyed) and the nav has NAVP +16 set; inside the radius during the start-up
      * marks nothing (the port had marked it at once) */
     if (type == 1 && table == 0 && s->navs[idx].shown && !s->player_unit.destroyed &&
-        !((float)s->now < s->player_online_at && !getenv("MW2_NO_STARTUP"))) s->navs[idx].visited = 1;
+        !((float)s->now < s->player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) s->navs[idx].visited = 1;
     return 1;
 }
 static int tgt_test(msim *s, int table, uint32_t kind, int type, int idx)
@@ -336,7 +337,7 @@ static int cb_targets(void *u, int table, int node, uint32_t kind, const char *t
         if (strcasecmp(s->navs[i].name, t) == 0 && (class_widen(s->navs[i].cls) & kind)) { if (n < 16) { n++; ok += tgt_test(s, table, kind, 1, i); } else over++; }
     for (i = 0; s->world && i < s->bld_count; i++)
         if (strcasecmp(s->world->parts[s->bld[i].intact].rec, t) == 0 && (class_widen((unsigned)s->bld[i].type) & kind)) { if (n < 16) { n++; ok += tgt_test(s, table, kind, 4, i); } else over++; }
-    if (over && getenv("MW2_TARGET_CAP_TRACE")) fprintf(stderr, "%s table %d node %d target %s: %d over the 16\n", s->scene, table, node, t, over);   /* TEST ONLY */
+    if (over && mw2_development_env("MW2_TARGET_CAP_TRACE")) fprintf(stderr, "%s table %d node %d target %s: %d over the 16\n", s->scene, table, node, t, over);   /* TEST ONLY */
     *n_ok = ok;
     return n;
 }
@@ -373,7 +374,7 @@ static void cb_finished(void *u, int t, int i, int ok)
             }
             text[b] = 0;
         }
-        if (getenv("MW2_RADIO_TRACE")) fprintf(stderr, "radio node %d at %d ms\n", i, (int)s->now);   /* TEST ONLY trace */
+        if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio node %d at %d ms\n", i, (int)s->now);   /* TEST ONLY trace */
         if (s->on_radio_msg) { if (snd[0] || text[0]) s->on_radio_msg(s->shot_user, snd, text); }
         else if (snd[0] && s->on_radio) s->on_radio(s->shot_user, snd);
         s->logic.announced[i] = 1;
@@ -454,7 +455,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             }
         }
         if (pl.gravity_g <= 0) pl.gravity_g = 1.0f;
-        if (getenv("MW2_DEBUG_PLANET")) fprintf(stderr, "planet %s: %.4f g, temp %d, jet damping %.0f\n", scene, pl.gravity_g, (int)pl.temperature, pl.jet_damping);
+        if (mw2_development_env("MW2_DEBUG_PLANET")) fprintf(stderr, "planet %s: %.4f g, temp %d, jet damping %.0f\n", scene, pl.gravity_g, (int)pl.temperature, pl.jet_damping);
         combat_set_planet(&pl);
         s->planet = pl;
         /* top speed falls with the planet's gravity: DOSBox, the Timber Wolf at full throttle reads 75 kph on JACK (1.1 g)
@@ -478,7 +479,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     /* Keep the existing combat stream offset after the startup draws move to the DOS table. */
     for (i = 0; i <= count; i++) (void)rnd_ms(&s->rng);
     s->player_online_at = 1093.0f * 1000.0f / 182.0f;
-    combat_damage_live = getenv("MW2_NO_STARTUP") != NULL;   /* DAT_1024c570 = 0 at the mission start (0x1002388d) */
+    combat_damage_live = mw2_development_env("MW2_NO_STARTUP") != NULL;   /* DAT_1024c570 = 0 at the mission start (0x1002388d) */
     s->armed = calloc((size_t)(count > 0 ? count : 1), sizeof *s->armed);
     if (!s->units || !s->armed) return -1;
     {   /* the units' heat-sink tiers see the temperature as it stands when each GPS chunk is read: 25 before the tree's
@@ -491,7 +492,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         pl_after = calloc((size_t)(count > 0 ? count : 1), sizeof *pl_after);
         for (i = 0; pl_after && i < count; i++) {
             pl_after[i] = have_tree && bwd_after_planet(&tm, actors[i].group);
-            if (getenv("MW2_DEBUG_PLANET")) fprintf(stderr, "unit %d %s (%s): built %s the planet\n", i, actors[i].loadout, actors[i].group, pl_after[i] ? "after" : "before");
+            if (mw2_development_env("MW2_DEBUG_PLANET")) fprintf(stderr, "unit %d %s (%s): built %s the planet\n", i, actors[i].loadout, actors[i].group, pl_after[i] ? "after" : "before");
         }
         if (have_tree) bwd_mission_free(&tm);
     }
@@ -565,7 +566,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             free(d);
         }
     }
-    if (getenv("MW2_DEBUG_LOADOUT")) fprintf(stderr, "player loadout %s\n", s->player_loadout);   /* tests */
+    if (mw2_development_env("MW2_DEBUG_LOADOUT")) fprintf(stderr, "player loadout %s\n", s->player_loadout);   /* tests */
     {   /* the player's GPS: the record holding it (USERSTAR in the campaign / Instant Action), as for the units above */
         bwd_mission tm;
         int after = 0;
@@ -573,11 +574,11 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             after = bwd_after_planet(&tm, s->player_rec[0] ? s->player_rec : "USERSTAR");
             bwd_mission_free(&tm);
         }
-        if (getenv("MW2_DEBUG_PLANET")) fprintf(stderr, "player (%s): built %s the planet\n", s->player_rec[0] ? s->player_rec : "USERSTAR", after ? "after" : "before");
+        if (mw2_development_env("MW2_DEBUG_PLANET")) fprintf(stderr, "player (%s): built %s the planet\n", s->player_rec[0] ? s->player_rec : "USERSTAR", after ? "after" : "before");
         combat_set_load_temperature(after ? s->planet.temperature : COMBAT_TEMP_BEFORE_PLANET);
     }
     if (combat_init(&s->player_unit, a, s->player_loadout) != 0) {
-        if (getenv("MW2_DEBUG_LOADOUT")) fprintf(stderr, "loadout %s failed: TBR00STD\n", s->player_loadout);
+        if (mw2_development_env("MW2_DEBUG_LOADOUT")) fprintf(stderr, "loadout %s failed: TBR00STD\n", s->player_loadout);
         snprintf(s->player_skel, sizeof s->player_skel, "TIMBRWLF");
         snprintf(s->player_loadout, sizeof s->player_loadout, "TBR00STD");
         combat_init(&s->player_unit, a, s->player_loadout);
@@ -612,7 +613,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             s->chunky = 1;
             if (dp_read_file("MW2SND.CFG", &snd, &sl) == 0) { if (sl >= 0x28) s->chunky = (snd[0x24] | snd[0x25] << 8 | snd[0x26] << 16 | snd[0x27] << 24) != 0; free(snd); }
         }
-        if (getenv("MW2_DEBUG_LOADOUT")) fprintf(stderr, "MW2DIF: unlimited ammo %d, invulnerable %d, collision damage %d, heat tracking %d, difficulty %d\n", v[0], v[1], v[3], v[4], v[5]);
+        if (mw2_development_env("MW2_DEBUG_LOADOUT")) fprintf(stderr, "MW2DIF: unlimited ammo %d, invulnerable %d, collision damage %d, heat tracking %d, difficulty %d\n", v[0], v[1], v[3], v[4], v[5]);
     }
     s->player_unit.hold_fire_above = 65.0f;      /* headless test player; glview sets 0 (you decide) */
     pl_rec = s->player_skel;
@@ -680,7 +681,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     s->col_repr = calloc((size_t)(count ? count : 1), 1);
     s->col_lod = calloc((size_t)count + 1, sizeof *s->col_lod);
     s->col_lod_ok = calloc((size_t)count + 1, sizeof *s->col_lod_ok);
-    s->no_col_lod = getenv("MW2_NO_COL_LOD") != NULL || getenv("MW2_NO_LOD") != NULL;   /* TEST ONLY */
+    s->no_col_lod = mw2_development_env("MW2_NO_COL_LOD") != NULL || mw2_development_env("MW2_NO_LOD") != NULL;   /* TEST ONLY */
     s->cmd = calloc((size_t)(count ? count : 1), sizeof *s->cmd);
     s->cmd_target = calloc((size_t)(count ? count : 1), sizeof *s->cmd_target);
     s->engage = calloc((size_t)(count ? count : 1), sizeof *s->engage);
@@ -717,7 +718,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         }
         ai_set_class(&s->minds[i], actors[i].unit_class, s->units ? s->units[i].tons : 0);
     }
-    if (getenv("MW2_AI_SEED")) for (i = 0; s->minds && i < count; i++) s->minds[i].rng ^= (unsigned)strtoul(getenv("MW2_AI_SEED"), NULL, 0) * 2654435761u;   /* TEST ONLY: sample the AI's random choices */
+    if (mw2_development_env("MW2_AI_SEED")) for (i = 0; s->minds && i < count; i++) s->minds[i].rng ^= (unsigned)strtoul(mw2_development_env("MW2_AI_SEED"), NULL, 0) * 2654435761u;   /* TEST ONLY: sample the AI's random choices */
     s->air_speed = calloc((size_t)(count ? count : 1), sizeof *s->air_speed);
     s->avoid_next = calloc((size_t)(count ? count : 1), sizeof *s->avoid_next);
     s->avoid_side = calloc((size_t)(count ? count : 1), sizeof *s->avoid_side);
@@ -863,7 +864,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     /* the player starts at table 0's start node target (e.g. CYANST01) */
     if (s->logic.table_count > 0) {
         const msim_nav *st = find_nav(s, s->logic.tables[0].nodes[0].target);
-        if (st) { s->player[0] = st->x; s->player[2] = st->z; s->player_unit.y = st->y; if (getenv("MW2_DBG_START")) fprintf(stderr, "START %s y=%.0f ground=%.0f\n", st->name, (double)st->y, (double)msim_ground(s, st->x, st->z, 1e9f)); }
+        if (st) { s->player[0] = st->x; s->player[2] = st->z; s->player_unit.y = st->y; if (mw2_development_env("MW2_DBG_START")) fprintf(stderr, "START %s y=%.0f ground=%.0f\n", st->name, (double)st->y, (double)msim_ground(s, st->x, st->z, 1e9f)); }
     }
     s->player_target = -1;
     s->player_facing = 0;
@@ -981,7 +982,7 @@ static void unit_first_start(msim *s, int i)
     if (boot && !fixed_unit(&s->actors[i]) &&
         (s->actors[i].friendly || s->actors[i].alliance != 1) && startup_sound_in_range(s, i))
         (void)dos_roll(s, 10);   /* GBL 0x4184d selects the startup sound fallback. */
-    if (getenv("MW2_STARTUP_TRACE"))
+    if (mw2_development_env("MW2_STARTUP_TRACE"))
         fprintf(stderr, "startup timer slot %d at tick %d delay %u online %.3fs\n",
                 i + 1, (int)((int64_t)s->now * 182 / 1000), ticks, s->online_at[i] / 1000.0);
     unit_startup_sound(s, i);
@@ -1368,7 +1369,7 @@ static void node_assign(msim *s, int table, int leader)
          * pop reads slot +0x140 - 1 (+0x128): the assignment is lost */
         if (m->counter) return;
         if (!ai_allows(&s->ai, m, st)) return;                      /* 0x10013e00 -> 0x10013d90 */
-        if (getenv("MW2_DEBUG_NODE_TASKS")) {   /* TEST ONLY */
+        if (mw2_development_env("MW2_DEBUG_NODE_TASKS")) {   /* TEST ONLY */
             float tp[3] = {0, 0, 0}, tr = 0;
             task_pos(s, tcode, tp, &tr);
             fprintf(stderr, "node task %.2f table %d kind %#x actor %d (%s) state %d -> %d target %#x %s at %.0f,%.0f,%.0f range %.0f\n", s->now / 1000.0,
@@ -1412,7 +1413,7 @@ static unsigned dos_roll(void *context, unsigned limit)
     msim *s = context;
     if (!limit) return 0;
     const unsigned value = rnd_ms(&s->dos_rng);
-    if (s->boot_frame < 4 && getenv("MW2_STARTUP_TRACE"))
+    if (s->boot_frame < 4 && mw2_development_env("MW2_STARTUP_TRACE"))
         fprintf(stderr, "startup draw %u limit %u value %u\n", s->dos_rng_index, limit, value % limit);
     if (++s->dos_rng_index == 127) {
         s->dos_rng_index = 0;
@@ -1583,7 +1584,7 @@ static void aim_trace(const msim *s, const msim_shot *sh, const char *what, cons
     const float *d = sh->aim_d;
     float ay = atan2f(d[0], d[2]), v[3], t, m[3], ml, vl;
     int k;
-    if (!getenv("MW2_AIM_TRACE") || !s->player_eye_ok) return;
+    if (!mw2_development_env("MW2_AIM_TRACE") || !s->player_eye_ok) return;
     for (k = 0; k < 3; k++) v[k] = p[k] - sh->aim_o[k];
     t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
     for (k = 0; k < 3; k++) m[k] = v[k] - d[k] * t;
@@ -1617,7 +1618,7 @@ static int fx_start(msim *s, int type, const float p[3])
     if (s->fxd && s->fxw) {
         fi = fx_spawn(s->fxw, s->fxd, type, p, sim_ticks(s));
         if (fi < 0) {
-            if (getenv("MW2_AREA_TRACE")) fprintf(stderr, "fxrefused %.2f type %d (pool slots %d)\n", s->now / 1000.0, type, type >= 0 && type < FX_TYPES ? s->fxd->slots[type] : 0);   /* TEST ONLY */
+            if (mw2_development_env("MW2_AREA_TRACE")) fprintf(stderr, "fxrefused %.2f type %d (pool slots %d)\n", s->now / 1000.0, type, type >= 0 && type < FX_TYPES ? s->fxd->slots[type] : 0);   /* TEST ONLY */
             s->fx_refused = 1; return -1;
         }
         s->fxw->e[fi].has_rot = s->fx_rot_ok;
@@ -1655,7 +1656,7 @@ static void effect(msim *s, int type, const float p[3], int chunks)
         a->follow = fx_flags(type) & 1 ? s->fx_follow : -2;
         a->follow_node = s->fx_follow_node;
     }
-    if (type >= 0 && type < FX_TYPES && fx_damaging(type) && getenv("MW2_AREA_TRACE")) {
+    if (type >= 0 && type < FX_TYPES && fx_damaging(type) && mw2_development_env("MW2_AREA_TRACE")) {
         const int slot = fi >= 0 ? s->fxw->e[fi].slot : -1;
         const float radius = (unsigned)slot < 32 ? s->fxd->radius[type][slot] : 0.0f;
         fprintf(stderr, "area %.2f type %d slot %d r %.0f at %.0f %.0f %.0f end +%d\n",
@@ -2461,7 +2462,7 @@ static int actor_gait(msim *s, int i, int32_t frame_ticks)
                        anim_player_step(&ac->anim, anim, sequence, gait, rate, (float)frame_ticks);
     if (mech3d_dos_hips) mech3d_dos_anim_apply(&ac->mech, &ac->anim, anim);
     ac->t = anim->t;
-    const char *trace = getenv("MW2_ANIM_TRACE");
+    const char *trace = mw2_development_env("MW2_ANIM_TRACE");
     if (trace && i == atoi(trace))
         fprintf(stderr, "anim %.2fs actor %d held %d vy %.2f fuel %.0f jet %d y %.0f ground %.0f throttle %.2f key %.2f (seq %d)\n",
                 s->now / 1000.0, i, held, unit->vy, unit->jet_fuel, m->jet, unit->y, unit->ground, throttle, ac->t, anim->cur);
@@ -2729,7 +2730,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                             float py = (dos_contact ? projected[1] : c[1] + n[1] * rr) - ch;
                             float pz = dos_contact ? projected[2] : c[2] + n[2] * rr;
                             float gnd = msim_ground(s, px, pz, py + ch);   /* 0x10010080 at the centre */
-                            if (getenv("MW2_CONTACT_TRACE")) fprintf(stderr, "contact %.2fs actor %d -> %d n %.2f %.2f %.2f dv %.2f feet %.0f above %.0f air %d\n", s->now / 1000.0, i, hit, n[0], n[1], n[2], dv, py, py - gnd, (int)air);
+                            if (mw2_development_env("MW2_CONTACT_TRACE")) fprintf(stderr, "contact %.2fs actor %d -> %d n %.2f %.2f %.2f dv %.2f feet %.0f above %.0f air %d\n", s->now / 1000.0, i, hit, n[0], n[1], n[2], dv, py, py - gnd, (int)air);
                             if (!flyer && n[1] > 0.70710677f && py - gnd < 1000.0f && py - gnd > -10000.0f) {   /* landed on it (0x10019c4e) */
                                 /* the engine: the position projected onto the sphere (0x1000ba20), the feet taken as 1 cm under
                                  * the terrain there (local_5c = -1) - so it stands on the terrain at that point, inside the
@@ -2833,7 +2834,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                                 combat_collision(&s->units[i], sp3, wn[1], atan2f(-wn[0], -wn[2]) * 57.29578f - (ac->mech.heading + m->twist), &s->rng);   /* off heading + twist (GBL 0x20bc7: object +0x60 + +0x6c) */
                             msim_impact_damage(s, i, sp3);
                         }
-                        if (getenv("MW2_BLOCK_TRACE") && atoi(getenv("MW2_BLOCK_TRACE")) == i)   /* TEST ONLY */
+                        if (mw2_development_env("MW2_BLOCK_TRACE") && atoi(mw2_development_env("MW2_BLOCK_TRACE")) == i)   /* TEST ONLY */
                             fprintf(stderr, "block %.2fs actor %d at %d,%d by %s n %.2f %.2f %.2f\n", s->now / 1000.0, i, ac->mech.origin[0], ac->mech.origin[2],
                                     g_block_what ? g_block_what : "terrain", wn[0], wn[1], wn[2]);
                     }
@@ -2928,7 +2929,7 @@ void msim_step(msim *s, int32_t dt_ms)
     for (i = 0; i < s->actor_count; i++) {
         world_actor *ac = &s->actors[i];
         if (s->armed[i] && s->units[i].destroyed) continue;
-        const int live_anim = ac->have_anim && s->anim_pl && !getenv("MW2_NO_POSE_OFF");
+        const int live_anim = ac->have_anim && s->anim_pl && !mw2_development_env("MW2_NO_POSE_OFF");
         ac->mech.pose_off = live_anim && !mech3d_dos_hips ? s->anim_pl[i].off : NULL;
         ac->mech.pose_dos = live_anim && mech3d_dos_hips ? &s->anim_pl[i] : NULL;
         mech3d_pose(&ac->mech, ac->have_anim ? &ac->anim : NULL, ac->t);
@@ -3252,7 +3253,7 @@ void msim_step(msim *s, int32_t dt_ms)
                 }
             }
         }
-        if (getenv("MW2_TEST_HOLD_ACTOR") && atoi(getenv("MW2_TEST_HOLD_ACTOR")) == i) {   /* TEST hook: this unit stands still
+        if (mw2_development_env("MW2_TEST_HOLD_ACTOR") && atoi(mw2_development_env("MW2_TEST_HOLD_ACTOR")) == i) {   /* TEST hook: this unit stands still
                                                                                                * (no walking, turning, jets, dodges or fire) */
             m->throttle = 0; m->turn = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; m->jet_side = 0; m->wants_fire = 0; m->reverse = 0;
         }
@@ -3347,16 +3348,16 @@ void msim_step(msim *s, int32_t dt_ms)
                 m->leg_demand = ground_leg_demand(turn, (int32_t)lrintf(m->spd_servo * (65536.0f / 182.0f)), 0);
             }
         }
-        if (getenv("MW2_TEST_KILL")) {   /* tests: "ms:actor[,actor...]" - those actors die at ms with nothing blown off
+        if (mw2_development_env("MW2_TEST_KILL")) {   /* tests: "ms:actor[,actor...]" - those actors die at ms with nothing blown off
                                           * (as the DOS "palex" cheat, GBL 0x46530 -> 0x25680 on the target: a standing wreck) */
-            const char *kp = strchr(getenv("MW2_TEST_KILL"), ':');
-            if (kp && s->now >= atoi(getenv("MW2_TEST_KILL")))
+            const char *kp = strchr(mw2_development_env("MW2_TEST_KILL"), ':');
+            if (kp && s->now >= atoi(mw2_development_env("MW2_TEST_KILL")))
                 for (kp++; *kp; kp += strcspn(kp, ",") + (kp[strcspn(kp, ",")] != 0)) if (atoi(kp) == i) self_destruct(s, i);
         }
-        if (getenv("MW2_TEST_LEG") && s->now >= atoi(getenv("MW2_TEST_LEG")) && s->armed[i] && !s->units[i].loc_gone[7]) {   /* tests: the left leg shot off */
+        if (mw2_development_env("MW2_TEST_LEG") && s->now >= atoi(mw2_development_env("MW2_TEST_LEG")) && s->armed[i] && !s->units[i].loc_gone[7]) {   /* tests: the left leg shot off */
             int q; for (q = 0; q < 80 && !s->units[i].loc_gone[7]; q++) combat_hit(&s->units[i], 11, 8, 180.0f, &s->rng);
         }
-        if (getenv("MW2_STARTUP_TRACE") && i < 256) {   /* TEST ONLY: each unit's first move (> 10 cm across), leg turn (> 1 deg),
+        if (mw2_development_env("MW2_STARTUP_TRACE") && i < 256) {   /* TEST ONLY: each unit's first move (> 10 cm across), leg turn (> 1 deg),
                                                           * torso twist (> 1 deg), weapon fire and power-up ("up": dx / dz
                                                           * = how far it went while starting) against its start-up */
             static int32_t sx[256], sz[256]; static float sh[256]; static float first[256][5]; static int seen[256];
@@ -3375,7 +3376,7 @@ void msim_step(msim *s, int32_t dt_ms)
                     }
             }
         }
-        if (getenv("MW2_AI_TRACE") && i == atoi(getenv("MW2_AI_TRACE")) && (s->now / dt_ms) % 10 == 0) {   /* tests: one AI every 10 steps */
+        if (mw2_development_env("MW2_AI_TRACE") && i == atoi(mw2_development_env("MW2_AI_TRACE")) && (s->now / dt_ms) % 10 == 0) {   /* tests: one AI every 10 steps */
             fprintf(stderr, "ai %.2fs actor %d at %d,%d y %.0f immobile %d heading %.1f turn %.0f avoid %.0f/%d goal %.1f\n", s->now / 1000.0, i, ac->mech.origin[0], ac->mech.origin[2], s->units[i].y, s->units[i].immobile,
                     ac->mech.heading, m->turn, s->avoid_side && s->avoid_side[i] ? m->turn : 0.0f, s->avoid_side ? s->avoid_side[i] : 0, v.has_goal ? v.goal_bearing : -999.0f);
             fprintf(stderr, "ai %.2fs actor %d %s man %d (prev %d) thr %.2f%s speed %.0f twist %.1f->%.1f pitch %.1f->%.1f lock %#x tgt %d fire %d heat %.1f\n",
@@ -3959,7 +3960,7 @@ static void player_aim_scan(msim *s)
 {
     if (!s->player_aim_free || s->player_unit.destroyed) return;
     const float body[3] = {s->player[0], s->player_unit.y + 665.0f, s->player[2]};
-    const int use_eye = s->player_eye_ok && !getenv("MW2_AIM_BODY");
+    const int use_eye = s->player_eye_ok && !mw2_development_env("MW2_AIM_BODY");
     const int use_previous = use_eye && s->player_eye_prev_ok;
     const float *origin = use_previous ? s->player_eye_prev : use_eye ? s->player_eye : body;
     const float yaw = use_previous ? s->player_yaw_prev : s->player_aim_yaw;
@@ -4161,7 +4162,7 @@ static void ams_burst(void *context, const combat_unit *unit, const combat_weapo
         if (!threat) continue;
         const int was_prox = sh->prox;
         ams_mark_intercept(s, sh, d, threat == 2);
-        if (sh->prox && !was_prox && getenv("MW2_AMS_TRACE"))   /* TEST ONLY */
+        if (sh->prox && !was_prox && mw2_development_env("MW2_AMS_TRACE"))   /* TEST ONLY */
             fprintf(stderr, "ams %.2f unit %d intercepts shot %u (w %d owner %d homing %d) at %d cm\n",
                     s->now / 1000.0, owner, sh->id, sh->weapon, sh->owner, sh->homing, d);
     }
@@ -4317,7 +4318,7 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
     struct msim_building *bd = &s->bld[b];
     mech3d_part *pi;
     char line[96];
-    if (getenv("MW2_DAMAGE_LOG"))   /* TEST ONLY: who damages which structure */
+    if (mw2_development_env("MW2_DAMAGE_LOG"))   /* TEST ONLY: who damages which structure */
         printf("damage structure %s by %s %.3f\n", bd->name, owner < 0 ? (owner == -1 ? "player" : "none") : s->actors[owner].group, (double)dmg);
     int changed = 1;
     (void)owner;
@@ -4325,7 +4326,7 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
     const int volatile_thing = (bd->type & 0xf0) == 0xb0;
     /* GBL 0x52d41 destroys volatile structures on any hit. */
     bd->hp = volatile_thing ? 0 : bd->hp - (int)dmg;
-    if (getenv("MW2_BLD_TRACE")) fprintf(stderr, "bld hit %s (%s) %.1f -> hp %d at %.0f,%.0f,%.0f by %d\n", bd->name, bd->sub, (double)dmg, bd->hp, at ? (double)at[0] : 0.0, at ? (double)at[1] : 0.0, at ? (double)at[2] : 0.0, owner);
+    if (mw2_development_env("MW2_BLD_TRACE")) fprintf(stderr, "bld hit %s (%s) %.1f -> hp %d at %.0f,%.0f,%.0f by %d\n", bd->name, bd->sub, (double)dmg, bd->hp, at ? (double)at[0] : 0.0, at ? (double)at[1] : 0.0, at ? (double)at[2] : 0.0, owner);
     if (bd->hp > 0) return;
     building_swap(s, b);
     pi = (mech3d_part *)&s->world->parts[bd->intact];
@@ -4358,7 +4359,7 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
     s->world_rebuild = 1;                        /* the collision surfaces without it: rebuilt once per step */
     snprintf(line, sizeof line, "%6.1fs %s (%s) destroyed", s->now / 1000.0, bd->name, bd->sub);
     if (s->log) s->log(s->log_user, line);
-    if (getenv("MW2_BLD_TRACE")) {   /* TEST ONLY: what of the record stands after the swap (model/OBJ index) */
+    if (mw2_development_env("MW2_BLD_TRACE")) {   /* TEST ONLY: what of the record stands after the swap (model/OBJ index) */
         int q;
         fprintf(stderr, "bld shown %s after %d:", pi->rec, b);
         for (q = 0; q < s->world->part_count; q++)
@@ -4432,7 +4433,7 @@ int msim_inspect(msim *s, int actor, int thing)
     int32_t geometry[4];
     msim_target_geometry((int32_t)lrintf(point[0] - s->player[0]), 0,
                          (int32_t)lrintf(point[2] - s->player[2]), geometry);
-    if (!is_unit && getenv("MW2_STATE_DUMP"))
+    if (!is_unit && mw2_development_env("MW2_STATE_DUMP"))
         printf("INSPECT_THING d=%d r=%.0f\n", geometry[2], (double)radius + 20000.0);
     if (geometry[2] >= 20000.0f + radius) return 2;
     if (is_unit) s->inspected[actor] = 1;
@@ -4905,7 +4906,7 @@ static void combat_actor_step(msim *s, int i, int32_t dt_ms, int32_t frame_ticks
                 hit = aim_ray(s, i, eye, dir, &dist);
                 r = aim_range_step(s, &s->aim[i], hit, dist);
                 aim_point(eye, dir, (int32_t)r, to);
-                if (getenv("MW2_AI_AIM_TRACE"))   /* TEST ONLY */
+                if (mw2_development_env("MW2_AI_AIM_TRACE"))   /* TEST ONLY */
                     fprintf(stderr, "aiaim %.2f actor %d w %d hit %d dist %.0f range %d conv %.0f eye %.0f %.0f %.0f yaw %.2f body %.2f pitch %.2f\n",
                             s->now / 1000.0, i, w, hit, dist, s->aim[i].range.value, r, eye[0], eye[1], eye[2], ey2,
                             wrap180(am->heading + m->twist), m->pitch);
@@ -4952,7 +4953,7 @@ static void combat_step(msim *s, int32_t prior_time)
     projectile_step(s, frame_ticks);
     effect_step(s, frame_ticks);
     const int manual_restart = player_power_step(s);
-    s->player_unit.offline = manual_restart || ((float)prior_time < s->player_online_at && !getenv("MW2_NO_STARTUP"));
+    s->player_unit.offline = manual_restart || ((float)prior_time < s->player_online_at && !mw2_development_env("MW2_NO_STARTUP"));
     float d;
     const int e = s->player_target >= 0 ? s->player_target : s->player_aim_free ? -1 : msim_nearest_enemy(s, &d);
     const int tgt_ok = e >= 0 && s->armed[e] && !s->units[e].destroyed;
@@ -4983,7 +4984,7 @@ static void combat_step(msim *s, int32_t prior_time)
             if (s->player_aim_free) {
                 float dir[3];
                 aim_direction(s->player_aim_yaw, s->player_aim_pitch, dir);
-                if (s->player_eye_ok && !getenv("MW2_AIM_BODY")) memcpy(from, s->player_eye, sizeof from);   /* TEST ONLY: MW2_AIM_BODY the old ray */
+                if (s->player_eye_ok && !mw2_development_env("MW2_AIM_BODY")) memcpy(from, s->player_eye, sizeof from);   /* TEST ONLY: MW2_AIM_BODY the old ray */
                 aim_point(from, dir, (int32_t)s->player_conv, to);
             }
             else { to[0] = (float)s->actors[e].mech.origin[0]; to[1] = s->units[e].y + s->height[e] * 0.55f; to[2] = (float)s->actors[e].mech.origin[2]; }
@@ -4997,7 +4998,7 @@ static void combat_step(msim *s, int32_t prior_time)
                     if (s->pl_mech_ok && mech3d_mount_world(&s->pl_mech, mount, o, s->player_facing, mf) == 0) mount_model = &s->pl_mech;
                     else if (s->pl_shown_ok && mech3d_mount_world(&s->pl_shown, mount, o, s->player_facing, mf) == 0) mount_model = &s->pl_shown;
                     const float *src = mount_model ? mf : from;
-                    if (getenv("MW2_MUZZLE_TRACE")) {   /* tests: each player shot's start in the mech's frame (right, up, forward) */
+                    if (mw2_development_env("MW2_MUZZLE_TRACE")) {   /* tests: each player shot's start in the mech's frame (right, up, forward) */
                         float hh = s->player_facing * 3.14159265f / 180.0f, dx2 = src[0] - s->player[0], dz2 = src[2] - s->player[2];
                         fprintf(stderr, "muzzle w %d loc %d slot %d: right %.0f up %.0f fwd %.0f (%s) eye %.0f %.0f %.0f to %.0f %.0f %.0f\n", w, loc, mount, dx2 * cosf(hh) - dz2 * sinf(hh), src[1] - s->player_unit.y, dx2 * sinf(hh) + dz2 * cosf(hh), src == from ? "body" : "mount", from[0], from[1], from[2], to[0], to[1], to[2]);
                     }
@@ -5057,9 +5058,9 @@ static void projectile_step(msim *s, int32_t frame_ticks)
      * the next frame. */
     int k;
     char line[200];
-    const int g_cpa_trace = getenv("MW2_CPA_TRACE") != NULL;
+    const int g_cpa_trace = mw2_development_env("MW2_CPA_TRACE") != NULL;
     const int32_t fticks = frame_ticks > 0 ? frame_ticks : 0;
-    const char *test_limit = getenv("MW2_TEST_SHOT_MAXT");
+    const char *test_limit = mw2_development_env("MW2_TEST_SHOT_MAXT");
     const int max_step = test_limit ? atoi(test_limit) : 0;
     const int nsub = max_step > 0 && fticks > 0 ? 1 + (fticks - 1) / max_step : 1;
     s->shot_ticks += fticks;
@@ -5139,7 +5140,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                     int b2 = shot_thing(s, part);
                     projectile_impact(s, sh->weapon, sf, hp3);
                     if (b2 >= 0) building_damage(s, b2, combat_weapon_damage(sh->weapon), sh->owner, hp3);
-                    if (sh->owner == -1 && sh->homing != -2 && getenv("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
+                    if (sh->owner == -1 && sh->homing != -2 && mw2_development_env("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
                         fprintf(stderr, "mhit %.3f object %s %.0f %.0f %.0f\n", s->now / 1000.0, s->world->parts[part].model_name, hp3[0], hp3[1], hp3[2]);
                     gone = 1;
                 }
@@ -5157,7 +5158,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                 const double ov[3] = {sh->vx, sh->vy, sh->vz};
                 sh->x += dv[0]; sh->y += dv[1]; sh->z += dv[2];
                 sh->vx = next_velocity[0]; sh->vy = next_velocity[1]; sh->vz = next_velocity[2];
-                if (sh->owner == -1 && getenv("MW2_SHOT_TRACE"))   /* TEST ONLY: the player's projectiles, each step */
+                if (sh->owner == -1 && mw2_development_env("MW2_SHOT_TRACE"))   /* TEST ONLY: the player's projectiles, each step */
                     fprintf(stderr, "shot %u w %d t %.3f age %.0f homing %d p %.0f %.0f %.0f v %.2f %.2f %.2f\n", sh->id, sh->weapon, s->now / 1000.0,
                             sh->age, sh->homing, sh->x, sh->y, sh->z, sh->vx, sh->vy, sh->vz);
                 if (sh->homing != -2 && sh->age > 0 && sh->life > 0) {
@@ -5201,7 +5202,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                             projectile_ground_contact(o, dv, gy, gp);
                             projectile_impact(s, sh->weapon, FX_HIT_GROUND, gp);
                             if (sh->owner == -1) aim_trace(s, sh, "ground", gp);   /* TEST ONLY */
-                            if (sh->owner == -1 && sh->homing != -2 && getenv("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
+                            if (sh->owner == -1 && sh->homing != -2 && mw2_development_env("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
                                 fprintf(stderr, "mhit %.3f ground %.0f %.0f %.0f\n", s->now / 1000.0, gp[0], gp[1], gp[2]);
                         }
                         sh->life = 0;
@@ -5220,8 +5221,8 @@ static void projectile_step(msim *s, int32_t frame_ticks)
             float hp[3];
             for (int i = 0; i < 3; i++) hp[i] = !sh->prox ? unit_contact[i] : o[i] + dv[i] * tbest;
             memcpy(gone_before, tu->loc_gone, sizeof gone_before);
-            if (hit_unit == -1 && getenv("MW2_TEST_PLHIT_GROUP")) hit_group = atoi(getenv("MW2_TEST_PLHIT_GROUP"));   /* TEST ONLY: the location struck */
-            if (hit_unit == -1 && getenv("MW2_AI_AIM_TRACE")) {   /* TEST ONLY: where the player was struck (right, up, forward of the player) */
+            if (hit_unit == -1 && mw2_development_env("MW2_TEST_PLHIT_GROUP")) hit_group = atoi(mw2_development_env("MW2_TEST_PLHIT_GROUP"));   /* TEST ONLY: the location struck */
+            if (hit_unit == -1 && mw2_development_env("MW2_AI_AIM_TRACE")) {   /* TEST ONLY: where the player was struck (right, up, forward of the player) */
                 float hx = hp[0] - s->player[0], hz = hp[2] - s->player[2], fh = s->player_facing * 3.14159265f / 180.0f;
                 fprintf(stderr, "plhit %.2f from %d w %d group %d right %.0f up %.0f fwd %.0f\n", s->now / 1000.0, sh->owner, sh->weapon, hit_group,
                         hx * cosf(fh) - hz * sinf(fh), hp[1] - s->player_unit.y, hx * sinf(fh) + hz * cosf(fh));
@@ -5253,7 +5254,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                     int j;
                     /* a port addition (requested): the engine has no such reaction (0x10014110 records attackers only on
                      * the player's record) - off by default (the original); MW2_PROVOKE=1 turns it on */
-                    for (j = 0; j < s->actor_count && getenv("MW2_PROVOKE"); j++) {
+                    for (j = 0; j < s->actor_count && mw2_development_env("MW2_PROVOKE"); j++) {
                         float gx = (float)(s->actors[j].mech.origin[0] - s->actors[hit_unit].mech.origin[0]);
                         float gz = (float)(s->actors[j].mech.origin[2] - s->actors[hit_unit].mech.origin[2]);
                         if (s->armed[j] && !s->units[j].destroyed && !s->actors[j].friendly &&
@@ -5293,10 +5294,10 @@ static void projectile_step(msim *s, int32_t frame_ticks)
                 s->fx_follow_node = -1;
                 s->fx_player_hit = 0;
                 if (sh->owner == -1) aim_trace(s, sh, "unit", hp);   /* TEST ONLY */
-                if (sh->owner == -1 && sh->homing != -2 && getenv("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
+                if (sh->owner == -1 && sh->homing != -2 && mw2_development_env("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
                     fprintf(stderr, "mhit %.3f unit %d group %d prox %d up %.0f\n", s->now / 1000.0, hit_unit, hit_group, tbest == 0,
                             hp[1] - (hit_unit == -1 ? s->player_unit.y : s->units[hit_unit].y));
-                if (getenv("MW2_FX_TRACE") && hit_unit == -1) fprintf(stderr, "plfx %.2f group %d type %d\n", s->now / 1000.0, hit_group, ft);   /* TEST ONLY */
+                if (mw2_development_env("MW2_FX_TRACE") && hit_unit == -1) fprintf(stderr, "plfx %.2f group %d type %d\n", s->now / 1000.0, hit_group, ft);   /* TEST ONLY */
             }
             if (s->log) {
                 static const char *LOC[9] = {"?", "head", "right torso", "centre torso", "left torso", "right arm", "left arm", "right leg", "left leg"};
@@ -5313,7 +5314,7 @@ static void projectile_step(msim *s, int32_t frame_ticks)
         } else if (sh->life <= 0) {
             gone = 1;
             s->misses++;
-            if (getenv("MW2_BLD_TRACE") && sh->owner == -1)
+            if (mw2_development_env("MW2_BLD_TRACE") && sh->owner == -1)
                 fprintf(stderr, "miss w %d at %.0f,%.0f,%.0f life %.1f\n", sh->weapon, sh->x, sh->y, sh->z, sh->life);
         }
         if (gone && g_cpa_trace && sh->owner >= 0 && sh->cpa >= 0)   /* TEST ONLY: "cpa t shooter weapon homing hit cm right up fwd" */
@@ -7125,7 +7126,7 @@ static void clist_order(msim *s, const mech3d *w)
         free(done);
     }
     s->clist_next = seq;
-    if (getenv("MW2_CLIST_TRACE")) {   /* TEST ONLY: the insertion order found */
+    if (mw2_development_env("MW2_CLIST_TRACE")) {   /* TEST ONLY: the insertion order found */
         int q, z = 0;
         for (q = 0; q < w->part_count; q++) z += s->clist_seq[q] == 0;
         fprintf(stderr, "clist order %s: %d parts, %d objects seen, %d parts unplaced\n", s->scene, w->part_count, seq, z);
@@ -7157,7 +7158,7 @@ void msim_set_world(msim *s, const mech3d *world)
             if (old_scenery[part].count) msim_dos_scenery_lod(s, part, old_scenery[part].mesh);
     }
     scenery_hulls_free(old_scenery, old_count);
-    if (getenv("MW2_CLIST_TRACE") && s->terrain && ((terrain_t *)s->terrain)->nco > 0) {   /* TEST ONLY: the list's head */
+    if (mw2_development_env("MW2_CLIST_TRACE") && s->terrain && ((terrain_t *)s->terrain)->nco > 0) {   /* TEST ONLY: the list's head */
         const terrain_t *tt = (const terrain_t *)s->terrain;
         int q;
         fprintf(stderr, "clist head at %.2fs:", s->now / 1000.0);
@@ -7364,7 +7365,7 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
         *climb = ((c->type == 0 || c->type == 5) && n[1] > 0.7660444f) || (s->world->parts[c->part].objtype & 0xf0) == 0x50;
         cobj_now(s, c, box, sph);
         *ox = sph[0]; *oz = sph[2];
-        if (getenv("MW2_PROBE_TRACE")) fprintf(stderr, "probe %.2fs actor %d: world part %d %s type %d climb %d sph %.0f,%.0f,%.0f r %.0f at %.0f\n", s->now / 1000.0, self, c->part, s->world->parts[c->part].model_name, c->type, *climb, sph[0], sph[1], sph[2], sph[3], tt);   /* TEST ONLY */
+        if (mw2_development_env("MW2_PROBE_TRACE")) fprintf(stderr, "probe %.2fs actor %d: world part %d %s type %d climb %d sph %.0f,%.0f,%.0f r %.0f at %.0f\n", s->now / 1000.0, self, c->part, s->world->parts[c->part].model_name, c->type, *climb, sph[0], sph[1], sph[2], sph[3], tt);   /* TEST ONLY */
     }
     if (len > 0 || (dos && p0[1] != p1[1])) {   /* the units: their collision pieces in the same list - each piece a type 6 sphere (the unit's LOD objects,
                       * 0x10026430 -> 0x1000ffd0(6); DUMMY nodes, class 0x70, are left out), the probe's own unit skipped by
@@ -7418,7 +7419,7 @@ static int probe_engine_ex(const msim *s, int self, const float p0[3], const flo
                  * Cockpit geometry can use solid classes, such as 0xa0. */
                 *climb = dos && pp->dos_class == 0x50;
                 *ox = sph[0]; *oz = sph[2]; probe_unit_hit = k; probe_entry_hit = -1;
-                if (getenv("MW2_PROBE_TRACE")) fprintf(stderr, "probe %.2fs actor %d: unit %d piece %s r %.0f at %.0f of %.0f\n", s->now / 1000.0, self, k, pp->model_name, sph[3], hl, g0.len);   /* TEST ONLY */
+                if (mw2_development_env("MW2_PROBE_TRACE")) fprintf(stderr, "probe %.2fs actor %d: unit %d piece %s r %.0f at %.0f of %.0f\n", s->now / 1000.0, self, k, pp->model_name, sph[3], hl, g0.len);   /* TEST ONLY */
             }
         }
         if (dos && length > 0 && s->debris_count) {
@@ -7497,7 +7498,7 @@ static int fire_line_blocked(const msim *s, int i, int who, int thing, const flo
     if (hit != 1 || probe_entry_hit < 0 || !t) return 0;
     part = t->co[probe_entry_hit].part;
     if (scenery_is_target(s, part, thing)) return 0;
-    if (getenv("MW2_LOS_TRACE")) fprintf(stderr, "los: %.2fs actor %d held by %s\n", s->now / 1000.0, i, s->world->parts[part].model_name);   /* TEST ONLY */
+    if (mw2_development_env("MW2_LOS_TRACE")) fprintf(stderr, "los: %.2fs actor %d held by %s\n", s->now / 1000.0, i, s->world->parts[part].model_name);   /* TEST ONLY */
     return 1;
 }
 
@@ -7701,7 +7702,7 @@ int msim_player_avoid(msim *s, int32_t now, const float origin[3], float heading
         *thr = step != 0 ? 0.25f : saved_thr;   /* 0x100 of the 0x400 full scale */
     }
     s->pav_next = now + 10;
-    if (getenv("MW2_PAV_TRACE")) fprintf(stderr, "pav %.2fs side %d hit %d steps %d turn %.1f len %.0f\n", s->now / 1000.0, side, s->pav_hit, step, (double)accum / 65536.0, (double)length);   /* TEST ONLY */
+    if (mw2_development_env("MW2_PAV_TRACE")) fprintf(stderr, "pav %.2fs side %d hit %d steps %d turn %.1f len %.0f\n", s->now / 1000.0, side, s->pav_hit, step, (double)accum / 65536.0, (double)length);   /* TEST ONLY */
     return accum != 0;
 }
 

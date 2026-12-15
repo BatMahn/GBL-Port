@@ -1,3 +1,4 @@
+#include "development.h"
 /* gbl_campaign.c - the Ghost Bear campaign: mission tables, the Mission Computer (screen 5, FUN_00028410), the mission
  * clip lists (state 10, 0x3ab71), the debriefing (screen 3, FUN_00024750). Included by tools/gblshell.c (one TU).
  *
@@ -178,7 +179,7 @@ static void gc_clips(const char *const *list)
 static int gc_alt_key(SDL_Keycode want)   /* Alt+W / Alt+L (getch 0 + scan 0x11 / 0x26) */
 {
     if (g_in.key != want) return 0;
-    if (g_headless) return getenv("GBL_ALT") != NULL;   /* TEST ONLY: headless events carry no modifiers */
+    if (g_headless) return mw2_development_env("GBL_ALT") != NULL;   /* TEST ONLY: headless events carry no modifiers */
     return (SDL_GetModState() & SDL_KMOD_ALT) != 0;
 }
 

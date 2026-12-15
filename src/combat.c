@@ -1,3 +1,4 @@
+#include "development.h"
 /* combat.c - see combat.h (what is from the game and what is assumed is listed there). */
 #include "combat.h"
 
@@ -85,7 +86,7 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
     u->armor_mult = 1.0f;
     u->lock_target = -2;
     if (mek_load(a, loadout, &d, MEK_LOOSE_OR_ARCHIVE) != 0) return -1;
-    if (getenv("MW2_DEBUG_LOADOUT")) fprintf(stderr, "loadout %s: %d items, %d ammo bins, '%s'\n", loadout, d.item_count, d.link_count, d.config_name);
+    if (mw2_development_env("MW2_DEBUG_LOADOUT")) fprintf(stderr, "loadout %s: %d items, %d ammo bins, '%s'\n", loadout, d.item_count, d.link_count, d.config_name);
     /* engine 0x10041410: the MEK locations copied as they are (armour, rear, structure made floats; the item
      * list and its count +0x24 kept) */
     for (l = 0; l < MEK_LOC_COUNT; l++) {
@@ -515,7 +516,7 @@ static void crit_item(combat_unit *t, int loc, int idx, int silent)
                 if (!silent && bn->rounds != 0) {
                     /* the bin explodes: rounds x per-round damage (bin +10 = table +0x30) into this location's structure */
                     t->internal[i] -= (float)bn->rounds * WT[cw->weapon].damage;
-                    if (getenv("MW2_DAMAGE_LOG"))   /* TEST ONLY */
+                    if (mw2_development_env("MW2_DAMAGE_LOG"))   /* TEST ONLY */
                         fprintf(stderr, "damage ammo %s %s loc %d %.3f\n", t->human ? "player" : "ai", t->loadout, loc, (double)((float)bn->rounds * WT[cw->weapon].damage));
                     t->ammo_blown = 1;
                     t->ammo_boom_loc = loc;   /* 0x100167b0: explosion 7 at the location's node (msim) */
@@ -622,7 +623,7 @@ static void apply_damage_at(combat_unit *t, float dmg, int rear, int loc, unsign
     int i, r, n;
     float *arm;
     static int dlog = -1;
-    if (dlog < 0) dlog = getenv("MW2_DAMAGE_LOG") != NULL;
+    if (dlog < 0) dlog = mw2_development_env("MW2_DAMAGE_LOG") != NULL;
     if (dlog && combat_damage_live && !t->invulnerable && dmg > 1e-7f)   /* TEST ONLY: every damage, by source ("wreck": a destroyed unit) */
         fprintf(stderr, "damage %s %s %s loc %d%s %.3f\n", combat_damage_src, t->destroyed ? "wreck" : t->human ? "player" : "ai", t->loadout, loc, rear ? "r" : "", (double)dmg);
     /* engine 0x100171d0: nothing for an invulnerable player, damage of 1e-7 or less, or a location outside 1-8 - and
@@ -1105,7 +1106,7 @@ static void collide(combat_unit *u, float speed, float ny, float rel_deg, int ot
     if (latch) u->blocked = 1;   /* terrain (0x10019d84 -> 0x1000c3c0) and a unit (0x10019d77 -> 0x1000c160) alike: every contact
                                   * frame - the impact cuts the velocity to a quarter (msim_world_impact), so pressing on stays
                                   * under the threshold; blocked = the contact (the player's impact-sound latch 0x1007c338) */
-    if (dmg <= 0 || u->destroyed || u->invulnerable || u->no_collision_damage || getenv("MW2_NO_COLLISION_DAMAGE")) return;   /* Combat Variables */
+    if (dmg <= 0 || u->destroyed || u->invulnerable || u->no_collision_damage || mw2_development_env("MW2_NO_COLLISION_DAMAGE")) return;   /* Combat Variables */
     if (ny < -0.8660254f) {                       /* from above: the head (GBL 0x20b80: normal y < -0xddb4) */
         if (other_tons > 0) {   /* a unit: x 4 x its tonnage / the unit's own, at least x 1 (GBL 0x20b9a; the 3Dfx DLL x 2) */
             float k = 4.0f * (float)other_tons / (float)(u->tons > 0 ? u->tons : 1);

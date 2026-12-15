@@ -95,12 +95,25 @@ GLBIN   = glview
 
 all: $(BIN)
 
+ifeq ($(MW2_RELEASE),1)
+  debug_flags = -g% -DDEBUG% -D_DEBUG% -fsanitize% -fprofile% -fcoverage% -pg -p --coverage
+  override CFLAGS := $(filter-out $(debug_flags),$(CFLAGS)) -DMW2_RELEASE -DNDEBUG
+  override SDL_CFLAGS := $(filter-out $(debug_flags),$(SDL_CFLAGS))
+endif
+
+MW2_BUILD_MODE = $(if $(filter 1,$(MW2_RELEASE)),release,development)
+.PHONY: force-build-mode
+build/.gbl-build-mode: force-build-mode
+	@mkdir -p build
+	@if test "$$(cat $@ 2>/dev/null)" != "$(MW2_BUILD_MODE)"; then printf '%s\n' "$(MW2_BUILD_MODE)" > $@; fi
+gbl glview: build/.gbl-build-mode
+
 # Windows: the exe's version information, and its icon when packaging/windows/gblport.ico is there
 build/gblres.o: packaging/windows/gblport.rc
 	@mkdir -p build
 	$(WINDRES) -I packaging/windows $(if $(wildcard packaging/windows/gblport.ico),-DGBL_ICON) $< -O coff -o $@
 
-build/miniaudio.o: third_party/miniaudio.c third_party/miniaudio.h
+build/miniaudio.o: third_party/miniaudio.c third_party/miniaudio.h build/.gbl-build-mode
 	@mkdir -p build
 	$(CC) $(filter-out -std=% -include src/wincompat.h,$(CFLAGS)) -O2 -w -c $< -o $@
 

@@ -38,6 +38,38 @@ int mw2_system(const char *cmdline)
     return (int)code;
 }
 
+/* A manual-reset event survives a terminated child. It is set only while Direct3D is initializing. */
+#define GBL_D3D12_EVENT "GBL_D3D12_EVENT"
+
+int mw2_system_mission(const char *cmdline, int *d3d12_startup_crash)
+{
+    char name[64];
+    snprintf(name, sizeof name, "Local\\GBL-Port-D3D12-%lu", (unsigned long)GetCurrentProcessId());
+    HANDLE ready = CreateEventA(NULL, TRUE, FALSE, name);
+    if (ready && !SetEnvironmentVariableA(GBL_D3D12_EVENT, name)) {
+        CloseHandle(ready);
+        ready = NULL;
+    }
+    const int rc = mw2_system(cmdline);
+    *d3d12_startup_crash = ready && (DWORD)rc == EXCEPTION_ACCESS_VIOLATION &&
+                          WaitForSingleObject(ready, 0) == WAIT_OBJECT_0;
+    if (ready) {
+        SetEnvironmentVariableA(GBL_D3D12_EVENT, NULL);
+        CloseHandle(ready);
+    }
+    return rc;
+}
+
+void mw2_mark_d3d12_startup(int active)
+{
+    const char *name = getenv(GBL_D3D12_EVENT);
+    HANDLE ready = name ? OpenEventA(EVENT_MODIFY_STATE, FALSE, name) : NULL;
+    if (!ready) return;
+    if (active) SetEvent(ready);
+    else ResetEvent(ready);
+    CloseHandle(ready);
+}
+
 FILE *mw2_fmemopen(void *buf, size_t size, const char *mode)
 {
     char dir[MAX_PATH], path[MAX_PATH];

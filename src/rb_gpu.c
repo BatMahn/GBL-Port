@@ -1,3 +1,4 @@
+#include "development.h"
 /*
  * rb_gpu.c - rb.h on SDL3's GPU API (SDL_GPU): Direct3D 12 or Vulkan on Windows, Vulkan on Linux, Metal on macOS.
  *
@@ -223,6 +224,7 @@ static void order_for(int pref, int out[3], int *n)
 {
     *n = 0;
 #if defined(_WIN32)
+    if (getenv("GBL_D3D12_RETRY")) { out[(*n)++] = RB_GPU_VULKAN; return; }
     if (pref == RB_GPU_VULKAN) { out[(*n)++] = RB_GPU_VULKAN; out[(*n)++] = RB_GPU_D3D12; }
     else { out[(*n)++] = RB_GPU_D3D12; out[(*n)++] = RB_GPU_VULKAN; }
 #elif defined(__APPLE__)
@@ -244,7 +246,7 @@ static SDL_PropertiesID device_props(int b)
 #ifdef _WIN32
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
 #else
-    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, getenv("MW2_GPU_DEBUG") != NULL);
+    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, mw2_development_env("MW2_GPU_DEBUG") != NULL);
 #endif
     /* only what the renderer uses, so that older GPUs qualify: no clip distances, depth clamping (the pipelines clip),
      * indirect draws or anisotropic filtering (Vulkan); Direct3D 12 resource binding tier 1 (Haswell / Broadwell: the
@@ -295,6 +297,7 @@ static int probe_programs(void)
     g_probe_err[0] = 0;
     for (prog = 0; prog <= PROG_CLEAR && !g_probe_err[0]; prog++) {
         if (!rb_shader_blobs[PROG_FS[prog]].name) continue;   /* diagnostic shader excluded from Windows */
+        if (g_log_startup) fprintf(stderr, "gpu: checking %s\n", rb_shader_blobs[PROG_FS[prog]].name);
         pipeline(prog, prog != RB_PROG_HUD, 1, prog == PROG_CLEAR ? 31 : 15, COLOR_FMT);
     }
     g_probing = 0;
@@ -315,6 +318,9 @@ int rb_init(SDL_Window *win, int pref, int samples, int vsync, char *err, size_t
 retry:
     for (; k < n && !g_dev; k++) {
         SDL_PropertiesID p = device_props(order[k]);
+#ifdef _WIN32
+        mw2_mark_d3d12_startup(order[k] == RB_GPU_D3D12);
+#endif
         if (g_log_startup) fprintf(stderr, "gpu: starting %s\n", backend_sdl_name(order[k]));
         g_dev = SDL_CreateGPUDeviceWithProperties(p);
         SDL_DestroyProperties(p);
@@ -401,6 +407,9 @@ retry:
         goto next_backend;
     }
     g_win_samples = window_samples(samples);
+#ifdef _WIN32
+    mw2_mark_d3d12_startup(0);
+#endif
     printf("gpu: %s (%s)\n", rb_backend_name(), g_devname);
     if (g_log_startup) fprintf(stderr, "gpu: MSAA requested %dx, selected %dx\n", samples > 1 ? samples : 1, g_win_samples);
     fflush(stdout);
@@ -556,7 +565,7 @@ static SDL_GPUGraphicsPipeline *pipeline(int prog, int has_depth, int samples, i
         fprintf(stderr, "rb: pipeline (program %d): %s\n", prog, SDL_GetError()); exit(1);
     }
     g_npipes++;
-    if (getenv("MW2_PIPE_LOG") && !g_probing)   /* TEST ONLY: each pipeline as it is made - the prewarm table's source */
+    if (mw2_development_env("MW2_PIPE_LOG") && !g_probing)   /* TEST ONLY: each pipeline as it is made - the prewarm table's source */
         fprintf(stderr, "PIPE {%d,%d,%d,%d,%d,%d,%g,%g,%d,%d,%d}\n", prog, e->blend, e->dtest, e->dwrite, e->dfunc, e->bias,
                 (double)e->slope, (double)e->units, cmask & 31, cfmt == g_win_fmt && samples == g_win_samples, has_depth != 0);
     return e->p;
@@ -856,10 +865,13 @@ static const struct { int prog, blend, dtest, dwrite, dfunc, bias, cmask, win, d
     {2,1,0,0,0,0,15,1,1}, {2,2,0,0,0,0,15,1,1}, {2,3,0,0,0,0,15,1,1}, {2,1,0,0,0,0,15,0,1}, {2,1,0,0,0,0,15,0,0},
     {PROG_CLEAR,0,0,0,0,0,15 | 16,1,1}, {PROG_CLEAR,0,0,0,0,0,15,1,1}};
 int rb_prewarm_count(void) { return (int)(sizeof PREWARM / sizeof PREWARM[0]); }
-void rb_prewarm(int i)
+int rb_prewarm(int i, int dos, int window_target)
 {
     const int blend = S.blend, dtest = S.dtest, dwrite = S.dwrite, dfunc = S.dfunc, bias = S.bias;
-    if (!g_dev || i < 0 || i >= rb_prewarm_count()) return;
+    if (!g_dev || i < 0 || i >= rb_prewarm_count() || PREWARM[i].win != window_target) return 0;
+    const int prog = PREWARM[i].prog;
+    if (!dos && (prog == RB_PROG_WORLD_DOS || prog == RB_PROG_WORLD_DOSCLIP)) return 0;
+    if (dos && prog == RB_PROG_WORLD && (PREWARM[i].blend || PREWARM[i].dtest)) return 0;  /* the DOS horizon only */
     S.blend = PREWARM[i].blend; S.dtest = PREWARM[i].dtest; S.dwrite = PREWARM[i].dwrite; S.dfunc = PREWARM[i].dfunc;
     S.bias = PREWARM[i].bias;
     g_prewarming = 1;
@@ -867,6 +879,7 @@ void rb_prewarm(int i)
              PREWARM[i].cmask, PREWARM[i].win ? g_win_fmt : COLOR_FMT);
     g_prewarming = 0;
     S.blend = blend; S.dtest = dtest; S.dwrite = dwrite; S.dfunc = dfunc; S.bias = bias;
+    return 1;
 }
 
 void rb_blend(int mode) { S.blend = mode; }
@@ -1220,7 +1233,7 @@ void rb_present(void)
     Uint64 t0 = 0, t1 = 0, t2 = 0;
     int ndraw = 0, npass = 0, i;
     if (!g_dev) return;
-    if (stats < 0) stats = getenv("MW2_GPU_STATS") != NULL;
+    if (stats < 0) stats = mw2_development_env("MW2_GPU_STATS") != NULL;
     if (stats) {
         for (i = 0; i < g_ncmd; i++) { ndraw += g_cmd[i].type == C_DRAW && g_cmd[i].prog != RB_PROG_HUD; npass += g_cmd[i].type != C_DRAW && g_cmd[i].type != C_CLEAR; }
         t0 = SDL_GetPerformanceCounter();

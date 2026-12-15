@@ -189,9 +189,10 @@ original's main menu and pauses the game; its Flee sets off your 'Mech's self-de
 mission has ended, as in the original. The `MW2_*` and `GBL_*` environment variables are for development and tests
 only.
 
-If the game returns to the menu during mission startup, set `mission_log=1` in `gblport.cfg` and launch again.
-The game writes `GBL-MISSION.LOG` to its `install` folder with the graphics backend, the display mode, whether the
-first frame was submitted, and the simulation's exit status. To check whether presentation timing is involved, set `vsync=0`
+On Windows, an access violation during Direct3D 12 initialization triggers one Vulkan retry for that mission.
+If the game returns to the menu or takes a long time to load, set `mission_log=1` in `gblport.cfg` and launch again.
+The game writes `GBL-MISSION.LOG` to its `install` folder with the graphics backend, display mode, load times,
+first frame submission, and simulation exit status. To check whether presentation timing is involved, set `vsync=0`
 in `gblport.cfg` and launch another mission. Copy the log before retrying to keep both runs.
 
 Above 1024×768 at native resolution on macOS, the DOS and Enhanced looks use GPU coverage and palette interpolation for

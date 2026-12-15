@@ -1,3 +1,4 @@
+#include "development.h"
 /* mech3d.c - see mech3d.h. */
 #include "mech3d.h"
 #include "bwd.h"
@@ -467,7 +468,7 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
                 if (p->pos[1] + o->verts[0].y <= 2 && p->pos[1] + o->verts[0].y >= -2) p->pos[1] += 4;
             }
         }
-        if (getenv("MW2_DEBUG_WORLD")) fprintf(stderr, "world %s obj %d %s at %d,%d,%d type 0x%x\n", record, i, p->model_name, p->pos[0], p->pos[1], p->pos[2], (unsigned)p->objtype);   /* tests */
+        if (mw2_development_env("MW2_DEBUG_WORLD")) fprintf(stderr, "world %s obj %d %s at %d,%d,%d type 0x%x\n", record, i, p->model_name, p->pos[0], p->pos[1], p->pos[2], (unsigned)p->objtype);   /* tests */
         out->part_count++;
     }
     {   /* a destroyed variant's children (its SCD / SCE chunks) wait with it: hidden while any ancestor is hidden */
@@ -718,7 +719,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     memcpy(star[e], q + 8, 16);
                     star_tex[e] = (int)((uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24);
                     star_all[e] = (int)((uint32_t)q[4] | (uint32_t)q[5] << 8 | (uint32_t)q[6] << 16 | (uint32_t)q[7] << 24);
-                    if (getenv("MW2_DEBUG_STARALL")) fprintf(stderr, "star %d %.16s alliance %d tex %d\n", (int)e, star[e], star_all[e], star_tex[e]);
+                    if (mw2_development_env("MW2_DEBUG_STARALL")) fprintf(stderr, "star %d %.16s alliance %d tex %d\n", (int)e, star[e], star_all[e], star_tex[e]);
                 }
             }
         }
@@ -791,7 +792,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     *actors = grown;
                     ac = &(*actors)[(*count)++];
                     memset(ac, 0, sizeof *ac);
-                    if (getenv("MW2_DEBUG_SPAWN")) fprintf(stderr, "spawn %s table %d slot %d formation %s (found %d, %d slots) start %s %d,%d off %.0f,%.0f %s\n", m.records[i].name, g.table, slot,
+                    if (mw2_development_env("MW2_DEBUG_SPAWN")) fprintf(stderr, "spawn %s table %d slot %d formation %s (found %d, %d slots) start %s %d,%d off %.0f,%.0f %s\n", m.records[i].name, g.table, slot,
                                                             star[g.table][0] ? star[g.table] : "star", f.found, f.count, start_name, nav.x, nav.z, (double)fx, (double)fz, skel);   /* tests */
                     piece.origin[0] += (int32_t)lrintf(fx);
                     piece.origin[2] += (int32_t)lrintf(fz);
@@ -2205,7 +2206,7 @@ static void ti_world_place(wtb_model *m, const mech3d_part *p, const bwd_obj *o)
         mul[k] = thi[k] - tlo[k] > 0.5f ? (dhi[k] - dlo[k]) / (thi[k] - tlo[k]) : 1.0f;
         add[k] = (dlo[k] + dhi[k]) * 0.5f - (tlo[k] + thi[k]) * 0.5f * mul[k];
     }
-    if (getenv("MW2_TI_LOG")) printf("titanium: fitted %s obj %d %s x %.2f %.2f %.2f + %.0f %.0f %.0f\n", p->rec, p->obj_index, p->model_name,   /* TEST hook */
+    if (mw2_development_env("MW2_TI_LOG")) printf("titanium: fitted %s obj %d %s x %.2f %.2f %.2f + %.0f %.0f %.0f\n", p->rec, p->obj_index, p->model_name,   /* TEST hook */
                                      (double)mul[0], (double)mul[1], (double)mul[2], (double)add[0], (double)add[1], (double)add[2]);
     for (ob = 0; ob < m->object_count; ob++)
         for (q = 0; q < m->objects[ob].vert_count; q++) {

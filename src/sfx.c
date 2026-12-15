@@ -1,3 +1,4 @@
+#include "development.h"
 /* sfx.c - see sfx.h. */
 #include "sfx.h"
 
@@ -11,7 +12,7 @@
 #define SFX_CACHE  512
 
 typedef struct { unsigned char *data; int len; Uint32 last; } clip;
-typedef struct { const clip *c; double pos, step; float l, r; int loop, is_voice, index, prio; clip own;
+typedef struct { const clip *c; double pos, step; float l, r; int loop, is_voice, is_menu, index, prio; clip own;
                  float ang; float level; double pan_at; int objloop; } voice;   /* pos < 0: a delayed start (sfx_play_at); ang: a positional
                                                                   * sound's direction (degrees, SFX_NO_ANG: a fixed pan),
                                                                   * level its volume, pan_at the next pan refresh (samples);
@@ -276,11 +277,10 @@ static void mix(void *user, Uint8 *stream, int len)
     int frames = len / (int)(2 * sizeof(float)), f, k;
     memset(stream, 0, (size_t)len);
     s->callbacks++;
-    if (s->paused) return;   /* everything held where it was */
-    if (s->music) s->music(s->music_user, o, frames);
+    if (!s->paused && s->music) s->music(s->music_user, o, frames);
     for (k = 0; k < SFX_VOICES; k++) {
         voice *vc = &s->v[k];
-        if (!vc->c) continue;
+        if (!vc->c || (s->paused && !vc->is_menu)) continue;
         for (f = 0; f < frames; f++) {
             int i, n = vc->c->len;
             if (vc->pos < 0) { vc->pos += vc->step; continue; }   /* not started yet: the sound's travel time */
@@ -328,7 +328,7 @@ static void SDLCALL feed(void *user, SDL_AudioStream *st, int additional, int to
     static float buf[SFX_BLOCK * 2];
     (void)total;
     while (additional > 0) {
-        if (getenv("MW2_SFX_WAV")) memset(buf, 0, sizeof buf);   /* TEST ONLY: mixed by sfx_test_clock instead */
+        if (mw2_development_env("MW2_SFX_WAV")) memset(buf, 0, sizeof buf);   /* TEST ONLY: mixed by sfx_test_clock instead */
         else mix(user, (Uint8 *)buf, (int)sizeof buf);
         SDL_PutAudioStreamData(st, buf, (int)sizeof buf);
         additional -= (int)sizeof buf;
@@ -340,7 +340,7 @@ static void SDLCALL feed(void *user, SDL_AudioStream *st, int additional, int to
 void sfx_test_clock(sfx *s, double t)
 {
     static float buf[SFX_BLOCK * 2];
-    const char *f = getenv("MW2_SFX_WAV");
+    const char *f = mw2_development_env("MW2_SFX_WAV");
     long n;
     if (!s || !f || t < 0) return;
     if (!s_test_wav) { s_test_wav = fopen(f, "wb"); s_test_t = t; if (!s_test_wav) return; }
@@ -376,13 +376,13 @@ void sfx_destroy(sfx *s)
 {
     int i;
     if (!s) return;
-    if (getenv("MW2_SFX_TRACE")) fprintf(stderr, "sfx: %ld plays, %ld callbacks, %ld frames mixed\n", s->plays, s->callbacks, s->mixed_frames);
+    if (mw2_development_env("MW2_SFX_TRACE")) fprintf(stderr, "sfx: %ld plays, %ld callbacks, %ld frames mixed\n", s->plays, s->callbacks, s->mixed_frames);
     SDL_DestroyAudioStream(s->dev);   /* closes the device */
     for (i = 0; i < SFX_CACHE; i++) free(s->cache[i].data);
     free(s);
 }
 
-static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate);
+static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu);
 static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
 static float s_ang = SFX_NO_ANG;   /* the next sfx_play_g is positional from this direction (sfx_play_at3) */
 void sfx_set_gains(sfx *s, float effects, float voice)
@@ -402,12 +402,12 @@ int sfx_voice_audible(sfx *s, int index)
     if (!c->data) c->len = sfx_decode(s->a, index, &c->data);
     return c->data && c->len > 0;
 }
-void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 11025); }
+void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 11025, 0); }
 int sfx_play_voice(sfx *s, int index, float volume)
 {
     if (!s) return 0;
     s->next_is_voice = 1;
-    const int played = sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 11025);
+    const int played = sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 11025, 0);
     s->next_is_voice = 0;
     return played;
 }
@@ -415,16 +415,16 @@ double sfx_log_time = -1;   /* TEST ONLY (MW2_SFX_LOG): the caller's clock (s) p
 /* TEST ONLY (MW2_SFX_SIMCLOCK=1): the voice channel counts as busy for each line's length on that clock (sfx_log_time),
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
 static double s_sim_voice_end = -1;
-static void sim_voice(int samples) { if (getenv("MW2_SFX_SIMCLOCK")) s_sim_voice_end = sfx_log_time + samples / 11025.0; }
+static void sim_voice(int samples) { if (mw2_development_env("MW2_SFX_SIMCLOCK")) s_sim_voice_end = sfx_log_time + samples / 11025.0; }
 static void sfx_log(const char *what, int index, float volume, int voice, float pan)
 {
     char pn[32] = "";
-    if (!getenv("MW2_SFX_LOG")) return;
+    if (!mw2_development_env("MW2_SFX_LOG")) return;
     if (pan != 0.0f) snprintf(pn, sizeof pn, " pan %.2f", (double)pan);   /* off centre only */
     if (s_delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, s_delay, pn);
     else fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f%s%s\n", sfx_log_time, what, index, (double)volume, voice ? " voice" : "", pn);
 }
-static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
+static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu)
 {
     clip *c;
     int k, best = 0;
@@ -452,6 +452,7 @@ static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate)
     }
     s->v[best].c = c;
     s->v[best].loop = 0;
+    s->v[best].is_menu = menu;
     if (s->next_is_voice) sim_voice(c->len);   /* TEST ONLY */
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
     s->v[best].pos = -s_delay * rate;   /* The position is in source samples, including the travel delay. */
@@ -470,7 +471,7 @@ static int sfx_varied_rate(sfx *s)
 
 void sfx_play_varied(sfx *s, int index, float volume, float pan, int rate)
 {
-    if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, rate ? rate : sfx_varied_rate(s));
+    if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, rate ? rate : sfx_varied_rate(s), 0);
 }
 
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw) { sfx_play_at3(s, index, dx, 0.0f, dz, listener_yaw, 0); }
@@ -510,9 +511,15 @@ void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float
     s_ang = direction;
     sfx_set_listener_yaw(s, listener_yaw);
     sfx_play_g(s, index, (float)level * 0.008f * gain_of(s->gain_fx),
-               sfx_pan(sfx_pan_engine_ang(listener_yaw, direction)), rate);
+               sfx_pan(sfx_pan_engine_ang(listener_yaw, direction)), rate, 0);
     s_delay = 0;
     s_ang = SFX_NO_ANG;
+}
+
+void sfx_play_menu(sfx *s, int index, float listener_yaw)
+{
+    if (s) sfx_play_g(s, index, (float)sfx_pos_level(0) * 0.008f * gain_of(s->gain_fx),
+                      sfx_pos_pan(0, 0, listener_yaw), sfx_varied_rate(s), 1);
 }
 
 int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop)
@@ -524,7 +531,7 @@ int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volu
     SDL_LockAudioStream(s->dev);
     for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; }
     if (best < 0) best = 0;
-    s->v[best].index = -1; s->v[best].prio = 0x32; s->v[best].is_voice = 0;
+    s->v[best].index = -1; s->v[best].prio = 0x32; s->v[best].is_menu = 0;
     s->v[best].own.data = (unsigned char *)pcm;   /* not owned: never freed here */
     s->v[best].own.len = len;
     s->v[best].c = &s->v[best].own;
@@ -565,7 +572,7 @@ int sfx_voice_busy(sfx *s)
     SDL_LockAudioStream(s->dev);
     for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].is_voice) on = 1;
     SDL_UnlockAudioStream(s->dev);
-    if (getenv("MW2_SFX_SIMCLOCK")) return sfx_log_time >= 0 && sfx_log_time < s_sim_voice_end;   /* TEST ONLY */
+    if (mw2_development_env("MW2_SFX_SIMCLOCK")) return sfx_log_time >= 0 && sfx_log_time < s_sim_voice_end;   /* TEST ONLY */
     return on;
 }
 

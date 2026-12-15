@@ -1,3 +1,4 @@
+#include "development.h"
 /*
  * gbl_frame.c - the GBL title (state 8, FUN_0002dda0), the global Esc menu (FUN_00026f10) and its pages: COMBAT VARIABLES
  * (menu case 1, 0x27323), COCKPIT CONTROLS (FUN_00021f40 and its editor), HALL OF HONOR (FUN_0002b910), THE KESHIK
@@ -1312,7 +1313,7 @@ static void gbl_cc_editor(void)
                 snprintf(g_cccfg.name, sizeof g_cccfg.name, "%s", nbuf);
                 naming = 0;
                 if (!g_headless) SDL_StopTextInput(g_win);
-                if (getenv("GBL_EVENTS")) printf("cc: name '%s'\n", g_cccfg.name);   /* TEST ONLY */
+                if (mw2_development_env("GBL_EVENTS")) printf("cc: name '%s'\n", g_cccfg.name);   /* TEST ONLY */
             }
             continue;
         }

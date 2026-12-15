@@ -38,6 +38,8 @@ static inline int mw2_unsetenv(const char *k) { return mw2_setenv(k, "", 1); }
 /* system() goes through cmd.exe, which mangles a command line that starts and ends with quotes and opens a console
  * window from a GUI program. mw2_system() starts the program directly (CreateProcess) and waits for its exit code. */
 int mw2_system(const char *cmdline);
+int mw2_system_mission(const char *cmdline, int *d3d12_startup_crash);
+void mw2_mark_d3d12_startup(int active);
 #define system mw2_system
 
 /* fmemopen (read-only use: parsing built-in default files): a self-deleting temporary file holding the bytes */
