@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.24 (2026-12-16)
+
+- Patrol on Mannedorf (CLAI) now locks your starmate to a Summoner. Replays replace an incorrect chassis from an existing save and retain saved Summoner variants.
+
 ## 1.0.23 (2026-12-14)
 
 - Play in-mission menu clicks while mission audio is paused.
