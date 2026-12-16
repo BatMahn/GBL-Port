@@ -919,7 +919,7 @@ static int gbl_mech_lab(void)
     int ctx = g_ctx, hall = pil() ? pil()->hall : 0, lock, cust = 0, ret = -1, en[10], k, bg = ctx == 2 ? 10 : 16;
     const int caller = ctx == 2 ? 7 : 5;   /* EBX: the screen that opened the lab (ctx 2 only from the Combat Simulator) */
     gbl_star *st = star_rec(g_gstar_cur);
-    lock = ctx == 0 && hall != 0;   /* the chassis is fixed in the campaign once the pilot left the first location */
+    lock = ctx == 0 && (hall != 0 || (st->cur == 1 && gc_is_clai()));
     gl_cnt = ctx == 2 ? gl_ia_count() : 24;
     gl_vs = 0;
     gl_m = gstar_mech(-1);

@@ -59,6 +59,7 @@ static const gbl_mission_x GBL_MX[23] = {
 static const char *const GC_RANKS[7] = {"Cadet", "Mechwarrior", "Star Commander", "Star Captain", "Star Colonel",
                                         "Nova Commander", "Galaxy Commander"};   /* 0x7e790 */
 static int gc_mission(void) { gbl_pilot *p = pil(); int m = p ? p->done : 0; return m < 0 ? 0 : m > 22 ? 22 : m; }
+static int gc_is_clai(void) { return !strcasecmp(g_scen, "CLAISCN1"); }
 
 /* ======================================================================================================================
  * the star API as the original has it. FUN_0003e0b0(slot, code, name1, name2) differs from the core's gstar_slot:
@@ -202,6 +203,15 @@ static void gbl_mission_enter(void)
     }
     gstar_set(1, 0, 0, 0, 100);   /* the enemy star is empty in the campaign */
     gstar_set(0, -1, -1, -1, -1);
+    if (gc_is_clai()) {
+        /* CLAI's fixed starmate uses a Summoner. Its BRF2 leaves the loadout blank. */
+        gbl_slot *wing = &star_rec(0)->slot[1];
+        const int summoner = gmech_by_code("smn");
+        gstar_set(0, -1, 2, 2, -1);
+        if (gmech_by_code(wing->loadout) != summoner)
+            snprintf(wing->loadout, sizeof wing->loadout, "smn00std");
+        wing->mech = summoner;
+    }
     gc_star_slot(0, NULL, NULL, NULL);
 }
 
@@ -281,6 +291,7 @@ static int gbl_mission_computer(void)
     for (k = 0; k < 13; k++) en[k] = 1;
     if (A.npages - 1 <= 0) en[0] = 0;   /* DETAILS only when the briefing has more than the first page */
     if (loc != 0) en[6] = en[9] = 0;   /* away from the Sibko plant: the player keeps his 'Mech */
+    if (gc_is_clai()) en[7] = en[10] = 0;   /* the starmate can change variants in the Mech Lab */
     if (pete) { static const int off[9] = {6, 9, 7, 10, 8, 11, 2, 3, 4}; for (k = 0; k < 9; k++) en[off[k]] = 0; }
     gsnd_play(0x7a, 0x32, 1);
     while (next == -1) {
