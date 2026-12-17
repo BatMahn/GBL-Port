@@ -8603,7 +8603,7 @@ int main(int argc, char **argv)
             static int ldone;
             const char *q = mw2_development_env("MW2_TEST_LOOKSWITCH");
             int idx = 0;
-            while (q && *q && idx < 64) {
+            while (q && *q) {
                 char nm[32] = "";
                 float t = (float)atof(q);
                 const char *c2 = strchr(q, ':');

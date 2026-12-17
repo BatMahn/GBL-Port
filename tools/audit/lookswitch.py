@@ -182,14 +182,24 @@ def run(opt, shim, scene, look, tag, extra, shots):
         if opt.render: f.write("render=%s\n" % opt.render)
     e, args = env_for(look, opt.game, cfg)
     e.update(extra)
-    e["LD_PRELOAD"] = shim + (" " + opt.tracker if tag == "REP" and getattr(opt, "tracker", None) else "")
+    e["LD_PRELOAD"] = shim + (" " + opt.tracker if tag in ("REP", "REPA") and opt.tracker else "")
     e["MW2_SIZE"] = opt.size
     e["MW2_AUTOPILOT"] = "%g,0.6,0,1,%s" % (opt.secs, os.path.join(d, tag + "_end.ppm"))
     wav = os.path.join(d, tag + ".raw")
     e["MW2_SFX_WAV"] = wav   # the mix on the simulation's clock (src/sfx.c sfx_test_clock): the sound, comparable
     if shots: e["MW2_SHOT"] = ",".join("%g:%s" % (t, os.path.join(d, "%s_%g.ppm" % (tag, t))) for t in shots)
-    p = subprocess.run([opt.bin, "--sim"] + args + ["@", scene], env=e, cwd=d, capture_output=True, text=True,
-                       errors="replace", timeout=opt.timeout)
+    # The simulation writes the result and career files on exit. Keep each
+    # replay's settings and results in its own install directory.
+    with tempfile.TemporaryDirectory(prefix=tag + "-", dir=d) as install:
+        for entry in os.scandir(os.path.join(opt.game, "install")):
+            dest = os.path.join(install, entry.name)
+            if entry.name.lower().endswith(".cfg"):
+                if entry.is_file(): shutil.copyfile(entry.path, dest)
+            else:
+                os.symlink(entry.path, dest)
+        e["MW2_INSTALL_DIR"] = install
+        p = subprocess.run([opt.bin, "--sim"] + args + ["@", scene], env=e, cwd=d, capture_output=True, text=True,
+                           errors="replace", timeout=opt.timeout)
     out = p.stdout.splitlines()
     sim = [l for l in out if l.startswith("SIMHASH ")]
     snd = [l for l in p.stderr.splitlines() if l.startswith("SFXLOG ")]
@@ -268,30 +278,37 @@ def scene_job(opt, shim, scene):
     return res
 
 
-def repeat_job(opt, shim):
-    seq = ["titanium", "enhanced", "dos"]
-    n = opt.repeat
-    # Let the opening mission assets load before measuring repeated switches.
-    start = 4.0
-    sw = ",".join("%g:%s" % (start + 0.5 * i, seq[i % 3]) for i in range(n))
-    secs = start + 0.5 * n + 0.5
-    o2 = argparse.Namespace(**vars(opt)); o2.secs = secs
-    B = run(o2, shim, opt.repeat_scene, "dos", "REP", {"MW2_TEST_LOOKSWITCH": sw}, [])
-    A = run(o2, shim, opt.repeat_scene, "dos", "REPA", {}, [])
-    own = os.path.basename(opt.bin)
+def switch_rows(replay, own):
     mods = {}
-    for l in B["lt"]:
+    for l in replay["lt"]:
         m = re.match(r"LTRACK (\d+) (\S+) (-?\d+)", l)
         if m: mods.setdefault(int(m.group(1)), {})[m.group(2)] = int(m.group(3))
     rows = []
-    for l in B["sw"]:
+    for l in replay["sw"]:
         m = re.match(r"LOOKSWITCH (\d+) asked (\w+) now (\w+) textures (\d+) buffers (\d+) gpu (\d+) heap (-?\d+)", l)
         if m and m.group(2) == m.group(3):
             t = int(m.group(1)); md = mods.get(t, {})
             rows.append((t, m.group(3), int(m.group(4)), int(m.group(5)), int(m.group(6)), int(m.group(7)),
                          md.get(own, -1), sum(v for k, v in md.items() if k != own) if md else -1))
+    return rows
+
+
+def repeat_job(opt, shim):
+    seq = ["titanium", "enhanced", "dos"]
+    n = opt.repeat
+    # Sample the unchanged DOS renderer on the same updates. Combat and
+    # audio caches can grow during a mission even without view changes.
+    times = [4.0 + 0.5 * i for i in range(n)]
+    switching = ",".join("%g:%s" % (t, seq[i % 3]) for i, t in enumerate(times))
+    fixed = ",".join("%g:dos" % t for t in times)
+    o2 = argparse.Namespace(**vars(opt)); o2.secs = times[-1] + 1.0
+    B = run(o2, shim, opt.repeat_scene, "dos", "REP", {"MW2_TEST_PASSIVE": "1", "MW2_TEST_LOOKSWITCH": switching}, [])
+    A = run(o2, shim, opt.repeat_scene, "dos", "REPA", {"MW2_TEST_PASSIVE": "1", "MW2_TEST_LOOKSWITCH": fixed}, [])
+    own = os.path.basename(opt.bin)
+    rows = switch_rows(B, own)
+    control = {row[0]: row for row in switch_rows(A, own)}
     if not opt.keep: shutil.rmtree(os.path.join(opt.out, opt.repeat_scene), ignore_errors=True)
-    return rows, first_diff(A["sim"], B["sim"]), len(A["sim"]), B["rc"], A["rc"]
+    return rows, control, first_diff(A["sim"], B["sim"]), len(A["sim"]), B["rc"], A["rc"]
 
 
 def main():
@@ -343,7 +360,7 @@ def main():
                 if len(r["switched"]) != len(opt.switch.split(",")): print("    switches: %s" % r["switched"])
                 for e in r["errs"]: print("    rc != 0: " + e.replace("\n", "\n      ")[-600:])
     if opt.repeat:
-        rows, simd, nsim, rcb, rca = repeat_job(opt, shim)
+        rows, control, simd, nsim, rcb, rca = repeat_job(opt, shim)
         print("\n%d switches in %s (sim %s over %d frames vs the mission without switches; rc %d / %d):" % (len(rows), opt.repeat_scene, "=" if not simd else "DIFF " + simd, nsim, rcb, rca))
         print("  %7s %-9s %8s %7s %6s %12s %12s %12s" % ("ms", "look", "textures", "buffers", "gpu", "heap", "game's heap", "libraries'"))
         for row in rows: print("  %7d %-9s %8d %7d %6d %12d %12d %12d" % row)
@@ -357,14 +374,17 @@ def main():
                 hg = rs[-1][5] - rs[0][5]
                 og = rs[-1][6] - rs[0][6] if rs[0][6] >= 0 else None
                 lg = rs[-1][7] - rs[0][7] if rs[0][7] >= 0 else None
+                first, last = control.get(rs[0][0]), control.get(rs[-1][0])
+                control_growth = last[6] - first[6] if first and last and first[6] >= 0 and last[6] >= 0 else 0
                 print("  %-9s from its 2nd switch on: textures %s buffers %s gpu %s; heap %+d bytes over %d switches%s" % (
                     l, sorted({x[2] for x in rs}), sorted({x[3] for x in rs}), sorted({x[4] for x in rs}), hg, len(rs) - 1,
                     "" if og is None else " (the game's own %+d, the libraries' - graphics driver - %+d)" % (og, lg)))
                 # the game's own allocations must not grow (the graphics driver's caches are its own business; the
                 # GPU objects the game holds are the counts above)
-                if og is not None and og > 256 << 10: grow.append("%s: the game's heap +%d" % (l, og))
+                if og is not None and og - control_growth > 256 << 10:
+                    grow.append("%s: the game's heap +%d after subtracting the fixed look's growth" % (l, og - control_growth))
                 if og is None and hg > 16 << 20: grow.append("%s: heap +%d" % (l, hg))
-        if grow or simd or rcb or rca or len(rows) != opt.repeat:
+        if grow or simd or rcb or rca or len(rows) != opt.repeat or len(control) != opt.repeat:
             fails += 1
             print("  FAIL: %s" % ("; ".join(grow) or simd or "rc / switches"))
     print("\n%s" % ("all equal" if not fails else "%d FAILED" % fails))
