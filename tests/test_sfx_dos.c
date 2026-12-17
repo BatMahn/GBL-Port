@@ -31,11 +31,11 @@ int main(void)
     assert(sfx_play_voice(&s, 65, 80));
     read_block(&s, out);
     assert(out[0] == 0.0f && sfx_voice_busy(&s));
-    sfx_update_voice(&s);
+    sfx_update(&s, 1);
     read_block(&s, out);
     assert(out[0] == 0.0f && sfx_voice_busy(&s));
     assert(s.v[0].index == 65 && s.v[0].pos >= s.v[0].c->len);
-    sfx_update_voice(&s);
+    sfx_update(&s, 2);
     assert(s.v[0].index == 80);
     read_block(&s, out);
     assert(out[0] == head_pcm && out[1] == head_pcm);
@@ -81,14 +81,27 @@ int main(void)
     sfx_set_gains(&s, 1.0f, 0.0f);
     assert(sfx_play_voice(&s, 65, 80));
     assert(sfx_voice_busy(&s) && s.v[0].l == 0.0f);
-    sfx_update_voice(&s);
+    sfx_update(&s, 3);
     read_block(&s, out);
     sfx_set_gains(&s, 1.0f, 0.5f);
-    sfx_update_voice(&s);
+    sfx_update(&s, 4);
     read_block(&s, out);
     assert(out[0] == 0.0f && sfx_voice_busy(&s));
     read_block(&s, out);
     assert(out[0] == 12.0f / 128.0f && !sfx_voice_busy(&s));
+    read_block(&s, out);
+
+    s.cache[70] = (clip){head, sizeof head, 0};
+    sfx_play_positional(&s, 70, 4369, 0.0f, 0.0f, 0, 100, 6, 11025);
+    sfx_update(&s, 123);
+    read_block(&s, out);
+    assert(out[0] == 0.0f && sfx_playing(&s, 70));
+    sfx_set_listener_yaw(&s, 90.0f);
+    sfx_update(&s, 125);
+    read_block(&s, out);
+    assert(out[0] == 0.0f && !sfx_playing(&s, 70));
+    read_block(&s, out);
+    assert(out[0] == 50.0f / 128.0f && out[1] == 12.0f / 128.0f);
 
 #ifndef MW2_SDL2
     SDL_DestroyAudioStream(s.dev);

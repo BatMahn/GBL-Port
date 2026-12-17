@@ -1157,7 +1157,8 @@ static void snd_at(int snd, const float pos[3], int mirror, int half)
     msim_target_geometry((int32_t)lrintf(d[0]), (int32_t)lrintf(d[1]), (int32_t)lrintf(d[2]), geometry);
     if ((g_sim.clim_m && geometry[3] / 100 >= g_sim.clim_m) || sfx_pos_level(geometry[3]) <= 0) return;
     const int rate = g_sim_ok ? msim_sound_rate(&g_sim) : 0;
-    sfx_play_positional(g_sfx, snd, geometry[3], (float)geometry[0] / 65536.0f, yaw, half, g_mission_frame_ticks, rate);
+    const int32_t tick = (int32_t)((int64_t)g_sim.now * 182 / 1000);
+    sfx_play_positional(g_sfx, snd, geometry[3], (float)geometry[0] / 65536.0f, yaw, half, tick, g_mission_frame_ticks, rate);
 }
 /* the player's mech position (unit +0x50 / +0x54 / +0x58) */
 static void snd_player_pos(float p[3]) { p[0] = (float)g_pl.origin[0]; p[1] = msim_unit_centre_y(&g_sim, -1); p[2] = (float)g_pl.origin[2]; }
@@ -7286,7 +7287,7 @@ int main(int argc, char **argv)
             }
         }
         if (g_sim_ok && g_world && !g_mm_depth && !g_paused) {
-            sfx_update_voice(g_sfx);
+            sfx_update(g_sfx, (int32_t)((int64_t)g_sim.now * 182 / 1000));
             speech_drain();
             g_sim.radio_busy = g_speech_count > 0;
         }

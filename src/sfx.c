@@ -14,9 +14,10 @@ enum { DOS_BLOCK_FRAMES = 512, DOS_OUTPUT_RATIO = 4, SFX_OUTPUT_HZ = 11025 * DOS
 
 typedef struct { unsigned char *data; int len; Uint32 last; } clip;
 typedef struct { float samples[2][DOS_BLOCK_FRAMES * 2]; int read_block, phase; } dos_mixer;
+typedef struct { float direction; int32_t due_tick; int delay_ticks; } positional_sound;
 typedef struct { const clip *c; double pos, step; float l, r; int loop, is_voice, is_menu, index, prio; clip own;
-                 float ang; float level; double pan_at; int objloop, suffix, head_pending; } voice;   /* pos < 0: a delayed start (sfx_play_at); ang: a positional
-                                                                  * sound's direction (degrees, SFX_NO_ANG: a fixed pan),
+                 float ang; float level; double pan_at; int objloop, suffix, head_pending;
+                 int32_t start_tick; } voice;                       /* ang: a positional sound's direction (degrees, SFX_NO_ANG: a fixed pan),
                                                                   * level its volume, pan_at the next pan refresh (samples);
                                                                   * objloop: an object sound task's loop (sfx_play_pcm_objloop) */
 #define SFX_NO_ANG (-100000.0f)
@@ -184,6 +185,7 @@ struct sfx_s {
     SDL_AudioStream *dev;        /* the device's stream (SDL_OpenAudioDeviceStream); its lock guards the voices */
     int    rate;
     int    dos;
+    int32_t tick;
     dos_mixer digital, menu;
     clip   cache[SFX_CACHE];
     voice  v[SFX_VOICES];
@@ -278,18 +280,17 @@ static void mix_voices(sfx *s, float *o, int frames, int dos)
 {
     for (int k = 0; k < SFX_VOICES; k++) {
         voice *vc = &s->v[k];
-        if (!vc->c || vc->head_pending || (s->paused && !vc->is_menu)) continue;
+        if (!vc->c || vc->head_pending || vc->start_tick || (s->paused && !vc->is_menu)) continue;
         double step = vc->step;
         if (dos) {
             /* Miles 0x8d724 steps in 16.16 with a half-sample initial carry.
              * The SB16 tap is a direct copy within 655 of unity. */
             const double fixed = floor(step * (DOS_OUTPUT_RATIO * 65536));
             step = fabs(fixed - 65536.0) <= 655.0 ? 1.0 : fixed / 65536.0;
-            if (vc->pos >= 0.0) vc->pos = floor(vc->pos) + 0.5;
+            vc->pos = floor(vc->pos) + 0.5;
         }
         const int n = vc->c->len;
         for (int f = 0; f < frames; f++) {
-            if (vc->pos < 0) { vc->pos += step; continue; }   /* not started yet: the sound's travel time */
             if (vc->ang != SFX_NO_ANG && vc->pos >= vc->pan_at) {
                 /* GBL 0x41260 (every frame): a positional channel's pan (0x41800: its direction against the camera's
                  * yaw NOW) is set when its start time comes - after the travel delay - and again with each chunk of
@@ -442,10 +443,9 @@ void sfx_destroy(sfx *s)
     free(s);
 }
 
-static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu, int suffix);
+static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu, int suffix,
+                      const positional_sound *position);
 static float speech_level(const sfx *s);
-static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
-static float s_ang = SFX_NO_ANG;   /* the next sfx_play_g is positional from this direction (sfx_play_at3) */
 void sfx_set_gains(sfx *s, float effects, float voice)
 {
     if (!s) return;
@@ -483,13 +483,13 @@ static float speech_level(const sfx *s)
 
 void sfx_play(sfx *s, int index, int level, float pan)
 {
-    if (s && level > 0) sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0), pan, 11025, 0, 0);
+    if (s && level > 0) sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0), pan, 11025, 0, 0, NULL);
 }
 int sfx_play_voice(sfx *s, int index, int suffix)
 {
     if (!s || (suffix && !snd_clip(s, suffix))) return 0;
     s->next_is_voice = 1;
-    const int played = sfx_play_g(s, index, speech_level(s), 0.0f, 11025, 0, suffix);
+    const int played = sfx_play_g(s, index, speech_level(s), 0.0f, 11025, 0, suffix, NULL);
     s->next_is_voice = 0;
     return played;
 }
@@ -498,19 +498,20 @@ double sfx_log_time = -1;   /* TEST ONLY (MW2_SFX_LOG): the caller's clock (s) p
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
 static double s_sim_voice_end = -1;
 static void sim_voice(int samples) { if (mw2_development_env("MW2_SFX_SIMCLOCK")) s_sim_voice_end = sfx_log_time + samples / 11025.0; }
-static void sfx_log(const char *what, int index, float volume, int voice, float pan)
+static void sfx_log(const char *what, int index, float volume, int voice, float pan, int delay_ticks)
 {
     char pn[32] = "";
     if (!mw2_development_env("MW2_SFX_LOG")) return;
     if (pan != 0.0f) snprintf(pn, sizeof pn, " pan %.2f", (double)pan);   /* off centre only */
-    if (s_delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, s_delay, pn);
+    if (delay_ticks > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, delay_ticks / 182.0, pn);
     else fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f%s%s\n", sfx_log_time, what, index, (double)volume, voice ? " voice" : "", pn);
 }
-static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu, int suffix)
+static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu, int suffix,
+                      const positional_sound *position)
 {
     clip *c;
     int k, best = 0;
-    if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan);   /* TEST ONLY */
+    if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan, position ? position->delay_ticks : 0);   /* TEST ONLY */
     if (!s || !(c = snd_clip(s, index))) return 0;
     s->plays++;
     SDL_LockAudioStream(s->dev);
@@ -536,10 +537,12 @@ static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int 
     s->v[best].is_menu = menu;
     s->v[best].head_pending = s->next_is_voice;
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
-    s->v[best].pos = -s_delay * rate;   /* The position is in source samples, including the travel delay. */
+    s->v[best].pos = 0.0;
+    s->v[best].start_tick = position ? position->due_tick : 0;
     s->v[best].step = (double)rate / s->rate;
     set_lr(&s->v[best], volume, pan);
-    s->v[best].ang = s_ang; s->v[best].level = volume; s->v[best].pan_at = 0; s->v[best].objloop = 0;
+    s->v[best].ang = position ? position->direction : SFX_NO_ANG;
+    s->v[best].level = volume; s->v[best].pan_at = 0; s->v[best].objloop = 0;
     SDL_UnlockAudioStream(s->dev);
     return 1;
 }
@@ -553,7 +556,7 @@ static int sfx_varied_rate(sfx *s)
 void sfx_play_varied(sfx *s, int index, int level, float pan, int rate)
 {
     if (s && level > 0) sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0), pan,
-                                 rate ? rate : sfx_varied_rate(s), 0, 0);
+                                 rate ? rate : sfx_varied_rate(s), 0, 0, NULL);
 }
 
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw) { sfx_play_at3(s, index, dx, 0.0f, dz, listener_yaw, 0); }
@@ -578,48 +581,48 @@ void sfx_set_listener_yaw(sfx *s, float yaw)
 float sfx_pos_pan(float dx, float dz, float listener_yaw) { return sfx_pan(sfx_pos_pan_engine(dx, dz, listener_yaw)); }
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half)
 {
-    sfx_play_positional(s, index, (long)sqrtf(dx * dx + dy * dy + dz * dz), pos_ang(dx, dz), listener_yaw, half, 6, 0);
+    if (s) sfx_play_positional(s, index, (long)sqrtf(dx * dx + dy * dy + dz * dz),
+                               pos_ang(dx, dz), listener_yaw, half, s->tick, 6, 0);
 }
 
-void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks, int rate)
+void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half,
+                         int32_t tick, int frame_ticks, int rate)
 {
     if (!s) return;
     int level = sfx_pos_level(dist_cm);
     if (level <= 0) return;
     if (half) level >>= 1;
     if (!rate) rate = sfx_varied_rate(s);
-    /* The channel is allocated immediately and starts playing after the delay. */
-    s_delay = sfx_delay_ticks(dist_cm, frame_ticks) / 182.0;
-    s_ang = direction;
+    /* GBL 0x4154e stores the due tick when it reserves the channel. */
+    const int delay = sfx_delay_ticks(dist_cm, frame_ticks);
+    const positional_sound position = {direction, delay ? tick + delay : 0, delay};
     sfx_set_listener_yaw(s, listener_yaw);
     sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0),
-               sfx_pan(sfx_pan_engine_ang(listener_yaw, direction)), rate, 0, 0);
-    s_delay = 0;
-    s_ang = SFX_NO_ANG;
+               sfx_pan(sfx_pan_engine_ang(listener_yaw, direction)), rate, 0, 0, &position);
 }
 
 void sfx_play_menu(sfx *s, int index, float listener_yaw)
 {
     if (s) sfx_play_g(s, index, dos_level_gain(sfx_pos_level(0), gain_of(s->gain_fx), 0),
-                      sfx_pos_pan(0, 0, listener_yaw), sfx_varied_rate(s), 1, 0);
+                      sfx_pos_pan(0, 0, listener_yaw), sfx_varied_rate(s), 1, 0, NULL);
 }
 
 void sfx_preview_effects(sfx *s, int rate)
 {
-    if (s) sfx_play_g(s, 0xd2, dos_level_gain(100, gain_of(s->gain_fx), 0), 0.0f, rate, 1, 0);
+    if (s) sfx_play_g(s, 0xd2, dos_level_gain(100, gain_of(s->gain_fx), 0), 0.0f, rate, 1, 0, NULL);
 }
 
 void sfx_preview_voice(sfx *s, int enabled)
 {
     if (s) sfx_play_g(s, enabled ? 0x36 : 0x54, enabled ? speech_level(s) : dos_level_gain(100, 1.0f, 0),
-                      0.0f, 11025, 1, 0);
+                      0.0f, 11025, 1, 0, NULL);
 }
 
 int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop)
 {
     if (s) volume = s->next_is_voice ? speech_level(s) : volume * gain_of(s->gain_fx);
     int k, best = -1;
-    if (s && pcm) sfx_log("pcm", len, volume, s->next_is_voice, 0.0f);   /* TEST ONLY */
+    if (s && pcm) sfx_log("pcm", len, volume, s->next_is_voice, 0.0f, 0);   /* TEST ONLY */
     if (!s || !pcm || len <= 0 || rate <= 0) return -1;
     SDL_LockAudioStream(s->dev);
     for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; }
@@ -630,6 +633,7 @@ int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volu
     s->v[best].c = &s->v[best].own;
     s->v[best].suffix = 0;
     s->v[best].head_pending = s->next_is_voice;
+    s->v[best].start_tick = 0;
     s->v[best].pos = 0;
     s->v[best].step = (double)rate / (double)s->rate;
     s->v[best].l = s->v[best].r = volume;
@@ -659,14 +663,24 @@ int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len)
     return played;
 }
 
-void sfx_update_voice(sfx *s)
+void sfx_update(sfx *s, int32_t tick)
 {
     if (!s) return;
     const int test_clock = mw2_development_env("MW2_SFX_SIMCLOCK") != NULL;
     SDL_LockAudioStream(s->dev);
+    s->tick = tick;
     for (int k = 0; k < SFX_VOICES; k++) {
         voice *v = &s->v[k];
-        if (!v->c || !v->is_voice) continue;
+        if (!v->c) continue;
+        if (v->start_tick) {
+            /* The game feeds a delayed handle on the first update whose
+             * clock reaches its deadline (0x4129f). */
+            if (tick < v->start_tick) continue;
+            v->start_tick = 0;
+            set_lr(v, v->level, sfx_pan(sfx_pan_engine_ang(s->lyaw, v->ang)));
+            v->pan_at = 8192.0;
+        }
+        if (!v->is_voice) continue;
         if (v->head_pending) {
             /* 0x42950 reserves a handle. 0x41260 feeds its first block. */
             v->head_pending = 0;
@@ -682,7 +696,7 @@ void sfx_update_voice(sfx *s)
         v->c = &s->cache[index];
         v->pos = 0;
         sim_voice(v->c->len);
-        sfx_log("snd", index, v->l, 1, 0.0f);
+        sfx_log("snd", index, v->l, 1, 0.0f, 0);
     }
     SDL_UnlockAudioStream(s->dev);
 }

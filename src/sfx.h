@@ -34,7 +34,7 @@ static inline float sfx_pan(int p)
  * by voice instead. */
 void sfx_set_gains(sfx *s, float effects, float voice);
 int sfx_play_voice(sfx *s, int index, int suffix);   /* 1 if playback starts; 0 for no suffix */
-void sfx_update_voice(sfx *s);                       /* feed a reserved speech clip on an active update */
+void sfx_update(sfx *s, int32_t tick);               /* feed reserved speech and due positional effects */
 /* Play at a world position relative to the listener (cm; listener facing yaw degrees). */
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw);
 /* the same; half = 1: the level halved (the engine's cockpit-view flag, 0x10032ad0 edx). Both start the sample
@@ -46,7 +46,8 @@ void sfx_play_at_h(sfx *s, int index, float dx, float dz, float listener_yaw, in
  * their pan is mirrored (DOSBox: an LRM explosion straight ahead with the view glanced right is heard on the right).
  * Volume and delay by the 3D distance */
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half);
-void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half, int frame_ticks, int rate);
+void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float listener_yaw, int half,
+                         int32_t tick, int frame_ticks, int rate);
 /* GBL 0x41840 selects the playback rate of a positional sound from 0xa7a10. */
 static inline int sfx_pitch_rate(unsigned roll)
 {
