@@ -67,11 +67,13 @@ int  cdaudio_resume(cdaudio *cd);
 void cdaudio_get_status(cdaudio *cd, cdaudio_status *st);
 void cdaudio_set_volume(cdaudio *cd, uint8_t left, uint8_t right); /* 0-255 */
 
-/* Output. cdaudio_start_device plays through the system's default audio
+#ifndef MA_NO_DEVICE_IO
+/* Standalone playback uses the system's default audio
  * device; cdaudio_render pulls interleaved stereo float samples directly
  * (for mixing into the game's own audio, or for testing). */
 int    cdaudio_start_device(cdaudio *cd);
 void   cdaudio_stop_device(cdaudio *cd);
+#endif
 size_t cdaudio_render(cdaudio *cd, float *out, size_t frames);
 
 /* Red Book MSF <-> HSG helpers (MSF packed as min<<16 | sec<<8 | frame). */

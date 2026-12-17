@@ -18,4 +18,8 @@ for binary do
         printf '%s contains development diagnostics:\n%s\n' "$binary" "$matches" >&2
         exit 1
     fi
+    if matches=$(printf '%s\n' "$contents" | grep -E '^\[(WASAPI|WinMM)\]'); then
+        printf '%s contains unused miniaudio device diagnostics:\n%s\n' "$binary" "$matches" >&2
+        exit 1
+    fi
 done

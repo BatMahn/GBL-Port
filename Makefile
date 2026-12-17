@@ -117,6 +117,13 @@ build/miniaudio.o: third_party/miniaudio.c third_party/miniaudio.h build/.gbl-bu
 	@mkdir -p build
 	$(CC) $(filter-out -std=% -include src/wincompat.h,$(CFLAGS)) -O2 -w -c $< -o $@
 
+# The game and viewer mix CD music into the SDL stream. Only cdtool
+# needs miniaudio's standalone device API.
+CDA_DECODE = -DMA_NO_DEVICE_IO -DMA_NO_ENGINE -DMA_NO_RESOURCE_MANAGER -DMA_NO_NODE_GRAPH
+build/miniaudio_decode.o: third_party/miniaudio.c third_party/miniaudio.h build/.gbl-build-mode Makefile
+	@mkdir -p build
+	$(CC) $(filter-out -std=% -include src/wincompat.h,$(CFLAGS)) $(CDA_DECODE) -O2 -w -c $< -o $@
+
 shelltool: tools/shelltool.c src/shelldb.c src/smk.c src/shelldb.h src/smk.h
 	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@
 
@@ -139,16 +146,16 @@ missionsim: tools/missionsim.c src/msim.c src/fx.c src/ai.c src/combat.c src/mtb
 # gbl: MechWarrior 2: Ghost Bear's Legacy - its own executable (GBL.EXE was), the GBL shell + the same simulation
 # (no MIDI: GBL's shell never plays menu music, docs/gbl/A_frame.md 1.5; CD audio stays)
 GBL_SHELL_SRC = tools/gblshell.c tools/gbl/gbl_common.c tools/gbl/gbl_frame.c tools/gbl/gbl_pilots.c tools/gbl/gbl_campaign.c tools/gbl/gbl_lab.c
-gbl: $(WINRES) $(GBL_SHELL_SRC) tools/glview.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/ttext.c src/cockpitcfg.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio.o $(GL3D_SRC) $(WINSRC) $(HDRS)
+gbl: $(WINRES) $(GBL_SHELL_SRC) tools/glview.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/ttext.c src/cockpitcfg.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio_decode.o $(GL3D_SRC) $(WINSRC) $(HDRS)
 	$(SDL_CHECK)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party $(SDL_CFLAGS) -DSDL_MAIN_HANDLED -c tools/glview.c -Dmain=glview_main -o build/glview_sim.o
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party -Itools -c tools/gblshell.c $(SDL_CFLAGS) -o build/gblshell_one.o
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party $(SDL_CFLAGS) build/gblshell_one.o build/glview_sim.o $(sort $(filter src/%.c,$^)) build/miniaudio.o $(WINRES) $(WINSTRIP) -o $@ $(LDFLAGS) $(SDL_LIBS) $(RB_LIBS) -lm -lpthread $(DLLIB) $(WINLIBS)
+	$(CC) $(CFLAGS) $(CDA_DECODE) -Wno-conversion -Isrc -Ithird_party $(SDL_CFLAGS) build/gblshell_one.o build/glview_sim.o $(sort $(filter src/%.c,$^)) build/miniaudio_decode.o $(WINRES) $(WINSTRIP) -o $@ $(LDFLAGS) $(SDL_LIBS) $(RB_LIBS) -lm -lpthread $(DLLIB) $(WINLIBS)
 
-glview: tools/glview.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio.o $(GL3D_SRC) $(HDRS)
+glview: tools/glview.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio_decode.o $(GL3D_SRC) $(HDRS)
 	$(SDL_CHECK)
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party $(SDL_CFLAGS) $(filter %.c,$^) $(filter %.o,$^) -o $@ $(LDFLAGS) $(SDL_LIBS) $(RB_LIBS) -lm -lpthread $(DLLIB)
+	$(CC) $(CFLAGS) $(CDA_DECODE) -Wno-conversion -Isrc -Ithird_party $(SDL_CFLAGS) $(filter %.c,$^) $(filter %.o,$^) -o $@ $(LDFLAGS) $(SDL_LIBS) $(RB_LIBS) -lm -lpthread $(DLLIB)
 
 gl: $(GLBIN)
 

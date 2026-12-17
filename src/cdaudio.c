@@ -33,8 +33,10 @@ struct cdaudio {
     int        decoder_track;              /* track the decoder has open, 0 = none */
     uint64_t   decoder_frame;              /* decoder read position within that track */
 
+#ifndef MA_NO_DEVICE_IO
     ma_device  device;
     int        device_running;
+#endif
 };
 
 /* ---- table of contents ------------------------------------------------ */
@@ -162,7 +164,9 @@ void cdaudio_close(cdaudio *cd)
 {
     int n;
     if (!cd) return;
+#ifndef MA_NO_DEVICE_IO
     cdaudio_stop_device(cd);
+#endif
     if (cd->decoder_track) ma_decoder_uninit(&cd->decoder);
     ma_mutex_uninit(&cd->lock);
     for (n = 0; n <= CDA_MAX_TRACKS; n++) free(cd->tracks[n].path);
@@ -333,6 +337,7 @@ size_t cdaudio_render(cdaudio *cd, float *out, size_t frames)
     return done;
 }
 
+#ifndef MA_NO_DEVICE_IO
 static void device_callback(ma_device *dev, void *out, const void *in, ma_uint32 frames)
 {
     (void)in;
@@ -361,3 +366,4 @@ void cdaudio_stop_device(cdaudio *cd)
     ma_device_uninit(&cd->device);
     cd->device_running = 0;
 }
+#endif
