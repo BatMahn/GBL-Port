@@ -5604,7 +5604,7 @@ static void cpoly_fill(cpoly_t *c, const mech3d_part *wp, const wtb_object *o, c
  * already seen gives out, one on the other side gives in. A point ON an edge or a corner - the crossing at x, or on a
  * flat edge at y between its ends - is in. The port had the even-odd rule, which leaves a point on the outline out
  * (simdiff seg_poly: 80 of 2000 corner / edge hits) */
-static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y)
+static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y, int integer_grid)
 {
     int k, bits = 0, left = 0, right = 0;
     const float *Q;
@@ -5628,9 +5628,20 @@ static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y)
         if (P[a] < x && Q[a] < x) side = -1;
         else if (x < P[a] && x < Q[a]) side = 1;
         else {
-            float xi = truncf((Q[a] - P[a]) * (y - P[b]) / (Q[b] - P[b])) + P[a];   /* (the 64-bit idiv truncates) */
-            if (xi == x) return 1;
-            side = xi < x ? -1 : 1;
+            double delta;
+            if (integer_grid) {
+                /* DOS multiplies before a signed integer divide. A float
+                 * quotient just below an integer can round up to a false hit. */
+                const int64_t dx = (int64_t)Q[a] - (int64_t)P[a];
+                const int64_t dy = (int64_t)Q[b] - (int64_t)P[b];
+                const int64_t from_p = (int64_t)y - (int64_t)P[b];
+                delta = (double)(dx * from_p / dy + (int64_t)P[a] - (int64_t)x);
+            } else {
+                float xi = truncf((Q[a] - P[a]) * (y - P[b]) / (Q[b] - P[b])) + P[a];
+                delta = xi - x;
+            }
+            if (delta == 0) return 1;
+            side = delta < 0 ? -1 : 1;
         }
         if (side < 0) { if (left) return 0; if (right) return 1; left = 1; }
         else { if (right) return 0; if (left) return 1; right = 1; }
@@ -5992,7 +6003,7 @@ static int qt_ground(const terrain_t *t, int ni, float x, float z, float *h, con
              * truncated; the query point rounded - ASSUMED). The stored model normal (the 3D editions' faces) tilted some
              * sloped floors off their corners - GUI1-4 / GUIN's start floor by 22 cm at the 'Mech (DOSBox: the view
              * higher by that) */
-            if (p->dn[1] > 0 && cpoly_in(p, 0, 2, x, z)) {
+            if (p->dn[1] > 0 && cpoly_in(p, 0, 2, x, z, 0)) {
                 int64_t q = (int64_t)p->dn[0] * (lrintf(x) - lrintf(p->v[0][0])) + (int64_t)p->dn[2] * (lrintf(z) - lrintf(p->v[0][2]));
                 *h = (float)(lrintf(p->v[0][1]) - (int32_t)(q / p->dn[1]));
                 *nrm = p->nrm;
@@ -6194,7 +6205,7 @@ static int eseg_poly(const cpoly_t *p, eseg_t *g, float n[3])
         face.v[i][a] = roundf(p->v[i][a]);
         face.v[i][b] = roundf(p->v[i][b]);
     }
-    if (!cpoly_in(&face, a, b, contact[a], contact[b])) return 0;
+    if (!cpoly_in(&face, a, b, contact[a], contact[b], 1)) return 0;
 
     if (walking) {
         for (int i = 0; i < 3; i++) n[i] = (float)(p->dn[i] >> 13) / 65536.0f;

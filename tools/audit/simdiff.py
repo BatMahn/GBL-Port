@@ -510,7 +510,7 @@ def seg_poly(rep, rnd, n):
                   ph, [round(c, 1) for c in out] if ph else '', p0, p1))
     # edge inputs: axis-aligned faces (a wall, a floor) with integer corners, hit straight on at a corner, on an edge, just
     # inside / outside them (the DOS crossing rules count a point on an edge or a corner as inside)
-    for case in range(n * 20):
+    for case in range(n * 20 + 6):
         e.reset_data()
         axis = rnd.randint(0, 2); sgn = rnd.choice([1, -1])
         a1, a2 = [k for k in range(3) if k != axis]
@@ -535,6 +535,15 @@ def seg_poly(rep, rnd, n):
                 for k in (a1, a2):
                     dd = 1 if c[k] > h[k] else -1 if c[k] < h[k] else 0
                     h[k] += dd if pick == 'in1' else -dd
+        if case >= n * 20:
+            # At z=8191 the right edge intersects at 8192 - 1/8192,
+            # which rounds to 8192 in single precision before truncation.
+            sign = 1 if case < n * 20 + 3 else -1
+            x = sign * (8191 + (case - n * 20) % 3)
+            axis, sgn, lvl = 1, 1, 0
+            verts = [(sign * px, 0, z) for px, z in [(-100, 0), (0, 0), (8193, 8192), (-100, 8192)]]
+            nv = len(verts)
+            nrm, h, pick = (0, 1, 0), (x, 0, 8191), 'shallow slanted edge'
         d0, d1 = rnd.randint(1, 2000), rnd.randint(1, 2000)
         p0 = list(h); p0[axis] = lvl + sgn * d0
         p1 = list(h); p1[axis] = lvl - sgn * d1
