@@ -403,6 +403,11 @@ def collision_damage(rep, rnd, n):
         heading = rnd.randint(-0xb40000, 0xb40000); twist = rnd.randint(-0x3c0000, 0x3c0000)
         e.w32(obj + 0x60, heading); e.w32(obj + 0x6c, twist)
         ang = rnd.uniform(-math.pi, math.pi); ny = rnd.choice([-0.95, -0.87, -0.8, 0.0, 0.3, 0.7, 0.72, 0.95, rnd.uniform(-1, 1)])
+        boundaries = (-0xddb5, -0xddb4, -0xddb3, 0xb504, 0xb505, 0xb506)
+        if k < len(boundaries):
+            ny = boundaries[k] / 65536.0
+            e.w32(c + 0x104, 1000000)
+            v[0] = 1000000
         hl = math.sqrt(max(0.0, 1 - ny * ny))
         nx, nz = hl * math.sin(ang), hl * math.cos(ang)
         e.w32(0xa5efc, int(nx * 65536)); e.w32(0xa5f00, int(ny * 65536)); e.w32(0xa5f04, int(nz * 65536))

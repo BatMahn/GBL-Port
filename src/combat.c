@@ -1102,24 +1102,28 @@ static void collide(combat_unit *u, float speed, float ny, float rel_deg, int ot
 {
     /* GBL 0x20ca0 / 0x20ae0: S over 200000 (16.16 cm/tick; S = the DOS length (4 max + mid + min) / 4 of the velocity, or of
      * the difference of the two units' velocities): ((S - 200000) << 16) / 1300000 x 3 (the 3Dfx DLL 3.069 / 0.0501 x 3) */
-    float dmg = (speed - 200000.0f / 65536.0f) * (3.0f * 65536.0f / 1300000.0f);
+    const int32_t impact = (int32_t)lrintf(speed * 65536.0f);
     if (latch) u->blocked = 1;   /* terrain (0x10019d84 -> 0x1000c3c0) and a unit (0x10019d77 -> 0x1000c160) alike: every contact
                                   * frame - the impact cuts the velocity to a quarter (msim_world_impact), so pressing on stays
                                   * under the threshold; blocked = the contact (the player's impact-sound latch 0x1007c338) */
-    if (dmg <= 0 || u->destroyed || u->invulnerable || u->no_collision_damage || mw2_development_env("MW2_NO_COLLISION_DAMAGE")) return;   /* Combat Variables */
-    if (ny < -0.8660254f) {                       /* from above: the head (GBL 0x20b80: normal y < -0xddb4) */
+    if (impact <= 200000 || u->destroyed || u->invulnerable || u->no_collision_damage || mw2_development_env("MW2_NO_COLLISION_DAMAGE")) return;   /* Combat Variables */
+    int64_t damage = (int64_t)(impact - 200000) * 65536 / 1300000 * 3;
+    const int32_t normal_y = (int32_t)lrintf(ny * 65536.0f);
+    if (normal_y < -0xddb4) {                    /* from above: the head (GBL 0x20b80) */
         if (other_tons > 0) {   /* a unit: x 4 x its tonnage / the unit's own, at least x 1 (GBL 0x20b9a; the 3Dfx DLL x 2) */
-            float k = 4.0f * (float)other_tons / (float)(u->tons > 0 ? u->tons : 1);
-            if (k > 1.0f) dmg *= k;
+            const int64_t head_damage = damage * 4 * other_tons / (u->tons > 0 ? u->tons : 1);
+            if (head_damage > damage) damage = head_damage;
         }
-        apply_damage_at(u, dmg, 0, 1, rng);
+        apply_damage_at(u, (float)damage / 65536.0f, 0, 1, rng);
         return;
     }
-    if (ny > 0.70710677f) {                       /* ground-like: half to each leg */
-        apply_damage_at(u, dmg * 0.5f, 0, 7, rng);
-        apply_damage_at(u, dmg * 0.5f, 0, 8, rng);
+    if (normal_y > 0xb505) {                     /* ground-like: half to each leg */
+        const float legs = (float)(damage >> 1) / 65536.0f;
+        apply_damage_at(u, legs, 0, 7, rng);
+        apply_damage_at(u, legs, 0, 8, rng);
         return;
     }
+    const float dmg = (float)damage / 65536.0f;
     while (rel_deg > 180.0f) rel_deg -= 360.0f;
     while (rel_deg < -180.0f) rel_deg += 360.0f;
     /* GBL 0x20b80: the bearing of the struck surface off the heading + twist; (0, 180]: 45-135 the right arm (5), else the
