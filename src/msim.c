@@ -732,80 +732,43 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     s->scattered = calloc((size_t)count + 1, sizeof *s->scattered);
     s->centre_h = calloc((size_t)(count > 0 ? count : 1), sizeof *s->centre_h);
     s->draw_lift = calloc((size_t)(count > 0 ? count : 1), sizeof *s->draw_lift);
+    s->fly_y = calloc((size_t)(count > 0 ? count : 1), sizeof *s->fly_y);
+    for (i = 0; s->fly_y && i < count; i++) s->fly_y[i] = NAN;
     for (i = 0; s->twist_limit && s->radius && s->centre_h && i < count; i++) {
-        prj_record mg;
+        mech3d_geometry geo;
+        const int cls = actors[i].unit_class;
         s->twist_limit[i] = 90.0f;
         s->radius[i] = 450.0f;
-        s->centre_h[i] = 550.0f;
-        if (prj_read_named(a, "MGEO", actors[i].skel, &mg) == PRJ_OK) {
-            if (mg.size >= 24)
-                s->twist_limit[i] = (float)(int32_t)(mg.data[20] | (mg.data[21] << 8) | (mg.data[22] << 16) | ((uint32_t)mg.data[23] << 24)) / 65536.0f;
-            if (mg.size >= 28) {   /* int[6]: Timber Wolf 545, Kit Fox 450, Mad Dog 500, Nova 600, Elemental 170 */
-                int32_t r = (int32_t)(mg.data[24] | (mg.data[25] << 8) | (mg.data[26] << 16) | ((uint32_t)mg.data[27] << 24));
-                int32_t hc = (int32_t)(mg.data[0] | (mg.data[1] << 8) | (mg.data[2] << 16) | ((uint32_t)mg.data[3] << 24));
-                /* SUBD's DOS contact radius is 150 m (controller +0xec). */
-                if (r > 0 && (r < 5000 || actors[i].unit_class == 2)) s->radius[i] = (float)r;
-                int air = actors[i].unit_class == 5 || actors[i].unit_class == 8;
-                /* aircraft and dropships: int[0] is their flying height (AIRCRFT* 30-100 m, DROPA 75 m) */
-                if (hc > 0 && (hc < 5000 || (air && hc <= 20000))) s->centre_h[i] = (float)hc;
-                if (air && s->draw_lift) s->draw_lift[i] = s->centre_h[i];
-            }
-            prj_record_free(&mg);
-        }
-        /* The turret controller copies the root's position straight into
-         * the unit's centre (GBL 0x2efde). Its model has no walking offset. */
-        if (actors[i].unit_class == 3) s->centre_h[i] = 0.0f;
-    }
-    /* GBL class 2 (the skeleton's GP class: AIRCRF1D / AIRCRFTD fighters and helicopters, SUBA / SUBB / SUBD submarines,
-     * VEHICLEB / VEHICLEH hovercraft): the movement (0x26d05) ends every step with the object's y = controller +0xd0
-     * (0x278ac: `cmp $2,(class)` -> y = +0xd0) - the MGEO int[0] the MGDF chunk loads (0x500a6 -> 0x4ca90), absolute.
-     * New in GBL (the base DOS 0x26995 and the 3D editions have no such test). The unit flies level at that height: it
-     * never falls or climbs, and is "on the ground" there (its ground test's gap is never above +0xd0). ZACK's fighters
-     * 3950 m (the JumpShip's deck ~3904 m), BRON / TIM helicopters 95 m, PETE's submarines 185-250 m */
-    s->fly_y = calloc((size_t)(count > 0 ? count : 1), sizeof *s->fly_y);
-    for (i = 0; s->fly_y && i < count; i++) {
-        prj_record sr, mg;
-        s->fly_y[i] = NAN;
-        if (actors[i].unit_class != 2 || prj_read_named(a, "BWD", actors[i].skel, &sr) != PRJ_OK) continue;
-        {
-            int nc = bwd_chunks(sr.data, sr.size, NULL, 0), q;
-            bwd_chunk *cc = nc > 0 ? calloc((size_t)nc, sizeof *cc) : NULL;
-            char mgname[17] = "";
-            if (cc) {
-                bwd_chunks(sr.data, sr.size, cc, nc);
-                for (q = 0; q < nc; q++)
-                    if (strcmp(cc[q].tag, "MGDF") == 0 && cc[q].size > 2) {   /* {i16 id, name}: the MGEO record */
-                        size_t l = cc[q].size - 2 < 16 ? cc[q].size - 2 : 16;
-                        memcpy(mgname, cc[q].data + 2, l); mgname[l] = '\0';
-                    }
-                free(cc);
-            }
-            if (!mgname[0]) snprintf(mgname, sizeof mgname, "%s", actors[i].skel);
-            if (prj_read_named(a, "MGEO", mgname, &mg) == PRJ_OK) {
-                if (mg.size >= 4) s->fly_y[i] = (float)(int32_t)(mg.data[0] | (mg.data[1] << 8) | (mg.data[2] << 16) | ((uint32_t)mg.data[3] << 24));
-                prj_record_free(&mg);
-            }
-        }
-        prj_record_free(&sr);
-        if (!isnan(s->fly_y[i])) {   /* the first move frame puts it there (the GPS start's height before) */
+        s->centre_h[i] = cls == 3 ? 0.0f : 550.0f;
+        if (mech3d_read_geometry(a, actors[i].skel, &geo) != 0) continue;
+        s->twist_limit[i] = (float)geo.twist / 65536.0f;
+        if (geo.radius > 0 && (geo.radius < 5000 || cls == 2)) s->radius[i] = (float)geo.radius;
+        if (cls == 2 && s->fly_y) {
+            /* GBL 0x278ac places class 2 at an absolute altitude on its first move. */
+            s->fly_y[i] = (float)geo.height;
             s->units[i].y = s->units[i].ground = s->fly_y[i];
-            actors[i].mech.origin[1] = (int32_t)lrintf(s->fly_y[i]);
-            /* The controller reads its initial yaw back from the placed matrix. */
+            actors[i].mech.origin[1] = geo.height;
             const int32_t yaw = (int32_t)lrintf(actors[i].mech.heading * 65536.0f);
             actors[i].mech.heading = (float)dos_atan2(dos_sin(yaw), dos_cos(yaw)) / 65536.0f;
+        } else if (cls == 3) {
+            /* The turret controller offsets the root by the signed height and
+             * copies that position directly into its centre (0x2efa3..0x2efde). */
+            s->units[i].y += (float)geo.height;
+            s->units[i].ground = s->units[i].y;
+        } else {
+            const int air = cls == 5 || cls == 8;
+            if (geo.height > 0 && (geo.height < 5000 || (air && geo.height <= 20000)))
+                s->centre_h[i] = (float)geo.height;
+            if (air && s->draw_lift) s->draw_lift[i] = s->centre_h[i];
         }
     }
     {
-        prj_record mg;
-        s->player_radius = 545.0f; s->player_centre_h = 550.0f;
-        if (prj_read_named(a, "MGEO", s->player_skel, &mg) == PRJ_OK) {
-            if (mg.size >= 28) {
-                int32_t r = (int32_t)(mg.data[24] | (mg.data[25] << 8) | (mg.data[26] << 16) | ((uint32_t)mg.data[27] << 24));
-                int32_t hc = (int32_t)(mg.data[0] | (mg.data[1] << 8) | (mg.data[2] << 16) | ((uint32_t)mg.data[3] << 24));
-                if (r > 0 && r < 5000) s->player_radius = (float)r;
-                if (hc > 0 && hc < 5000) s->player_centre_h = (float)hc;
-            }
-            prj_record_free(&mg);
+        mech3d_geometry geo;
+        s->player_radius = 545.0f;
+        s->player_centre_h = 550.0f;
+        if (mech3d_read_geometry(a, s->player_skel, &geo) == 0) {
+            if (geo.radius > 0 && geo.radius < 5000) s->player_radius = (float)geo.radius;
+            if (geo.height > 0 && geo.height < 5000) s->player_centre_h = (float)geo.height;
         }
     }
     for (i = 0; s->height && i < count; i++) {
@@ -822,8 +785,8 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         s->height[i] = top > 100 ? top : 600;
     }
     for (i = 0; s->draw_lift && i < count; i++)   /* hung from the centre from the start (msim_draw_y) */
-        if (s->draw_lift[i] != 0.0f) {
-            actors[i].mech.origin[1] = (int32_t)(s->units[i].y + s->draw_lift[i]);
+        if (s->draw_lift[i] != 0.0f || actors[i].unit_class == 3) {
+            actors[i].mech.origin[1] = (int32_t)msim_draw_y(s, i);
             mech3d_pose(&actors[i].mech, NULL, 0);
         }
     if (prj_read_named(a, "BWD", scene, &rec) != PRJ_OK) return -1;

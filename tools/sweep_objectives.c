@@ -336,8 +336,10 @@ static int protect_threat(const msim *s, const char *t, const int *bad, int pref
 static int hull_centre(const msim *s, int e, float c[3], float *y0, float *y1)
 {
     const mech3d *m = &s->actors[e].mech;
+    const int aircraft = m->unit_class == 5 || m->unit_class == 8;
+    const float base = aircraft ? (float)m->origin[1] : s->units[e].y;
     int q, n = 0;
-    float ux = (float)m->origin[0], uy = s->units[e].y + s->height[e] * 0.5f, uz = (float)m->origin[2], d2;
+    float ux = (float)m->origin[0], uy = aircraft ? base : base + s->height[e] * 0.5f, uz = (float)m->origin[2], d2;
     c[0] = c[1] = c[2] = 0; *y0 = 1e9f; *y1 = -1e9f;
     for (q = 0; q < m->part_count; q++) {
         if (m->parts[q].model.object_count < 1) continue;
@@ -345,10 +347,13 @@ static int hull_centre(const msim *s, int e, float c[3], float *y0, float *y1)
         if ((float)m->parts[q].pos[1] < *y0) *y0 = (float)m->parts[q].pos[1];
         if ((float)m->parts[q].pos[1] > *y1) *y1 = (float)m->parts[q].pos[1];
     }
-    if (!n) { c[0] = ux; c[1] = uy; c[2] = uz; *y0 = s->units[e].y; *y1 = s->units[e].y + s->height[e]; return 0; }
+    if (!n) { c[0] = ux; c[1] = uy; c[2] = uz; *y0 = base; *y1 = base + s->height[e]; return 0; }
     c[0] /= (float)n; c[1] /= (float)n; c[2] /= (float)n;
     d2 = (c[0] - ux) * (c[0] - ux) + (c[1] - uy) * (c[1] - uy) + (c[2] - uz) * (c[2] - uz);
-    if (d2 <= 1500.0f * 1500.0f) { *y0 = s->units[e].y; *y1 = s->units[e].y + s->height[e]; return 0; }
+    if (d2 <= 1500.0f * 1500.0f) {
+        if (!aircraft) { *y0 = base; *y1 = base + s->height[e]; }
+        return 0;
+    }
     *y1 += 200.0f;
     return 1;
 }
@@ -609,6 +614,8 @@ static int run_scene(prj_archive *a, const char *scene)
                 if ((at.refused && ((e >= 0 && !actor_moves(&s.actors[e])) || (b >= 0 && at.since > 10.0f))) || (e >= 0 && s.actors[e].mech.part_count == 0)) at.since = 1e9f;
                 if (e >= 0) {
                     static const float AIM_H[4] = {0.55f, 0.8f, 0.4f, 0.95f};
+                    const int cls = s.actors[e].unit_class;
+                    const int aircraft = cls == 5 || cls == 8;
                     int hl = combat_health(&s.units[e]);
                     if (hl != at.last_health) { at.last_health = hl; at.stagnant = 0; }
                     else if ((at.stagnant += DT_MS / 1000.0f) > 4.0f) {   /* hits that do nothing (a gone location): another side, another height */
@@ -625,7 +632,8 @@ static int run_scene(prj_archive *a, const char *scene)
                              s.actors[e].mech.origin[0], s.units[e].y, s.actors[e].mech.origin[2]);
                     }
                     place_near(&s, hc[0], hc[2], at.dist, at.brg);
-                    place_y_ref = displaced ? hy0 : s.units[e].y;
+                    /* A standing player can shoot up at a gunship from the ground. */
+                    place_y_ref = aircraft ? s.units[e].ground : displaced ? hy0 : s.units[e].y;
                     aim_at(&s, hc[0], hy0 + (hy1 - hy0) * AIM_H[at.aim & 3], hc[2]);
                     s.player_target = e; s.player_attacks = 1;
                     if (at.aim || displaced) { s.player_aim_free = 1; s.player_target = -1; }   /* along the aim line at the chosen height */

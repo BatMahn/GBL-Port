@@ -22,6 +22,52 @@ typedef struct {
     uint8_t  dos_class;
 } node;
 
+static int32_t rd32s(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
+
+static int read_geometry(prj_archive *a, const char *record, const bwd_chunk *chunks, int n, mech3d_geometry *out)
+{
+    prj_record mg;
+    int rc = PRJ_ERR_NOT_FOUND;
+    const int type = prj_find_type(a, "MGEO");
+    *out = (mech3d_geometry){.twist = 90 * 65536};
+    /* GBL 0x500d9 loads the MGEO referenced by the skeleton's MGDF chunk. */
+    for (int k = n - 1; k >= 0; k--) {
+        const bwd_chunk *c = &chunks[k];
+        if (strcmp(c->tag, "MGDF") || c->size < 2) continue;
+        const uint16_t id = (uint16_t)(c->data[0] | c->data[1] << 8);
+        if (type >= 0 && id != UINT16_MAX) rc = prj_read(a, type, id, &mg);
+        if (rc != PRJ_OK && c->size > 2) {
+            char name[PRJ_NAME_LEN + 1];
+            const size_t len = c->size - 2 < PRJ_NAME_LEN ? c->size - 2 : PRJ_NAME_LEN;
+            memcpy(name, c->data + 2, len);
+            name[len] = '\0';
+            rc = prj_read_named(a, "MGEO", name, &mg);
+        }
+        break;
+    }
+    if (rc != PRJ_OK) rc = prj_read_named(a, "MGEO", record, &mg);
+    if (rc != PRJ_OK) return -1;
+    if (mg.size >= 4) out->height = rd32s(mg.data);
+    if (mg.size >= 24) out->twist = rd32s(mg.data + 20);
+    if (mg.size >= 28) out->radius = rd32s(mg.data + 24);
+    const int valid = mg.size >= 4;
+    prj_record_free(&mg);
+    return valid ? 0 : -1;
+}
+
+int mech3d_read_geometry(prj_archive *a, const char *record, mech3d_geometry *out)
+{
+    prj_record skel;
+    if (prj_read_named(a, "BWD", record, &skel) != PRJ_OK) return read_geometry(a, record, NULL, 0, out);
+    const int n = bwd_chunks(skel.data, skel.size, NULL, 0);
+    bwd_chunk *chunks = n > 0 ? calloc((size_t)n, sizeof *chunks) : NULL;
+    if (chunks) bwd_chunks(skel.data, skel.size, chunks, n);
+    const int rc = read_geometry(a, record, chunks, chunks ? n : 0, out);
+    free(chunks);
+    prj_record_free(&skel);
+    return rc;
+}
+
 /* Position of node i; parents missing from a reduced set come from set 0. */
 static int world_pos(const node *nodes, const node *base, int i, int32_t out[3], int depth)
 {
@@ -162,13 +208,8 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
         memcpy(out->skel_offset[out->skel_count], nd->offset, sizeof nd->offset);
         out->skel_count++;
     }
-    {   /* the centre height (MGEO int[0], the record's own name; engine controller +0xcc, 0x100400b0) */
-        prj_record mg;
-        if (prj_read_named(a, "MGEO", record, &mg) == PRJ_OK) {
-            if (mg.size >= 4) out->centre_h = (int32_t)(mg.data[0] | (mg.data[1] << 8) | (mg.data[2] << 16) | ((uint32_t)mg.data[3] << 24));
-            prj_record_free(&mg);
-        }
-    }
+    mech3d_geometry geo;
+    if (read_geometry(a, record, chunks, n, &geo) == 0) out->centre_h = geo.height;
     out->unit_class = 1;
     for (k = 0; k < n; k++)
         if (!strcmp(chunks[k].tag, "GP") && chunks[k].size >= 4)
@@ -504,7 +545,6 @@ done:
  * T(-c), R, T(t), T(c) with 0x1002f380 / 0x1002ef10) - and the enclosing blocks' matrices follow, so nested blocks
  * compose along the include chain. */
 typedef struct { char name[11]; float yaw, t[3]; int set; } blk_place;
-static int32_t rd32s(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
 /* the centre (x, z) of a record's first BLK box (0x10024ba0: size < 0 -> corner + size, size = -size; centre x 0.5);
  * 0 when the record has none */
 static int blk_centre(const bwd_mission *m, const char *name, float c[2])
@@ -1077,8 +1117,9 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                     wpos[i][k] = (pi < 0 ? (float)m->origin[k] : wpos[pi][k]) +
                                  (float)floor(offset / 536870912.0 + 0.5);
                 }
-                /* Class 2 already stores its centre elevation (GBL 0x278ac). */
-                if (pi < 0 && m->unit_class != 2) wpos[i][1] += (float)m->centre_h;
+                /* These units already store the centre in their model origin. */
+                if (pi < 0 && m->unit_class != 2 && m->unit_class != 3 && m->unit_class != 5 && m->unit_class != 8)
+                    wpos[i][1] += (float)m->centre_h;
             } else {
                 const float *parent = pi < 0 ? hr : wrot[pi];
                 mat3_mul(wrot[i], parent, lrot);

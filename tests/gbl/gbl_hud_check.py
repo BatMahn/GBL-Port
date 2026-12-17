@@ -404,6 +404,15 @@ def main():
                   '%d black, %d red outline, %d blue outline pixels' % (black, red, blue))
         else:
             check('Titanium Image Enhancement capture', False, out[-1000:])
+    air = run(inst, {'MW2_TEST_WATCH': '0.1:3,0.7:4', 'MW2_STATE_DUMP': '/0.1',
+                     'MW2_TEST_PASSIVE': '1', 'MW2_TEST_SPARSE': '1'}, scene='UMBESCN1')
+    altitudes = [(int(i), int(y)) for i, y in re.findall(r'\ba_index=(\d+) a_centre_y=(-?\d+)', air)]
+    check('Umbra gunships both use the altitude in their referenced geometry record',
+          {i for i, _ in altitudes} == {3, 4} and all(10000 <= y <= 10200 for _, y in altitudes), str(altitudes))
+    red = run(inst, {'MW2_TEST_WATCH': '0.1:7', 'MW2_STATE_DUMP': '/0.1', 'MW2_TEST_SPARSE': '1'}, scene='RED_SCN1')
+    turret = [int(y) for y in re.findall(r'\ba_index=7 a_centre_y=(-?\d+)', red)]
+    check("Red's dropship turret retains its signed vertical offset", bool(turret) and set(turret) == {-2500}, str(turret))
+
     # A custom PROV launch with no NPCs must still advance and draw the cockpit.
     prov = next((p for p in (os.path.join(src, 'PROVSCN1.BWD'),
                             os.path.join(GAME, 'cd', 'GBL', 'PROVSCN1.BWD')) if os.path.isfile(p)), None)

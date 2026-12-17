@@ -5174,14 +5174,9 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                     }
                 }
             }
-            {   /* torso twist limit from the mech's MGEO record (inferred field; see docs/engine/ASSUMPTIONS.md) */
-                prj_record mg;
-                if (prj_read_named(ma, "MGEO", g_sim.player_skel, &mg) == PRJ_OK) {
-                    if (mg.size >= 24)
-                        g_twist_limit = (float)(int32_t)(mg.data[20] | (mg.data[21] << 8) | (mg.data[22] << 16) | ((uint32_t)mg.data[23] << 24)) / 65536.0f;
-                    prj_record_free(&mg);
-                }
-            }
+            mech3d_geometry geo;
+            if (mech3d_read_geometry(ma, g_sim.player_skel, &geo) == 0)
+                g_twist_limit = (float)geo.twist / 65536.0f;
         }
         if (g_view) {   /* start above the centre of the structures, looking out */
             double cx = 0, cz = 0;
@@ -6261,7 +6256,8 @@ static void test_dump(const char *tag)
         const combat_unit *au = &g_sim.units[test_drop_actor];
         int ag = 0;
         for (i = 0; i < 8; i++) ag |= (au->loc_gone[i] != 0) << i;
-        printf(" a_y=%.0f a_vy=%.2f a_ground=%.0f a_gone=0x%02x a_health=%d a_x=%d a_z=%d a_dead=%d a_armor=", (double)au->y, (double)au->vy, (double)au->ground, ag, combat_health(au),
+        printf(" a_index=%d a_centre_y=%.0f a_y=%.0f a_vy=%.2f a_ground=%.0f a_gone=0x%02x a_health=%d a_x=%d a_z=%d a_dead=%d a_armor=",
+               test_drop_actor, (double)msim_unit_centre_y(&g_sim, test_drop_actor), (double)au->y, (double)au->vy, (double)au->ground, ag, combat_health(au),
                g_actors[test_drop_actor].mech.origin[0], g_actors[test_drop_actor].mech.origin[2], au->destroyed);
         for (i = 0; i < 8; i++) printf("%s%.1f", i ? "," : "", (double)(au->armor[i] + au->internal[i]));
     }

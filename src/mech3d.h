@@ -143,6 +143,8 @@ int  mech3d_group_point(const mech3d *m, int group, const float origin[3], float
 
 void mech3d_use_skeleton(mech3d *dst, const mech3d *src);   /* dst's meshes posed on src's skeleton (the engine's LOD swap) */
 int  mech3d_load(prj_archive *a, const char *record, int repr, mech3d *out);
+typedef struct { int32_t height, twist, radius; } mech3d_geometry;
+int  mech3d_read_geometry(prj_archive *a, const char *record, mech3d_geometry *out);
 /* Combat Variables DISPLAY DETAIL: 0 high, 1 low (engine 0x1002ff90: detail level 1 / 2). Loads asking for representation
  * 0 use this one instead when the model has it. */
 extern int mech3d_lod;
