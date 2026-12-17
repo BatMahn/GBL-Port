@@ -166,8 +166,8 @@ int portcfg_save(const char *unused, const portcfg *c)
     if (!(f = fopen(portcfg_file(), "w"))) return -1;
     fprintf(f, "# Ghost Bear's Legacy port settings (see portcfg.h). Paths left out are taken from the game folder.\n");
     if (c->game[0]) fprintf(f, "game=%s\n", c->game);
-#define OPT(k) if (c->k[0] && !c->game[0]) fprintf(f, #k "=%s\n", c->k)
-    OPT(install); OPT(cd); OPT(music); OPT(models); OPT(textures); OPT(titanium);
+#define OPT(k) if (c->k[0]) fprintf(f, #k "=%s\n", c->k)
+    OPT(install); OPT(cd); OPT(music); OPT(models); OPT(titanium);
 #undef OPT
     if (c->mode == 0) fprintf(f, "resolution=desktop\n");
     else if (c->mode == 1) fprintf(f, "resolution=window\n");
@@ -185,17 +185,31 @@ int portcfg_save(const char *unused, const portcfg *c)
     if (c->gpu != PORTCFG_GPU_AUTO) fprintf(f, "gpu=%s\n", c->gpu == PORTCFG_GPU_D3D12 ? "d3d12" : "vulkan");   /* (auto: not written) */
     fprintf(f, "videos=%s\n", PORTCFG_VID_NAME[c->videos >= 0 && c->videos < PORTCFG_VID_COUNT ? c->videos : 0]);
     fprintf(f, "video_fit=%s\n", PORTCFG_FIT_NAME[c->video_fit >= 0 && c->video_fit < PORTCFG_FIT_COUNT ? c->video_fit : 0]);
-    fclose(f);
-    return 0;
+    const int write_failed = ferror(f);
+    return fclose(f) != 0 || write_failed ? -1 : 0;
 }
 
 int portcfg_is_game_dir(const char *dir)
 {
-    char p[PORTCFG_PATH * 2], tmp[PORTCFG_PATH];
+    static const char *const required[] = {"DATABASE.MW2", "MW2.PRJ"};
+    char roots[3][PORTCFG_PATH] = {{0}}, path[PORTCFG_PATH];
     if (!is_dir(dir)) return 0;
-    if (dir_ci(dir, "install", p, sizeof p)) return 1;                 /* a game folder (any letter case) */
-    if (dir_ci(dir, "cd", p, sizeof p)) return 1;   /* a game folder whose install files sit at the top (cd/ beside them) */
-    return find_ci(dir, "DATABASE.MW2", tmp, sizeof tmp) && find_ci(dir, "MW2.PRJ", tmp, sizeof tmp);   /* a plain install */
+    if (!dir_ci(dir, "install", roots[0], sizeof roots[0]))
+        snprintf(roots[0], sizeof roots[0], "%s", dir);
+    if (dir_ci(dir, "cd", roots[2], sizeof roots[2]))
+        dir_ci(roots[2], app_cddata, roots[1], sizeof roots[1]);
+    else roots[2][0] = '\0';
+    /* An empty install directory is valid when the disc supplies the data.
+     * Reject unrelated folders with equally named subdirectories. */
+    for (size_t i = 0; i < sizeof required / sizeof *required; i++) {
+        struct stat st;
+        int found = 0;
+        for (size_t k = 0; k < sizeof roots / sizeof *roots && !found; k++)
+            found = roots[k][0] && find_ci(roots[k], required[i], path, sizeof path) &&
+                    stat(path, &st) == 0 && S_ISREG(st.st_mode);
+        if (!found) return 0;
+    }
+    return 1;
 }
 
 int portcfg_app_folder(const char *exe_dir, char *out, size_t n)
@@ -232,7 +246,11 @@ int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
 #ifdef _WIN32
     if (!home || !home[0]) home = getenv("USERPROFILE");   /* %USERPROFILE%\GBL-game */
 #endif
-    if (hint && portcfg_is_game_dir(hint)) snprintf(c->game, sizeof c->game, "%s", hint);
+    if (hint && portcfg_is_game_dir(hint)) {
+        char *absolute = realpath(hint, NULL);
+        snprintf(c->game, sizeof c->game, "%s", absolute ? absolute : hint);
+        free(absolute);
+    }
     if (!c->game[0] && !c->install[0]) {   /* look for it */
         char cand[8][PORTCFG_PATH], app[PORTCFG_PATH];
         int i, k = 0;

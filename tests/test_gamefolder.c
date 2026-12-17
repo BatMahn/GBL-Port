@@ -18,6 +18,14 @@ static void mk(const char *base, const char *rel)
     for (q = p + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(p, 0755); *q = '/'; }
     mkdir(p, 0755);
 }
+static void fixture_file(const char *base, const char *rel)
+{
+    char p[PORTCFG_PATH];
+    snprintf(p, sizeof p, "%s/%s", base, rel);
+    FILE *f = fopen(p, "wb");
+    CHECK(f != NULL, "create fixture %s", p);
+    if (f) fclose(f);
+}
 static int found(const char *exe_dir, const char *want)
 {
     portcfg c;
@@ -50,6 +58,15 @@ int main(int argc, char **argv)
         cfg.mission_log = 1;
         CHECK(portcfg_save(NULL, &cfg) == 0 && portcfg_load(NULL, &cfg) == 0 &&
               cfg.vsync == 0 && cfg.mission_log == 1, "mission graphics settings round-trip");
+        strcpy(cfg.game, "/games/GBL-game");
+        strcpy(cfg.install, "/saves/GBL");
+        strcpy(cfg.cd, "/media/discs/GBL.iso");
+        strcpy(cfg.music, "/media/music/GBL");
+        strcpy(cfg.titanium, "/games/GBL-Titanium");
+        CHECK(portcfg_save(NULL, &cfg) == 0 && portcfg_load(NULL, &cfg) == 0 &&
+              strcmp(cfg.game, "/games/GBL-game") == 0 && strcmp(cfg.install, "/saves/GBL") == 0 &&
+              strcmp(cfg.cd, "/media/discs/GBL.iso") == 0 && strcmp(cfg.music, "/media/music/GBL") == 0 &&
+              strcmp(cfg.titanium, "/games/GBL-Titanium") == 0, "explicit paths survive saving a game folder");
         unsetenv("MW2_CONFIG");
     }
 
@@ -70,6 +87,11 @@ int main(int argc, char **argv)
     snprintf(e, sizeof e, "%s/Some.app/Contents/Resources/", base);
     CHECK(found(e, NULL), "an empty layout: nothing found");
     mk(base, "GBL-game/install");
+    mk(base, "GBL-game/CD/Gbl");
+    CHECK(found(e, NULL), "empty install and CD directories are not game data");
+    fixture_file(base, "GBL-game/CD/Gbl/Database.Mw2");
+    CHECK(found(e, NULL), "the game needs a model archive as well as the shell database");
+    fixture_file(base, "GBL-game/CD/Gbl/Mw2.Prj");
     snprintf(w, sizeof w, "%s/GBL-game", base);
     { char *r = realpath(w, NULL); snprintf(w, sizeof w, "%s", r ? r : ""); free(r); }
     CHECK(found(e, w), "Resources/: GBL-game next to the .app");
@@ -94,6 +116,11 @@ int main(int argc, char **argv)
     CHECK(!portcfg_game_in(b, out, sizeof out), "a folder without the game refused");
     snprintf(b, sizeof b, "%s/gone", base);
     CHECK(!portcfg_game_in(b, out, sizeof out), "a missing folder refused");
+    mk(base, "plain-dos-install");
+    fixture_file(base, "plain-dos-install/DATABASE.MW2");
+    fixture_file(base, "plain-dos-install/MW2.PRJ");
+    snprintf(b, sizeof b, "%s/plain-dos-install", base);
+    CHECK(portcfg_is_game_dir(b), "an installed DOS game needs no separate CD directory");
 
     if (argc <= 1) { char cmd[600]; if (chdir("/") == 0) { snprintf(cmd, sizeof cmd, "rm -rf '%s'", base); if (system(cmd) != 0) printf("(could not remove %s)\n", base); } }
     printf("test_gamefolder: %s\n", fails ? "FAILED" : "ok");

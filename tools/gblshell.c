@@ -1491,7 +1491,8 @@ int main(int argc, char **argv)
     snprintf(g_exe_dir, sizeof g_exe_dir, "%s", bp ? bp : "./");
     portcfg_load(NULL, &g_cfg);
     if (argc >= 2) { g_cfg.game[0] = 0; g_cfg.install[0] = 0; g_cfg.cd[0] = 0; g_cfg.models[0] = 0; g_cfg.textures[0] = 0; }
-    if (argc < 2 && g_cfg.game[0] && !portcfg_is_game_dir(g_cfg.game)) {   /* the remembered folder is gone: look again */
+    if (argc < 2 && g_cfg.game[0] && !g_cfg.install[0] && !g_cfg.cd[0] &&
+        !portcfg_is_game_dir(g_cfg.game)) {   /* the remembered folder no longer has the game data */
         fprintf(stderr, "Ghost Bear's Legacy: the remembered game folder %s is gone\n", g_cfg.game);
         g_cfg.game[0] = 0; g_cfg.install[0] = 0; g_cfg.cd[0] = 0;
     }
@@ -1499,13 +1500,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "Ghost Bear's Legacy: no game folder found.\nRun:  gbl <folder>\nwhere <folder> is the GBL-game folder (cd/ = a copy of the Ghost Bear's Legacy disc, install/, music/). See FOLDER_SETUP.md.\n");
         if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ghost Bear's Legacy", "No game folder found.\n\nPut your GBL-game folder (cd/ = a copy of the Ghost Bear's Legacy disc) next to the program or in your home folder - see FOLDER_SETUP.md.", NULL);
         return 2;
-    }
-    if (!headless && g_cfg.game[0] && (argc < 2 || (!getenv("MW2_CONFIG") && portcfg_is_game_dir(argv[1])))) {   /* remember the folder (found, picked or given) */
-        portcfg raw;
-        portcfg_load(NULL, &raw);
-        snprintf(raw.game, sizeof raw.game, "%s", g_cfg.game);
-        raw.install[0] = 0;
-        portcfg_save(NULL, &raw);
     }
     /* gbl's looks (portcfg.h): DOS | ENHANCED | TITANIUM; TITANIUM needs titanium/MW2.PRJ - DOS without it */
     if (!portcfg_gbl_look_ok(&g_cfg, portcfg_gbl_look(&g_cfg))) portcfg_gbl_set_look(&g_cfg, PORTCFG_GBL_DOS);
@@ -1515,9 +1509,20 @@ int main(int argc, char **argv)
     if (g_cfg.cd[0]) {
         size_t n = strlen(g_cfg.cd);
         if (n > 4 && strcasecmp(g_cfg.cd + n - 4, ".iso") == 0) dp_add_iso_root(g_cfg.cd, "GBL");
-        else { char m2[1100]; snprintf(m2, sizeof m2, "%s/GBL", g_cfg.cd); dp_add_root(m2); dp_add_root(g_cfg.cd); }
+        else {
+            char data[PORTCFG_PATH];
+            if (dp_resolve_in(g_cfg.cd, "GBL", data, sizeof data) == 0) dp_add_root(data);
+            dp_add_root(g_cfg.cd);
+        }
     }
     if (shelldb_open(gpath("DATABASE.MW2"), &g_db)) { fprintf(stderr, "gbl: cannot open DATABASE.MW2 (%s)\n", gpath("DATABASE.MW2")); return 1; }
+    if (!headless && g_cfg.game[0] && (argc < 2 || (!getenv("MW2_CONFIG") && portcfg_is_game_dir(argv[1])))) {
+        portcfg raw;
+        portcfg_load(NULL, &raw);
+        if (argc >= 2 && strcmp(raw.game, g_cfg.game) != 0) raw.install[0] = raw.cd[0] = raw.models[0] = 0;
+        snprintf(raw.game, sizeof raw.game, "%s", g_cfg.game);
+        portcfg_save(NULL, &raw);
+    }
     g_have_dbsound = shelldb_open(gpath("SMK\\DBSOUND.MW2"), &g_dbsound) == 0 || shelldb_open(gpath("DBSOUND.MW2"), &g_dbsound) == 0;
     /* the base screens' fonts, renumbered (gbl_db_remap): base 27 / 25 / 31 / 30 / 29 / 26 = GBL 29 / 27 / 33 / 32 / 31 / 28 */
     g_flabel.len = shdb(&g_db, 27, &g_flabel.d);
