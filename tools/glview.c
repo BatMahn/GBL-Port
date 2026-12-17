@@ -348,8 +348,6 @@ static int       g_pl_jet_dir;         /* 0 lift, 1 left, 2 right, 3 forward, 4 
 static int       g_pl_anim_held;       /* the walk keys held this frame (anim_player_hold; state dump "aheld") */
 static float     g_pl_free_h = 1e9f;   /* the heading at the last free frame (1e9: none) */
 static int       g_pl_latched_leg_turn;   /* the controller's turn input for the next movement pass */
-static int       g_pl_legs_turn;       /* this frame's leg-turn input (+0xc) is not 0 - keys, axis or the autopilot's
-                                        * (0x1001a180: +0xc = the pilot's +0x10 or the autopilot's turn) */
 static anim_player g_pl_ap;            /* the player's walk animation key player (engine 0x1000dec0); g_pl_t = its pose */
 static int       g_pl_ap_ok;
 static int       g_pl_gait_request, g_pl_gait;
@@ -7604,7 +7602,6 @@ int main(int argc, char **argv)
                 const int steer_airborne = g_sim_ok &&
                     g_sim.player_unit.y - g_sim.player_unit.ground > g_sim.player_centre_h;
                 float turn_input = 0.0f;
-                g_pl_legs_turn = 0;
                 {   /* a manual turn cancels the autopilot, announced as the key does (engine 0x1001a480..0x1001a4fc): in
                      * state 2, a leg-turn input (|input +0x10| >= 1e-7, 0x102473bc) or FEET_TO_TORSO (DAT_1025051c, key
                      * action 0x11) with the autopilot on (+0xbc) raises the toggle request (+0x42) the TOGGLE_AUTOPILOT key
@@ -7624,19 +7621,15 @@ int main(int argc, char **argv)
                                        * the first wall follow) */
                     g_ap_turn = 0; g_ap_avoiding = 0; g_ap_saved_thr = g_throttle;
                 }
-                /* The movement pass uses the autopilot input from the previous controller pass. */
-                if (g_autopilot && g_ap_turn != 0) g_pl_legs_turn = 1;
                 {   /* keyboard turning builds up (legs_pan_delta's key ramp, see key_ramp) and stops on release */
                     static key_ramp_t rl;
                     key_ramp(&rl, H("legs_pan_plus"), H("legs_pan_minus"), 7, 1, dt);
                     turn_input += rl.val * 1024.0f;
-                    if (rl.val != 0) g_pl_legs_turn = 1;
                 }
-                { int pr = 0; float a = g_im_ok ? im_axis(&g_im, "legs_pan_delta", ks, 1, &pr) : 0; if (pr) turn_input += a * 1024.0f; if (pr && fabsf(a) >= 1e-7f) g_pl_legs_turn = 1; }
+                { int pr = 0; float a = g_im_ok ? im_axis(&g_im, "legs_pan_delta", ks, 1, &pr) : 0; if (pr) turn_input += a * 1024.0f; }
                 if (g_im_dev.pad) {   /* the gamepad on legs_pan_delta: the same rate as a stick */
                     int pr = 0; float a = g_im_ok ? im_axis(&g_im, "legs_pan_delta", ks, 4, &pr) : 0;
                     if (pr) turn_input += a * 1024.0f;
-                    if (pr && fabsf(a) >= 1e-7f) g_pl_legs_turn = 1;
                 }
                 if (starting) g_autopilot = 0;
                 if (offline) {
@@ -7708,8 +7701,9 @@ int main(int argc, char **argv)
                      * advanced throttle for heat (0x283f0). */
                     const float drive_gain = g_sim_ok ? unit->speed_gain : 1.0f;
                     g_pl_throttle_demand = fabsf(g_throttle) * drive_gain;
-                    /* GBL 0x27ec2 makes the legs step around at 1/8 throttle. */
-                    if (g_pl_throttle_demand == 0.0f && !offline && (g_pl_legs_turn || g_feet_to_torso))
+                    /* GBL 0x27ec2 uses the turn that the controller just wrote,
+                     * including an autopilot turn started or stopped this pass. */
+                    if (g_pl_throttle_demand == 0.0f && !offline && (turn_fixed != 0 || g_feet_to_torso))
                         g_pl_throttle_demand = 0.125f;
                     /* GBL 0x28054 reads the speed servo after movement. A
                      * powered-down mech runs out its previous turn demand. */

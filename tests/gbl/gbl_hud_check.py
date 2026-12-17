@@ -241,6 +241,19 @@ def main():
           flying.get('tgt') == '-1' and flying.get('thing') == '-1' and
           final.get('autopilot') == '0' and final.get('nav') == '-1' and int(final.get('tgt', '-1')) >= 0,
           str([{key: frame.get(key) for key in ('tgt', 'thing', 'autopilot', 'nav')} for frame in selections]))
+    ticks = os.path.join(work, 'autopilot-ticks')
+    with open(ticks, 'w', encoding='ascii') as f:
+        f.write('6\n' * 270)
+    turn = run(inst, {
+        'MW2_AUTOPILOT': '8.4,-9,0,0,%s,1' % os.path.join(work, 'autopilot-turn.ppm'),
+        'MW2_KEYS': '7.91208791:a', 'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_SPARSE': '1',
+        'MW2_STATE_DUMP': '/0.01', 'MW2_SIZE': '320x200', 'MW2_RENDER': '320x200',
+    }, scene='NEWCSCN1', startup=True)
+    # The Alshain DOS replay first moves west by one centimetre at tick 1464.
+    first_step = re.search(r'^STATE .*? now=8044 .*? x=(-?\d+) z=(-?\d+)', turn, re.M)
+    check('Autopilot starts stepping on the DOS frame', first_step is not None and
+          first_step.groups() == ('36372', '3058'), first_step.group(0) if first_step else '')
+
     out = run(inst, {
         'MW2_AUTOPILOT': '1.1,0,-999,0,%s,1' % os.path.join(work, 'nav-range.ppm'),
         'MW2_KEYS': '0.5:n', 'MW2_TEST_TARGET_RANGE': '1',
