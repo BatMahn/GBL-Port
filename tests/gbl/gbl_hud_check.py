@@ -258,9 +258,13 @@ def main():
     snd_cfg = os.path.join(inst, 'MW2SND.CFG')
     if os.path.lexists(snd_cfg):
         os.remove(snd_cfg)
-    with open(snd_cfg, 'wb') as f:
-        snd_data = bytearray(60)
-        struct.pack_into('<I', snd_data, 8, 65536)  # Voice on, Effects and Music off.
+    volume_cfg = os.path.join(inst, 'mw2snd.cfg')
+    if os.path.lexists(volume_cfg):
+        os.remove(volume_cfg)
+    with open(volume_cfg, 'wb') as f:
+        snd_data = bytearray(64)
+        struct.pack_into('<I', snd_data, 8, 32768)  # Half voice volume, effects and music off.
+        struct.pack_into('<I', snd_data, 0x3c, 1)
         f.write(snd_data)
     out = run(inst, {
         'MW2_AUTOPILOT': '22,0,-999,0,%s,1' % os.path.join(work, 'radio.ppm'),
@@ -275,6 +279,8 @@ def main():
           cockpit is not None and radio.get('ZZNOCOCKPIT') == round(float(cockpit[1]) * 1000), str(radio))
     check('Caption-only radio lines are skipped with Voice enabled',
           'Radio without a recording' not in out)
+    check('The simulation reads voice gain from a lowercase sound settings file',
+          cockpit is not None and 'vol 0.45 voice' in cockpit[0])
     map_log = run(inst, {
         'MW2_AUTOPILOT': '9,0,-999,0,%s,1' % os.path.join(work, 'radar.ppm'),
         'MW2_KEYS': '0.1:f3,3.5:f3,4:f3',
@@ -286,7 +292,16 @@ def main():
     check('Damaged Satellite View alternates between full and clipped maps',
           640 in widths[:first_small] and 640 in widths[first_small:] and
           len({w for w in widths if w < 640}) > 2 and all(95 <= w <= 640 for w in widths), str(sorted(set(widths))))
-    os.remove(snd_cfg)
+    run(inst, {
+        'MW2_KEYS': '0.1:esc,0.2:3,0.3:3,0.4:0,0.5:0',
+        'MW2_TEST_PASSIVE': '1', 'MW2_TEST_SPARSE': '1',
+    })
+    with open(volume_cfg, 'rb') as f:
+        updated = f.read()
+    struct.pack_into('<I', snd_data, 8, 32768 + 0x199a)
+    check('The audio menu updates the existing file without replacing other sound settings',
+          not os.path.lexists(snd_cfg) and updated == snd_data)
+    os.remove(volume_cfg)
     if os.path.isfile(os.path.join(src, 'MW2SND.CFG')):
         os.symlink(os.path.realpath(os.path.join(src, 'MW2SND.CFG')), snd_cfg)
     out = run(inst, {

@@ -616,6 +616,36 @@ static sfx      *g_sfx;
  * FLAC/MP3/WAV) are a virtual disc (cdaudio) mixed in as the music stream. */
 static cdaudio  *g_cd;
 static int       g_cd_track;
+static int       g_mm_vol[3];                 /* music, effects, voice (16.16) */
+static const uint8_t sound_config_defaults[0x40] = {
+    /* The DOS shell's defaults, including the graphics and transition flags. */
+    [0x02] = 1, [0x06] = 1, [0x0a] = 1, [0x0e] = 1, [0x10] = 15,
+    [0x14] = 1, [0x18] = 1, [0x1c] = 1, [0x20] = 1, [0x24] = 1,
+    [0x28] = 8, [0x3c] = 1,
+};
+static const int volume_offsets[3] = {0x0c, 0x04, 0x08};
+
+static uint8_t *sound_config_read(size_t *len)
+{
+    uint8_t *buf = NULL;
+    *len = 0;
+    dp_read_file("MW2SND.CFG", &buf, len);
+    if (*len < sizeof sound_config_defaults) {
+        uint8_t *full = realloc(buf, sizeof sound_config_defaults);
+        if (!full) { free(buf); return NULL; }
+        memcpy(full + *len, sound_config_defaults + *len, sizeof sound_config_defaults - *len);
+        buf = full;
+        *len = sizeof sound_config_defaults;
+    }
+    return buf;
+}
+
+static int32_t sound_config_value(const uint8_t *snd, int offset)
+{
+    const uint8_t *b = snd + offset;
+    return (int32_t)((uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24);
+}
+
 static void cd_music_cb(void *u, float *out, int frames)
 {
     size_t got = 0;
@@ -650,23 +680,8 @@ static void music_start(int track)
         cdaudio_options o;
         memset(&o, 0, sizeof o);
         if (cdaudio_open(&g_cd, dir, &o) != 0) { fprintf(stderr, "music: no CD tracks in %s\n", dir); g_cd = NULL; return; }
-        {   /* the MUSIC slider (MW2SND.CFG +0xc, 16.16) */
-            unsigned char snd[60];
-            char p[1100];
-            FILE *f;
-            int vol = 255;
-            if (getenv("MW2_INSTALL_DIR")) {
-                snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
-                if ((f = fopen(p, "rb"))) {
-                    if (fread(snd, 1, sizeof snd, f) == sizeof snd) {
-                        long v = (long)(snd[12] | snd[13] << 8 | snd[14] << 16 | (unsigned long)snd[15] << 24);
-                        vol = (int)(v < 0 ? 0 : v > 65536 ? 255 : v * 255 / 65536);
-                    }
-                    fclose(f);
-                }
-            }
-            cdaudio_set_volume(g_cd, (uint8_t)vol, (uint8_t)vol);
-        }
+        const uint8_t vol = (uint8_t)(g_mm_vol[0] * 255 / 65536);
+        cdaudio_set_volume(g_cd, vol, vol);
     }
     g_cd_track = track;
     sfx_lock(g_sfx);
@@ -4471,7 +4486,6 @@ static int  g_mm_stack[8], g_mm_depth;          /* open pages; empty = closed */
 static int  g_mm_sel;                           /* the chosen item of the top page */
 static int  g_mm_v[MV_COUNT], g_mm_old[MV_COUNT];   /* the pages' values (sliders 0..0x10000), as opened */
 static int  g_mm_eds[PORTCFG_GBL_COUNT], g_mm_ned = -1;   /* the looks the Renderer item offers */
-static int  g_mm_vol[3] = {-1, -1, -1};         /* music, effects, voice in force (16.16; -1 = not read yet) */
 static int  g_mm_world_dirty, g_mm_quit, g_mm_flee;   /* g_mm_flee: leaving once the self-destruct has ended the mission */
 static void player_eject(int voluntary);
 static void hud_message_v(const char *m, int voice);
@@ -4490,43 +4504,25 @@ static int player_self_destruct(void)
 static int  g_mm_gbl_req = -1;
 static const char *const MM_GBL_TEXT[PORTCFG_GBL_COUNT] = {"DOS", "Enhanced", "Titanium"};
 static int  gbl_cur_look(void) { return g_tex_kind == 5 || (c3d_ti && g_tex_kind != 3) ? PORTCFG_GBL_TITANIUM : g_dos_tc ? PORTCFG_GBL_ENHANCED : PORTCFG_GBL_DOS; }
-static void mm_read_volumes(void)
-{
-    unsigned char snd[60];
-    char p[1100];
-    FILE *f;
-    int k;
-    for (k = 0; k < 3; k++) g_mm_vol[k] = 0x10000;
-    if (!getenv("MW2_INSTALL_DIR")) return;
-    snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
-    if (!(f = fopen(p, "rb"))) return;
-    if (fread(snd, 1, sizeof snd, f) == sizeof snd)
-        for (k = 0; k < 3; k++) {   /* MW2SND.CFG +0xc music, +4 effects, +8 voice (16.16) */
-            static const int OFS[3] = {12, 4, 8};
-            const unsigned char *q = snd + OFS[k];
-            long v = (long)(q[0] | q[1] << 8 | q[2] << 16 | (unsigned long)q[3] << 24);
-            g_mm_vol[k] = v < 0 ? 0 : v > 0x10000 ? 0x10000 : (int)v;
-        }
-    fclose(f);
-}
-/* MW2SND.CFG: int32 fields at these offsets (the shell's Combat Variables screen and the original keep them there) */
+/* Update the install copy, even if the original settings came from the disc. */
 static void mm_write_cfg(const int *ofs, const int *val, int n)
 {
-    unsigned char buf[4096];
-    char p[1100];
-    FILE *f;
-    size_t len = 0;
-    int k;
-    if (!getenv("MW2_INSTALL_DIR")) return;
-    snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
-    memset(buf, 0, sizeof buf);
-    if ((f = fopen(p, "rb"))) { len = fread(buf, 1, sizeof buf, f); fclose(f); }
-    for (k = 0; k < n; k++) {
-        uint32_t v = (uint32_t)val[k];
-        buf[ofs[k]] = (unsigned char)v; buf[ofs[k] + 1] = (unsigned char)(v >> 8); buf[ofs[k] + 2] = (unsigned char)(v >> 16); buf[ofs[k] + 3] = (unsigned char)(v >> 24);
-        if ((size_t)ofs[k] + 4 > len) len = (size_t)ofs[k] + 4;
+    const char *dir = getenv("MW2_INSTALL_DIR");
+    char path[1100];
+    size_t len;
+    if (!dir) return;
+    if (dp_resolve_in(dir, "MW2SND.CFG", path, sizeof path) != 0 &&
+        snprintf(path, sizeof path, "%s/MW2SND.CFG", dir) >= (int)sizeof path) return;
+    uint8_t *buf = sound_config_read(&len);
+    if (!buf) return;
+    for (int k = 0; k < n; k++) {
+        const uint32_t v = (uint32_t)val[k];
+        buf[ofs[k]] = (uint8_t)v; buf[ofs[k] + 1] = (uint8_t)(v >> 8);
+        buf[ofs[k] + 2] = (uint8_t)(v >> 16); buf[ofs[k] + 3] = (uint8_t)(v >> 24);
     }
-    if ((f = fopen(p, "wb"))) { fwrite(buf, 1, len, f); fclose(f); }
+    FILE *f = fopen(path, "wb");
+    if (f) { fwrite(buf, 1, len, f); fclose(f); }
+    free(buf);
 }
 static void mm_apply_volumes(const int *mus_fx_vo)
 {
@@ -4565,7 +4561,6 @@ static void mm_load_page(int pg)
         g_mm_v[MV_TEXSET] = 0;   /* (Textures follows Renderer) */
         g_mm_v[MV_HUDLAYOUT] = !g_hud_wide;
     } else if (pg == MP_AUDIO) {
-        if (g_mm_vol[0] < 0) mm_read_volumes();
         g_mm_v[MV_MUSIC] = g_mm_vol[0]; g_mm_v[MV_EFFECTS] = g_mm_vol[1]; g_mm_v[MV_VOICE] = g_mm_vol[2];
     } else if (pg == MP_COMBAT) {
         g_mm_v[MV_OBJTEX] = !g_notex_actors; g_mm_v[MV_TERTEX] = !g_notex_world;
@@ -4595,10 +4590,9 @@ static void mm_commit_page(int pg)
             portcfg_save(NULL, &raw);
         }
     } else if (pg == MP_AUDIO) {
-        static const int OFS[3] = {12, 4, 8};
         g_mm_vol[0] = g_mm_v[MV_MUSIC]; g_mm_vol[1] = g_mm_v[MV_EFFECTS]; g_mm_vol[2] = g_mm_v[MV_VOICE];
         mm_apply_volumes(g_mm_vol);
-        mm_write_cfg(OFS, g_mm_vol, 3);
+        mm_write_cfg(volume_offsets, g_mm_vol, 3);
     } else if (pg == MP_COMBAT) {
         static const int OFS[5] = {0x14, 0x18, 0x1c, 0x20, 0x24};
         int val[5], k;
@@ -6809,22 +6803,20 @@ int main(int argc, char **argv)
         }
         printf("controls: %d key commands, %d control rules (%s)\n", g_im.nbinds, g_im.nrules, dir);
     }
-    if (getenv("MW2_INSTALL_DIR")) {   /* Combat Variables detail (MW2SND.CFG int32 +0x14 object textures, +0x18 terrain textures,
-                                         * +0x1c display detail, +0x20 object density, +0x24 chunky explosions) */
-        char p2[1100];
-        FILE *fs;
-        unsigned char snd[60];
-        snprintf(p2, sizeof p2, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
-        if ((fs = fopen(p2, "rb"))) {
-            if (fread(snd, 1, sizeof snd, fs) == sizeof snd) {
-                g_notex_actors = (snd[0x14] | snd[0x15] | snd[0x16] | snd[0x17]) == 0;
-                g_notex_world = (snd[0x18] | snd[0x19] | snd[0x1a] | snd[0x1b]) == 0;
-                g_lodq = (snd[0x1c] | snd[0x1d] | snd[0x1e] | snd[0x1f]) == 0 ? 2 : 1;   /* DISPLAY DETAIL low: "LOD quality" 2 (0x1002ff90) */
-                fx_detail_low = g_lodq == 2;
-                world3d_density_low = (snd[0x20] | snd[0x21] | snd[0x22] | snd[0x23]) == 0;
-            }
-            fclose(fs);
+    {
+        size_t len;
+        uint8_t *data = sound_config_read(&len);
+        const uint8_t *snd = data ? data : sound_config_defaults;
+        for (int i = 0; i < 3; i++) {
+            const int32_t level = sound_config_value(snd, volume_offsets[i]);
+            g_mm_vol[i] = level < 0 ? 0 : level > 65536 ? 65536 : level;
         }
+        g_notex_actors = sound_config_value(snd, 0x14) == 0;
+        g_notex_world = sound_config_value(snd, 0x18) == 0;
+        g_lodq = sound_config_value(snd, 0x1c) == 0 ? 2 : 1;
+        fx_detail_low = g_lodq == 2;
+        world3d_density_low = sound_config_value(snd, 0x20) == 0;
+        free(data);
     }
     if (mission && mission[0] && !mw2_development_env("MW2_AUTOPILOT")) {   /* the drop screen while the mission loads */
         drop_screen_build(ma, mission);
@@ -6849,21 +6841,8 @@ int main(int argc, char **argv)
     if (mission && mission[0] && getenv("GBL_MISSION_LOG"))
         fprintf(stderr, "sim: mission data loaded in %llu ms\n", (unsigned long long)(SDL_GetTicks() - load_started));
     g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
+    mm_apply_volumes(g_mm_vol);
     if (g_world && g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* the mission was loaded before the mixer existed (with the drop screen: as it fades) */
-    if (g_sfx && getenv("MW2_INSTALL_DIR")) {   /* the EFFECTS and VOICE sliders: MW2SND.CFG +4 / +8, 16.16 */
-        unsigned char snd[60];
-        char p[1100];
-        FILE *f;
-        snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
-        if ((f = fopen(p, "rb"))) {
-            if (fread(snd, 1, sizeof snd, f) == sizeof snd) {
-                long fx = (long)(snd[4] | snd[5] << 8 | snd[6] << 16 | (unsigned long)snd[7] << 24), vo = (long)(snd[8] | snd[9] << 8 | snd[10] << 16 | (unsigned long)snd[11] << 24);
-                sfx_set_gains(g_sfx, fx > 65536 ? 1.0f : (float)fx / 65536.0f, vo > 65536 ? 1.0f : (float)vo / 65536.0f);
-                g_voice_off = vo <= 0;
-            }
-            fclose(f);
-        }
-    }
     g_show_objectives = mw2_development_env("MW2_SHOW_OBJECTIVES") != NULL;   /* tests: open the F12 display */
     edition_look(&v);
     if (mw2_development_env("MW2_GROUPS")) {   /* tests: "g:w,w;g:w" e.g. "1:2,3" puts weapons 2 and 3 in group 1 */
