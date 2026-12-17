@@ -316,15 +316,19 @@ def main():
     check('The DOS Voice flag selects captions even with a positive slider level',
           bool(re.search(r'^MSG now=\d+ Autopilot engaged\.$', out, re.M)) and
           not re.search(r'^SFXLOG .* snd 369 .* voice$', out, re.M))
-    run(inst, {
-        'MW2_KEYS': '0.1:esc,0.2:3,0.3:3,0.4:0,0.5:0',
-        'MW2_TEST_PASSIVE': '1', 'MW2_TEST_SPARSE': '1',
+    out = run(inst, {
+        'MW2_KEYS': '0.1:esc,0.2:3,0.3:2,0.4:3,0.5:0,0.6:0',
+        'MW2_SFX_LOG': '1', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_SPARSE': '1',
     })
     with open(volume_cfg, 'rb') as f:
         updated = f.read()
     struct.pack_into('<I', snd_data, 8, 32768 + 0x199a)
+    struct.pack_into('<I', snd_data, 4, 0x199a)
     check('The audio menu updates the existing file without replacing other sound settings',
           not os.path.lexists(snd_cfg) and updated == snd_data)
+    check('Effects and Voice sliders play their original mission previews',
+          bool(re.search(r'^SFXLOG [\d.]+ snd 210 vol 0\.09$', out, re.M)) and
+          bool(re.search(r'^SFXLOG [\d.]+ snd 54 vol 0\.48$', out, re.M)))
     os.remove(volume_cfg)
     if os.path.isfile(os.path.join(src, 'MW2SND.CFG')):
         os.symlink(os.path.realpath(os.path.join(src, 'MW2SND.CFG')), snd_cfg)

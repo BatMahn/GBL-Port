@@ -54,13 +54,16 @@ int main(void)
     unsigned char overlap[] = {129, 127, 255, 0};
     s.cache[71] = (clip){overlap, sizeof overlap, 0};
     s.cache[72] = (clip){overlap, sizeof overlap, 0};
-    sfx_play(&s, 71, 0.5f, 0.0f);
-    sfx_play(&s, 72, 0.5f, 0.0f);
+    sfx_play(&s, 71, 63, 0.0f);
+    sfx_play(&s, 72, 63, 0.0f);
     assert(sfx_play_pcm(&s, overlap, sizeof overlap, 11025, 0.5f, 0) == 0);
     read_block(&s, out);
     read_block(&s, out);
     assert(out[0] == 1.0f / 128.0f && out[8] == -2.0f / 128.0f);
     assert(out[16] == 127.0f / 128.0f && out[24] == -1.0f);
+    assert(dos_level_gain(200, 0.5f, 0) == 101.0f / 128.0f);
+    assert(dos_level_gain(200, 1.0f, 0) == 1.0f);
+    assert(dos_level_gain(30, 0.5f, 1) == 4.0f / 128.0f);
 
     unsigned char varying[2048];
     for (size_t i = 0; i < sizeof varying; i++) varying[i] = (unsigned char)(128 + i % 64);

@@ -457,6 +457,15 @@ void sfx_set_gains(sfx *s, float effects, float voice)
     SDL_UnlockAudioStream(s->dev);
 }
 static float gain_of(float g) { return g == 0 ? 1.0f : g < 0 ? 0.0f : g; }
+/* The game scales and rounds before Miles clamps the level. Scenery
+ * divides the rounded value by four first (GBL 0x41abc). */
+static float dos_level_gain(int level, float slider, int scenery)
+{
+    int scaled = (int)((float)level * slider + 0.5f);
+    if (scenery) scaled >>= 2;
+    if (scaled > 127) scaled = 127;
+    return scaled > 0 ? (float)(scaled + 1) / 128.0f : 0.0f;
+}
 static clip *snd_clip(sfx *s, int index)
 {
     if (!s || index <= 0 || index >= SFX_CACHE) return NULL;
@@ -469,11 +478,13 @@ static clip *snd_clip(sfx *s, int index)
  * times the VOICE slider, rounded to a whole level before mixing. */
 static float speech_level(const sfx *s)
 {
-    const int level = (int)(100.0f * gain_of(s->gain_voice) + 0.5f);
-    return level > 0 ? (float)(level + 1) / 128.0f : 0.0f;
+    return dos_level_gain(100, gain_of(s->gain_voice), 0);
 }
 
-void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 11025, 0, 0); }
+void sfx_play(sfx *s, int index, int level, float pan)
+{
+    if (s && level > 0) sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0), pan, 11025, 0, 0);
+}
 int sfx_play_voice(sfx *s, int index, int suffix)
 {
     if (!s || (suffix && !snd_clip(s, suffix))) return 0;
@@ -500,7 +511,7 @@ static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int 
     clip *c;
     int k, best = 0;
     if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan);   /* TEST ONLY */
-    if (!s || (!s->next_is_voice && volume <= 0.01f) || !(c = snd_clip(s, index))) return 0;
+    if (!s || !(c = snd_clip(s, index))) return 0;
     s->plays++;
     SDL_LockAudioStream(s->dev);
     {   /* the engine (0x10032ad0 -> 0x10032000): a sound at its playing cap (the table's) does not start; else a free
@@ -539,9 +550,10 @@ static int sfx_varied_rate(sfx *s)
     return sfx_pitch_rate((s->pitch_rng >> 16) & 0x7fffu);
 }
 
-void sfx_play_varied(sfx *s, int index, float volume, float pan, int rate)
+void sfx_play_varied(sfx *s, int index, int level, float pan, int rate)
 {
-    if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, rate ? rate : sfx_varied_rate(s), 0, 0);
+    if (s && level > 0) sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0), pan,
+                                 rate ? rate : sfx_varied_rate(s), 0, 0);
 }
 
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw) { sfx_play_at3(s, index, dx, 0.0f, dz, listener_yaw, 0); }
@@ -580,7 +592,7 @@ void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float
     s_delay = sfx_delay_ticks(dist_cm, frame_ticks) / 182.0;
     s_ang = direction;
     sfx_set_listener_yaw(s, listener_yaw);
-    sfx_play_g(s, index, (float)level * 0.008f * gain_of(s->gain_fx),
+    sfx_play_g(s, index, dos_level_gain(level, gain_of(s->gain_fx), 0),
                sfx_pan(sfx_pan_engine_ang(listener_yaw, direction)), rate, 0, 0);
     s_delay = 0;
     s_ang = SFX_NO_ANG;
@@ -588,8 +600,19 @@ void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float
 
 void sfx_play_menu(sfx *s, int index, float listener_yaw)
 {
-    if (s) sfx_play_g(s, index, (float)sfx_pos_level(0) * 0.008f * gain_of(s->gain_fx),
+    if (s) sfx_play_g(s, index, dos_level_gain(sfx_pos_level(0), gain_of(s->gain_fx), 0),
                       sfx_pos_pan(0, 0, listener_yaw), sfx_varied_rate(s), 1, 0);
+}
+
+void sfx_preview_effects(sfx *s, int rate)
+{
+    if (s) sfx_play_g(s, 0xd2, dos_level_gain(100, gain_of(s->gain_fx), 0), 0.0f, rate, 1, 0);
+}
+
+void sfx_preview_voice(sfx *s, int enabled)
+{
+    if (s) sfx_play_g(s, enabled ? 0x36 : 0x54, enabled ? speech_level(s) : dos_level_gain(100, 1.0f, 0),
+                      0.0f, 11025, 1, 0);
 }
 
 int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop)
@@ -729,12 +752,11 @@ void sfx_update_objloop(sfx *s, const unsigned char *pcm, int level, float pan, 
 {
     if (!s || !pcm || rate <= 0) return;
     SDL_LockAudioStream(s->dev);
-    /* GBL 0x41abc rounds the effects gain before quartering the level. */
-    const int scaled = (int)((float)level * gain_of(s->gain_fx) + 0.5f) >> 2;
+    const float volume = dos_level_gain(level, gain_of(s->gain_fx), 1);
     for (int k = 0; k < SFX_VOICES; k++) {
         voice *v = &s->v[k];
         if (v->c != &v->own || v->own.data != pcm) continue;
-        set_lr(v, (float)scaled * 0.008f, pan);
+        set_lr(v, volume, pan);
         v->step = (double)rate / (double)s->rate;
     }
     SDL_UnlockAudioStream(s->dev);
