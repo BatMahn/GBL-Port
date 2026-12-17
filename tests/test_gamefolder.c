@@ -54,10 +54,13 @@ int main(int argc, char **argv)
         setenv("MW2_CONFIG", out, 1);
         CHECK(portcfg_load(NULL, &cfg) == -1 && cfg.vsync == 1 && cfg.mission_log == 0,
               "VSync on and mission logging off by default");
+        CHECK(cfg.speed == 1.0f, "fresh settings use the original DOS clock rate");
         cfg.vsync = 0;
         cfg.mission_log = 1;
+        cfg.speed = 0.85f;
         CHECK(portcfg_save(NULL, &cfg) == 0 && portcfg_load(NULL, &cfg) == 0 &&
               cfg.vsync == 0 && cfg.mission_log == 1, "mission graphics settings round-trip");
+        CHECK(cfg.speed == 0.85f, "explicit mission clock multiplier survives saving settings");
         strcpy(cfg.game, "/games/GBL-game");
         strcpy(cfg.install, "/saves/GBL");
         strcpy(cfg.cd, "/media/discs/GBL.iso");

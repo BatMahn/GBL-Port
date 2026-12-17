@@ -14,7 +14,7 @@
 
 void portcfg_defaults(portcfg *c)
 {
-    memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->speed = 0.85f;
+    memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->speed = 1.0f;
     c->vsync = 1;
     c->renderer = PORTCFG_ED_DOS;   /* the DOS look by default */
 }
@@ -178,7 +178,7 @@ int portcfg_save(const char *unused, const portcfg *c)
     if (c->mission_log) fprintf(f, "mission_log=1\n");
     if (c->render_w) fprintf(f, "render=%dx%d\n", c->render_w, c->render_h);
     else fprintf(f, "render=%s\n", c->render_full_native ? "full-native" : "native");
-    fprintf(f, "speed=%.2f\n", (double)(c->speed > 0 ? c->speed : 0.85f));
+    fprintf(f, "speed=%.2f\n", (double)(c->speed > 0 ? c->speed : 1.0f));
     fprintf(f, "renderer=%s\n", PORTCFG_GBL_NAME[portcfg_gbl_look(c)]);   /* the three looks */
     fprintf(f, "system_shortcuts=%s\n", c->system_shortcuts ? "allow" : "block");
     fprintf(f, "hud_layout=%s\n", c->hud_original ? "original" : "wide");

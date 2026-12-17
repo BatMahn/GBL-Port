@@ -7293,8 +7293,7 @@ int main(int argc, char **argv)
             if (skip_seen != g_clock_skip) { if (aprev) aprev += g_clock_skip - skip_seen; skip_seen = g_clock_skip; }   /* (a look switch's pause: not game time) */
             dt = aprev ? (float)(now - aprev) / 1000.0f : 0;
             if (g_auto_on) dt = g_auto_dt;
-            else {   /* the game speed (gblport.cfg speed=, default 0.85): the original ran slower than real time on its
-                      * period hardware (a Pentium MMX), and the port's pace felt quick */
+            else {   /* DOS advances its 182 Hz mission clock in real time. Honour an explicit speed setting. */
                 static float speed = -1;
                 if (speed < 0) {
                     portcfg pc;
