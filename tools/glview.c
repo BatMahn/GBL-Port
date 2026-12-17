@@ -4475,6 +4475,7 @@ static const char *const MM_DOSSKY_TEXT[2] = {"Dithered", "Smooth"};
 static int  g_mm_stack[8], g_mm_depth;          /* open pages; empty = closed */
 static int  g_mm_sel;                           /* the chosen item of the top page */
 static int  g_mm_v[MV_COUNT], g_mm_old[MV_COUNT];   /* the pages' values (sliders 0..0x10000), as opened */
+static int  g_mm_voice_off;                     /* saved when the Audio Control page opens */
 static int  g_mm_eds[PORTCFG_GBL_COUNT], g_mm_ned = -1;   /* the looks the Renderer item offers */
 static int  g_mm_world_dirty, g_mm_quit, g_mm_flee;   /* g_mm_flee: leaving once the self-destruct has ended the mission */
 static void player_eject(int voluntary);
@@ -4495,7 +4496,7 @@ static int  g_mm_gbl_req = -1;
 static const char *const MM_GBL_TEXT[PORTCFG_GBL_COUNT] = {"DOS", "Enhanced", "Titanium"};
 static int  gbl_cur_look(void) { return g_tex_kind == 5 || (c3d_ti && g_tex_kind != 3) ? PORTCFG_GBL_TITANIUM : g_dos_tc ? PORTCFG_GBL_ENHANCED : PORTCFG_GBL_DOS; }
 /* Update the install copy, even if the original settings came from the disc. */
-static void mm_write_cfg(const int *ofs, const int *val, int n)
+static void mm_write_cfg(const int *ofs, const int *val, int n, int audio)
 {
     const char *dir = getenv("MW2_INSTALL_DIR");
     char path[1100];
@@ -4510,6 +4511,7 @@ static void mm_write_cfg(const int *ofs, const int *val, int n)
         buf[ofs[k]] = (uint8_t)v; buf[ofs[k] + 1] = (uint8_t)(v >> 8);
         buf[ofs[k] + 2] = (uint8_t)(v >> 16); buf[ofs[k] + 3] = (uint8_t)(v >> 24);
     }
+    if (audio) buf[0x10] = (uint8_t)((buf[0x10] & ~2u) | (g_voice_off ? 0u : 2u));
     FILE *f = fopen(path, "wb");
     if (f) { fwrite(buf, 1, len, f); fclose(f); }
     free(buf);
@@ -4518,7 +4520,6 @@ static void mm_apply_volumes(const int *mus_fx_vo)
 {
     if (g_sfx) sfx_set_gains(g_sfx, (float)mus_fx_vo[1] / 65536.0f, (float)mus_fx_vo[2] / 65536.0f);
     if (g_cd) { int v = mus_fx_vo[0] * 255 / 0x10000; sfx_lock(g_sfx); cdaudio_set_volume(g_cd, (uint8_t)v, (uint8_t)v); sfx_unlock(g_sfx); }
-    g_voice_off = mus_fx_vo[2] <= 0;
 }
 static int mm_value_count(int mv) { return mv == MV_VIDEO ? (g_mm_ned > 0 ? g_mm_ned : 1) : mv == MV_TEXSET ? 1 : 2; }
 /* an item that can't change here (Textures: it follows Renderer): drawn dim, passed over by the arrows */
@@ -4552,6 +4553,7 @@ static void mm_load_page(int pg)
         g_mm_v[MV_HUDLAYOUT] = !g_hud_wide;
     } else if (pg == MP_AUDIO) {
         g_mm_v[MV_MUSIC] = g_mm_vol[0]; g_mm_v[MV_EFFECTS] = g_mm_vol[1]; g_mm_v[MV_VOICE] = g_mm_vol[2];
+        g_mm_voice_off = g_voice_off;
     } else if (pg == MP_COMBAT) {
         g_mm_v[MV_OBJTEX] = !g_notex_actors; g_mm_v[MV_TERTEX] = !g_notex_world;
         g_mm_v[MV_DETAIL] = g_lodq == 1; g_mm_v[MV_DENSITY] = !world3d_density_low;
@@ -4582,7 +4584,7 @@ static void mm_commit_page(int pg)
     } else if (pg == MP_AUDIO) {
         g_mm_vol[0] = g_mm_v[MV_MUSIC]; g_mm_vol[1] = g_mm_v[MV_EFFECTS]; g_mm_vol[2] = g_mm_v[MV_VOICE];
         mm_apply_volumes(g_mm_vol);
-        mm_write_cfg(volume_offsets, g_mm_vol, 3);
+        mm_write_cfg(volume_offsets, g_mm_vol, 3, 1);
     } else if (pg == MP_COMBAT) {
         static const int OFS[5] = {0x14, 0x18, 0x1c, 0x20, 0x24};
         int val[5], k;
@@ -4595,10 +4597,15 @@ static void mm_commit_page(int pg)
         }
         if (g_sim_ok) g_sim.chunky = g_mm_v[MV_CHUNKS];
         for (k = 0; k < 5; k++) val[k] = g_mm_v[MV_OBJTEX + k] ? 1 : 0;
-        mm_write_cfg(OFS, val, 5);
+        mm_write_cfg(OFS, val, 5, 0);
     }
 }
-static void mm_revert_page(int pg) { if (pg == MP_AUDIO) mm_apply_volumes(g_mm_vol); }   /* 0x10031b50 */
+static void mm_revert_page(int pg)
+{
+    if (pg != MP_AUDIO) return;
+    g_voice_off = g_mm_voice_off;
+    mm_apply_volumes(g_mm_vol);
+}
 static int mm_open(void)
 {
     if (g_mm_depth) return 0;
@@ -4630,6 +4637,7 @@ static void mm_step(const mm_item *it, int dir)
     if (it->type == MI_SLIDER) {
         int v = g_mm_v[mv] + dir * 0x199a;
         g_mm_v[mv] = v < 0 ? 0 : v > 0x10000 ? 0x10000 : v;
+        if (mv == MV_VOICE) g_voice_off = g_mm_v[mv] == 0;   /* DOS 0x443c2 updates the caption/voice flag */
         {   /* applied as it moves (0x10031960) */
             int t[3] = {g_mm_v[MV_MUSIC], g_mm_v[MV_EFFECTS], g_mm_v[MV_VOICE]};
             mm_apply_volumes(t);
@@ -6797,6 +6805,7 @@ int main(int argc, char **argv)
             const int32_t level = sound_config_value(snd, volume_offsets[i]);
             g_mm_vol[i] = level < 0 ? 0 : level > 65536 ? 65536 : level;
         }
+        g_voice_off = !(snd[0x10] & 2);   /* DOS 0x42950 selects captions from the sound flags. */
         g_notex_actors = sound_config_value(snd, 0x14) == 0;
         g_notex_world = sound_config_value(snd, 0x18) == 0;
         g_lodq = sound_config_value(snd, 0x1c) == 0 ? 2 : 1;

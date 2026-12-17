@@ -73,6 +73,19 @@ int main(void)
     sfx_update_objloop(&s, varying, 100, 0.0f, 11135);
     read_block(&s, out);
     assert((int)s.v[0].pos == 1505);
+    sfx_stop_loops(&s);
+
+    sfx_set_gains(&s, 1.0f, 0.0f);
+    assert(sfx_play_voice(&s, 65, 80));
+    assert(sfx_voice_busy(&s) && s.v[0].l == 0.0f);
+    sfx_update_voice(&s);
+    read_block(&s, out);
+    sfx_set_gains(&s, 1.0f, 0.5f);
+    sfx_update_voice(&s);
+    read_block(&s, out);
+    assert(out[0] == 0.0f && sfx_voice_busy(&s));
+    read_block(&s, out);
+    assert(out[0] == 12.0f / 128.0f && !sfx_voice_busy(&s));
 
 #ifndef MW2_SDL2
     SDL_DestroyAudioStream(s.dev);

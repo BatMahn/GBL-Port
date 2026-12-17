@@ -264,6 +264,7 @@ def main():
     with open(volume_cfg, 'wb') as f:
         snd_data = bytearray(64)
         struct.pack_into('<I', snd_data, 8, 32768)  # Half voice volume, effects and music off.
+        snd_data[0x10] = 0x8f
         struct.pack_into('<I', snd_data, 0x3c, 1)
         f.write(snd_data)
     out = run(inst, {
@@ -282,6 +283,17 @@ def main():
     voice_levels = [(int(i), v) for i, v in re.findall(r'^SFXLOG [\d.]+ snd (\d+) vol ([\d.]+) voice$', out, re.M)]
     check('Mission speech and both halves of the cockpit announcement use the DOS voice level',
           all((i, '0.40') in voice_levels for i in (12, 65, 80)), str(voice_levels))
+    with open(volume_cfg, 'wb') as f:
+        muted = bytearray(snd_data)
+        struct.pack_into('<I', muted, 8, 0)
+        f.write(muted)
+    out = run(inst, {
+        'MW2_KEYS': '0.25:a', 'MW2_STATE_DUMP': '1', 'MW2_SFX_LOG': '1',
+        'MW2_SFX_SIMCLOCK': '1', 'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    })
+    check('An enabled Voice flag holds the radio channel even with the slider at zero',
+          bool(re.search(r'^SFXLOG [\d.]+ snd 369 vol 0\.00 voice$', out, re.M)) and
+          not re.search(r'^MSG now=\d+ Autopilot engaged\.$', out, re.M))
     map_log = run(inst, {
         'MW2_AUTOPILOT': '9,0,-999,0,%s,1' % os.path.join(work, 'radar.ppm'),
         'MW2_KEYS': '0.1:f3,3.5:f3,4:f3',
@@ -293,6 +305,17 @@ def main():
     check('Damaged Satellite View alternates between full and clipped maps',
           640 in widths[:first_small] and 640 in widths[first_small:] and
           len({w for w in widths if w < 640}) > 2 and all(95 <= w <= 640 for w in widths), str(sorted(set(widths))))
+    with open(volume_cfg, 'wb') as f:
+        captions = bytearray(snd_data)
+        captions[0x10] &= ~2
+        f.write(captions)
+    out = run(inst, {
+        'MW2_KEYS': '0.25:a', 'MW2_STATE_DUMP': '1', 'MW2_SFX_LOG': '1',
+        'MW2_TEST_SPARSE': '1', 'MW2_TEST_PASSIVE': '1',
+    })
+    check('The DOS Voice flag selects captions even with a positive slider level',
+          bool(re.search(r'^MSG now=\d+ Autopilot engaged\.$', out, re.M)) and
+          not re.search(r'^SFXLOG .* snd 369 .* voice$', out, re.M))
     run(inst, {
         'MW2_KEYS': '0.1:esc,0.2:3,0.3:3,0.4:0,0.5:0',
         'MW2_TEST_PASSIVE': '1', 'MW2_TEST_SPARSE': '1',

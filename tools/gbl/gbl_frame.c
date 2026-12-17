@@ -1062,6 +1062,7 @@ static void gbl_combat_variables(void)
             xc = xc < 0 ? 0 : xc > 256 ? 256 : xc;
             level = xc << 8;
             wr32(snd + SO[slider], level);
+            if (SO[slider] == 8) snd[0x10] = (uint8_t)((snd[0x10] & ~2u) | (level ? 2u : 0u));
             if (SO[slider] == 4) gsnd_set_effects(level);
             /* A move of ten detents previews the same sample with the new slider's volume (0x3a47d). */
             if (slider_preview - level >= 2560 || level - slider_preview >= 2560) {

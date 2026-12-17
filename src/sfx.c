@@ -443,13 +443,18 @@ void sfx_destroy(sfx *s)
 }
 
 static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int menu, int suffix);
+static float speech_level(const sfx *s);
 static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
 static float s_ang = SFX_NO_ANG;   /* the next sfx_play_g is positional from this direction (sfx_play_at3) */
 void sfx_set_gains(sfx *s, float effects, float voice)
 {
     if (!s) return;
+    SDL_LockAudioStream(s->dev);
     s->gain_fx = effects <= 0 ? -1.0f : effects;   /* -1: silent */
     s->gain_voice = voice <= 0 ? -1.0f : voice;
+    for (int k = 0; k < SFX_VOICES; k++)
+        if (s->v[k].c && s->v[k].is_voice) set_lr(&s->v[k], speech_level(s), 0.0f);
+    SDL_UnlockAudioStream(s->dev);
 }
 static float gain_of(float g) { return g == 0 ? 1.0f : g < 0 ? 0.0f : g; }
 static clip *snd_clip(sfx *s, int index)
@@ -465,13 +470,13 @@ static clip *snd_clip(sfx *s, int index)
 static float speech_level(const sfx *s)
 {
     const int level = (int)(100.0f * gain_of(s->gain_voice) + 0.5f);
-    return (float)(level + 1) / 128.0f;
+    return level > 0 ? (float)(level + 1) / 128.0f : 0.0f;
 }
 
 void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 11025, 0, 0); }
 int sfx_play_voice(sfx *s, int index, int suffix)
 {
-    if (!s || !gain_of(s->gain_voice) || (suffix && !snd_clip(s, suffix))) return 0;
+    if (!s || (suffix && !snd_clip(s, suffix))) return 0;
     s->next_is_voice = 1;
     const int played = sfx_play_g(s, index, speech_level(s), 0.0f, 11025, 0, suffix);
     s->next_is_voice = 0;
@@ -495,7 +500,7 @@ static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int 
     clip *c;
     int k, best = 0;
     if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan);   /* TEST ONLY */
-    if (!s || volume <= 0.0f || (!s->next_is_voice && volume <= 0.01f) || !(c = snd_clip(s, index))) return 0;
+    if (!s || (!s->next_is_voice && volume <= 0.01f) || !(c = snd_clip(s, index))) return 0;
     s->plays++;
     SDL_LockAudioStream(s->dev);
     {   /* the engine (0x10032ad0 -> 0x10032000): a sound at its playing cap (the table's) does not start; else a free
@@ -624,7 +629,7 @@ int sfx_play_pcm_objloop(sfx *s, const unsigned char *pcm, int len, int rate, fl
 
 int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len)
 {
-    if (!s || !gain_of(s->gain_voice)) return 0;
+    if (!s) return 0;
     s->next_is_voice = 1;
     const int played = sfx_play_pcm(s, pcm, len, 11025, 1.0f, 0) == 0;
     s->next_is_voice = 0;
