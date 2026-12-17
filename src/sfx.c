@@ -10,10 +10,12 @@
 
 #define SFX_VOICES 24
 #define SFX_CACHE  512
+enum { DOS_BLOCK_FRAMES = 512, DOS_OUTPUT_RATIO = 4, SFX_OUTPUT_HZ = 11025 * DOS_OUTPUT_RATIO };
 
 typedef struct { unsigned char *data; int len; Uint32 last; } clip;
+typedef struct { float samples[2][DOS_BLOCK_FRAMES * 2]; int read_block, phase; } dos_mixer;
 typedef struct { const clip *c; double pos, step; float l, r; int loop, is_voice, is_menu, index, prio; clip own;
-                 float ang; float level; double pan_at; int objloop, suffix; } voice;   /* pos < 0: a delayed start (sfx_play_at); ang: a positional
+                 float ang; float level; double pan_at; int objloop, suffix, head_pending; } voice;   /* pos < 0: a delayed start (sfx_play_at); ang: a positional
                                                                   * sound's direction (degrees, SFX_NO_ANG: a fixed pan),
                                                                   * level its volume, pan_at the next pan refresh (samples);
                                                                   * objloop: an object sound task's loop (sfx_play_pcm_objloop) */
@@ -181,6 +183,8 @@ struct sfx_s {
     prj_archive *a;
     SDL_AudioStream *dev;        /* the device's stream (SDL_OpenAudioDeviceStream); its lock guards the voices */
     int    rate;
+    int    dos;
+    dos_mixer digital, menu;
     clip   cache[SFX_CACHE];
     voice  v[SFX_VOICES];
 };
@@ -270,20 +274,22 @@ static void set_lr(voice *vc, float volume, float pan)
     vc->l = volume * (pan <= 0 ? 1.0f : 1.0f - pan);
     vc->r = volume * (pan >= 0 ? 1.0f : 1.0f + pan);
 }
-static void mix(void *user, Uint8 *stream, int len)
+static void mix_voices(sfx *s, float *o, int frames, int dos)
 {
-    sfx *s = user;
-    float *o = (float *)stream;
-    int frames = len / (int)(2 * sizeof(float)), f, k;
-    memset(stream, 0, (size_t)len);
-    s->callbacks++;
-    if (!s->paused && s->music) s->music(s->music_user, o, frames);
-    for (k = 0; k < SFX_VOICES; k++) {
+    for (int k = 0; k < SFX_VOICES; k++) {
         voice *vc = &s->v[k];
-        if (!vc->c || (s->paused && !vc->is_menu)) continue;
-        for (f = 0; f < frames; f++) {
-            int i, n = vc->c->len;
-            if (vc->pos < 0) { vc->pos += vc->step; continue; }   /* not started yet: the sound's travel time */
+        if (!vc->c || vc->head_pending || (s->paused && !vc->is_menu)) continue;
+        double step = vc->step;
+        if (dos) {
+            /* Miles 0x8d724 steps in 16.16 with a half-sample initial carry.
+             * The SB16 tap is a direct copy within 655 of unity. */
+            const double fixed = floor(step * (DOS_OUTPUT_RATIO * 65536));
+            step = fabs(fixed - 65536.0) <= 655.0 ? 1.0 : fixed / 65536.0;
+            if (vc->pos >= 0.0) vc->pos = floor(vc->pos) + 0.5;
+        }
+        const int n = vc->c->len;
+        for (int f = 0; f < frames; f++) {
+            if (vc->pos < 0) { vc->pos += step; continue; }   /* not started yet: the sound's travel time */
             if (vc->ang != SFX_NO_ANG && vc->pos >= vc->pan_at) {
                 /* GBL 0x41260 (every frame): a positional channel's pan (0x41800: its direction against the camera's
                  * yaw NOW) is set when its start time comes - after the travel delay - and again with each chunk of
@@ -291,47 +297,100 @@ static void mix(void *user, Uint8 *stream, int len)
                 set_lr(vc, vc->level, sfx_pan(sfx_pan_engine_ang(s->lyaw, vc->ang)));
                 vc->pan_at += 8192.0;
             }
-            i = (int)vc->pos;
-            float smp, fr, a, b, env = 1.0f;
-            if (i >= n) {
-                if (vc->loop) { vc->pos = 0; i = 0; }
+            if (vc->pos >= n) {
+                if (vc->loop) vc->pos = dos ? 0.5 : 0.0;
                 else { if (!vc->suffix) vc->c = NULL; break; }
             }
-            /* linear interpolation between the 11 kHz samples (nearest-sample stepping aliased into a grit), and a
-             * 2.5 ms ramp at both ends of a one-shot (a clip that starts or stops off zero clicks) */
-            fr = (float)(vc->pos - (double)i);
-            a = ((float)vc->c->data[i] - 128.0f) / 128.0f;
-            b = i + 1 < n ? ((float)vc->c->data[i + 1] - 128.0f) / 128.0f : (vc->loop ? ((float)vc->c->data[0] - 128.0f) / 128.0f : 0.0f);
-            smp = a + (b - a) * fr;
-            if (!vc->loop) {
-                float ramp = 28.0f;   /* source samples (2.5 ms at 11025 Hz) */
-                if (vc->pos < ramp) env = (float)vc->pos / ramp;
-                if ((double)n - vc->pos < ramp) env = (float)(((double)n - vc->pos) / ramp);
+            const int i = (int)vc->pos;
+            float sample = ((float)vc->c->data[i] - 128.0f) / 128.0f;
+            if (dos) {
+                /* 0x7fd50 constructs 16-bit channel contributions. Keep
+                 * their low bits until after the full channel sum. */
+                o[2 * f] += floorf(sample * vc->l * 32768.0f) / 32768.0f;
+                o[2 * f + 1] += floorf(sample * vc->r * 32768.0f) / 32768.0f;
+            } else {
+                /* Shell interpolation and its existing ramp at either edge. */
+                const float b = i + 1 < n ? ((float)vc->c->data[i + 1] - 128.0f) / 128.0f :
+                                vc->loop ? ((float)vc->c->data[0] - 128.0f) / 128.0f : 0.0f;
+                sample += (b - sample) * (float)(vc->pos - i);
+                if (!vc->loop) {
+                    const float ramp = 28.0f;
+                    float env = 1.0f;
+                    if (vc->pos < ramp) env = (float)vc->pos / ramp;
+                    if (n - vc->pos < ramp) env = (float)(n - vc->pos) / ramp;
+                    sample *= env;
+                }
+                o[2 * f] += sample * vc->l;
+                o[2 * f + 1] += sample * vc->r;
             }
-            smp *= env;
             s->mixed_frames++;
-            o[f * 2] += smp * vc->l;
-            o[f * 2 + 1] += smp * vc->r;
-            vc->pos += vc->step;
+            vc->pos += step;
         }
+        if (dos && vc->c && !vc->loop && !vc->suffix && vc->pos >= n) vc->c = NULL;
     }
-    for (f = 0; f < frames * 2; f++) o[f] = tanhf(o[f] * 0.6f);   /* headroom + soft limit: overlapping full-scale samples */
 }
 
-/* SDL3: the device asks for more of the stream; it is filled in mix()'s blocks of SFX_BLOCK frames, as SDL2's callback
- * device of SFX_BLOCK samples called it (the same mix, the same block boundaries for a sound's start) */
+static void mix_dos(sfx *s, float *out, int frames)
+{
+    /* Pausing holds the mission's buffered samples and clock. Menu effects
+     * can still play while the mission mix is held. */
+    dos_mixer *m = s->paused ? &s->menu : &s->digital;
+    for (int f = 0; f < frames; f++) {
+        const int phase = m->phase;
+        if (phase == 0) {
+            m->read_block ^= 1;
+            float *next = m->samples[m->read_block ^ 1];
+            memset(next, 0, sizeof m->samples[0]);
+            mix_voices(s, next, DOS_BLOCK_FRAMES, 1);
+            /* 0x8c184 clips the sum and takes the signed high byte. */
+            for (int i = 0; i < DOS_BLOCK_FRAMES * 2; i++)
+                next[i] = fminf(127.0f, fmaxf(-128.0f, floorf(next[i] * 128.0f))) / 128.0f;
+        }
+        const float *block = m->samples[m->read_block];
+        const int at = phase / DOS_OUTPUT_RATIO;
+        const float *a = block + 2 * at;
+        const float *b = at + 1 < DOS_BLOCK_FRAMES ? a + 2 : m->samples[m->read_block ^ 1];
+        const float fraction = (float)(phase % DOS_OUTPUT_RATIO) / DOS_OUTPUT_RATIO;
+        out[2 * f] += a[0] + (b[0] - a[0]) * fraction;
+        out[2 * f + 1] += a[1] + (b[1] - a[1]) * fraction;
+        m->phase = (phase + 1) % (DOS_BLOCK_FRAMES * DOS_OUTPUT_RATIO);
+    }
+}
+
+static void mix(void *user, Uint8 *stream, int len)
+{
+    sfx *s = user;
+    float *o = (float *)stream;
+    const int frames = len / (int)(2 * sizeof(float));
+    memset(stream, 0, (size_t)len);
+    s->callbacks++;
+    if (!s->paused && s->music) s->music(s->music_user, o, frames);
+    if (s->dos) {
+        mix_dos(s, o, frames);
+        for (int f = 0; f < frames * 2; f++) o[f] = fminf(1.0f, fmaxf(-1.0f, o[f]));
+    } else {
+        mix_voices(s, o, frames, 0);
+        for (int f = 0; f < frames * 2; f++) o[f] = tanhf(o[f] * 0.6f);
+    }
+}
+
+/* SDL request sizes are independent of the DOS mixer block size. */
 #define SFX_BLOCK 1024
 static FILE *s_test_wav;   /* TEST ONLY (MW2_SFX_WAV): the mix rendered on the simulation's clock (sfx_test_clock) */
 static double s_test_t = -1;
 static void SDLCALL feed(void *user, SDL_AudioStream *st, int additional, int total)
 {
-    static float buf[SFX_BLOCK * 2];
+    float buf[SFX_BLOCK * 2];
+    const int frame_bytes = 2 * (int)sizeof(float);
     (void)total;
     while (additional > 0) {
-        if (mw2_development_env("MW2_SFX_WAV")) memset(buf, 0, sizeof buf);   /* TEST ONLY: mixed by sfx_test_clock instead */
-        else mix(user, (Uint8 *)buf, (int)sizeof buf);
-        SDL_PutAudioStreamData(st, buf, (int)sizeof buf);
-        additional -= (int)sizeof buf;
+        int frames = (additional + frame_bytes - 1) / frame_bytes;
+        if (frames > SFX_BLOCK) frames = SFX_BLOCK;
+        const int bytes = frames * frame_bytes;
+        if (mw2_development_env("MW2_SFX_WAV")) memset(buf, 0, (size_t)bytes);   /* TEST ONLY: mixed by sfx_test_clock instead */
+        else mix(user, (Uint8 *)buf, bytes);
+        if (!SDL_PutAudioStreamData(st, buf, bytes)) return;
+        additional -= bytes;
     }
 }
 
@@ -356,14 +415,15 @@ void sfx_test_clock(sfx *s, double t)
     fflush(s_test_wav);
 }
 
-sfx *sfx_create(prj_archive *a)
+sfx *sfx_create(prj_archive *a, int dos)
 {
     SDL_AudioSpec want;
     sfx *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->a = a;
+    s->dos = dos;
     SDL_zero(want);
-    want.freq = 44100; want.format = SDL_AUDIO_F32; want.channels = 2;
+    want.freq = SFX_OUTPUT_HZ; want.format = SDL_AUDIO_F32; want.channels = 2;
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");   /* the device's period as SDL2's samples = 1024 (an env var wins) */
     s->dev = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, feed, s);
     if (!s->dev) { free(s); return NULL; }
@@ -458,7 +518,7 @@ static int sfx_play_g(sfx *s, int index, float volume, float pan, int rate, int 
     s->v[best].suffix = suffix;
     s->v[best].loop = 0;
     s->v[best].is_menu = menu;
-    if (s->next_is_voice) sim_voice(c->len);   /* TEST ONLY */
+    s->v[best].head_pending = s->next_is_voice;
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
     s->v[best].pos = -s_delay * rate;   /* The position is in source samples, including the travel delay. */
     s->v[best].step = (double)rate / s->rate;
@@ -512,7 +572,7 @@ void sfx_play_positional(sfx *s, int index, long dist_cm, float direction, float
     if (half) level >>= 1;
     if (!rate) rate = sfx_varied_rate(s);
     /* The channel is allocated immediately and starts playing after the delay. */
-    s_delay = sfx_delay_ticks(dist_cm, frame_ticks) / 182.0f;
+    s_delay = sfx_delay_ticks(dist_cm, frame_ticks) / 182.0;
     s_ang = direction;
     sfx_set_listener_yaw(s, listener_yaw);
     sfx_play_g(s, index, (float)level * 0.008f * gain_of(s->gain_fx),
@@ -541,6 +601,7 @@ int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volu
     s->v[best].own.len = len;
     s->v[best].c = &s->v[best].own;
     s->v[best].suffix = 0;
+    s->v[best].head_pending = s->next_is_voice;
     s->v[best].pos = 0;
     s->v[best].step = (double)rate / (double)s->rate;
     s->v[best].l = s->v[best].r = volume;
@@ -567,7 +628,6 @@ int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len)
     s->next_is_voice = 1;
     const int played = sfx_play_pcm(s, pcm, len, 11025, 1.0f, 0) == 0;
     s->next_is_voice = 0;
-    if (played) sim_voice(len);   /* TEST ONLY */
     return played;
 }
 
@@ -578,7 +638,14 @@ void sfx_update_voice(sfx *s)
     SDL_LockAudioStream(s->dev);
     for (int k = 0; k < SFX_VOICES; k++) {
         voice *v = &s->v[k];
-        if (!v->c || !v->suffix || (test_clock ? sfx_log_time < s_sim_voice_end : v->pos < v->c->len)) continue;
+        if (!v->c || !v->is_voice) continue;
+        if (v->head_pending) {
+            /* 0x42950 reserves a handle. 0x41260 feeds its first block. */
+            v->head_pending = 0;
+            sim_voice(v->c->len);
+            continue;
+        }
+        if (!v->suffix || (test_clock ? sfx_log_time < s_sim_voice_end : v->pos < v->c->len)) continue;
         /* GBL 0x40f10 reserves the active handle at the end of the first
          * clip. The next game update feeds the suffix through 0x41260. */
         const int index = v->suffix;
@@ -594,12 +661,17 @@ void sfx_update_voice(sfx *s)
 
 int sfx_voice_busy(sfx *s)
 {
-    int k, on = 0;
+    int on = 0;
     if (!s) return 0;
+    const int test_clock = mw2_development_env("MW2_SFX_SIMCLOCK") != NULL;
     SDL_LockAudioStream(s->dev);
-    for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].is_voice) on = 1;
+    for (int k = 0; k < SFX_VOICES; k++) {
+        voice *v = &s->v[k];
+        if (!v->c || !v->is_voice) continue;
+        if (!test_clock || v->head_pending || v->suffix || sfx_log_time < s_sim_voice_end) on = 1;
+        else v->c = NULL;
+    }
     SDL_UnlockAudioStream(s->dev);
-    if (mw2_development_env("MW2_SFX_SIMCLOCK")) return sfx_log_time >= 0 && sfx_log_time < s_sim_voice_end;   /* TEST ONLY */
     return on;
 }
 
@@ -677,8 +749,10 @@ void sfx_pause(sfx *s, int on)
     int k;
     if (!s) return;
     SDL_LockAudioStream(s->dev);
-    if (on && !s->paused)   /* engine 0x10031f30: the effect samples end (0x10032c70), the voice and the music pause */
+    if (on && !s->paused) {   /* engine 0x10031f30: the effect samples end (0x10032c70), the voice and the music pause */
         for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && !s->v[k].loop && !s->v[k].is_voice) s->v[k].c = NULL;
+        if (s->dos) memset(&s->menu, 0, sizeof s->menu);
+    }
     s->paused = on != 0;
     SDL_UnlockAudioStream(s->dev);
 }
@@ -690,6 +764,6 @@ void sfx_set_music(sfx *s, sfx_music_fn fn, void *user)
     s->music = fn; s->music_user = user;
     SDL_UnlockAudioStream(s->dev);
 }
-int sfx_rate(const sfx *s) { return s ? s->rate : 44100; }
+int sfx_rate(const sfx *s) { return s ? s->rate : SFX_OUTPUT_HZ; }
 void sfx_lock(sfx *s) { if (s) SDL_LockAudioStream(s->dev); }
 void sfx_unlock(sfx *s) { if (s) SDL_UnlockAudioStream(s->dev); }

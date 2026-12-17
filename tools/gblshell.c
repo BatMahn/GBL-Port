@@ -1540,7 +1540,7 @@ int main(int argc, char **argv)
     SDL_SetHintWithPriority(SDL_HINT_RENDER_GPU_DEBUG, "0", SDL_HINT_OVERRIDE);
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) && !SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    g_sfx = sfx_create(NULL);
+    g_sfx = sfx_create(NULL, 0);
     if (!headless) {
         portcfg pc;
         SDL_WindowFlags wf = SDL_WINDOW_RESIZABLE;

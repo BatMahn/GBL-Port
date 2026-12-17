@@ -14,7 +14,7 @@
 typedef struct sfx_s sfx;
 
 /* Opens an SDL audio device stream (SDL_INIT_AUDIO must be initialised). NULL if unavailable. */
-sfx *sfx_create(prj_archive *a);
+sfx *sfx_create(prj_archive *a, int dos);
 void sfx_destroy(sfx *s);
 /* TEST ONLY: with MW2_SFX_WAV set, the mix up to the simulation time t (s) appended to that file (raw float stereo) */
 void sfx_test_clock(sfx *s, double t);
@@ -46,7 +46,7 @@ static inline float sfx_pan(int p)
  * by voice instead. */
 void sfx_set_gains(sfx *s, float effects, float voice);
 int sfx_play_voice(sfx *s, int index, int suffix);   /* 1 if playback starts; 0 for no suffix */
-void sfx_update_voice(sfx *s);                       /* feed a reserved suffix on the next active update */
+void sfx_update_voice(sfx *s);                       /* feed a reserved speech clip on an active update */
 /* Play at a world position relative to the listener (cm; listener facing yaw degrees). */
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw);
 /* the same; half = 1: the level halved (the engine's cockpit-view flag, 0x10032ad0 edx). Both start the sample

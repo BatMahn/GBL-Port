@@ -180,6 +180,9 @@ test_titanium: tests/test_titanium.c src/tex.c src/skygnd.c src/portcfg.c src/pr
 test_gamefolder: tests/test_gamefolder.c src/portcfg.c src/portcfg.h
 	$(CC) $(CFLAGS) -Isrc tests/test_gamefolder.c src/portcfg.c -o $@
 
+test_sfx_dos: tests/test_sfx_dos.c src/sfx.c src/sfx.h src/prj.c src/prj.h src/sdlcompat.h
+	$(CC) $(CFLAGS) -Isrc $(SDL_CFLAGS) tests/test_sfx_dos.c src/prj.c -o $@ $(LDFLAGS) $(SDL_LIBS) -lm
+
 test_cockpitcfg: tests/test_cockpitcfg.c src/cockpitcfg.c src/cockpitcfg.h
 	$(CC) $(CFLAGS) -Isrc tests/test_cockpitcfg.c src/cockpitcfg.c -o $@
 
@@ -188,7 +191,7 @@ test_inputmap: tests/test_inputmap.c tools/inputmap.h tools/inputmap_defaults.h 
 
 # make check GBL=/path/to/GBL-game/install [ISO=/path/to/gbl_cd.iso] [TITANIUM=/path/to/GBL-game/titanium]
 TITANIUM ?= $(GBL)/../titanium
-check: all glview
+check: all glview test_sfx_dos
 	./prjtool verify $(GBL)/MW2.PRJ
 	./mektool $(GBL)/MW2.PRJ list | tail -1
 	./bwdtool $(GBL)/MW2.PRJ verify
@@ -197,12 +200,13 @@ check: all glview
 	./test_port $(GBL) $(ISO)
 	./test_titanium $(TITANIUM)
 	./test_gamefolder
+	./test_sfx_dos
 	$(MAKE) test_inputmap && ./test_inputmap $(GBL)
 	$(MAKE) test_cockpitcfg && ./test_cockpitcfg $(GBL) $(COCKPIT_REF)
 	python3 tests/gbl/gbl_hud_check.py $(GBL)/..
 
 clean:
-	rm -rf build $(BIN) $(GLBIN) gbl gbl.exe sweep_objectives sweep_ai missionsim
+	rm -rf build $(BIN) $(GLBIN) gbl gbl.exe sweep_objectives sweep_ai missionsim test_sfx_dos
 
 .PHONY: all check clean
 

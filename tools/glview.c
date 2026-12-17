@@ -6826,7 +6826,7 @@ int main(int argc, char **argv)
     if (!r || load(r, ma, ta, ati, rec, mission, camo, clan) != 0) return 1;
     if (mission && mission[0] && getenv("GBL_MISSION_LOG"))
         fprintf(stderr, "sim: mission data loaded in %llu ms\n", (unsigned long long)(SDL_GetTicks() - load_started));
-    g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
+    g_sfx = sfx_create(ma, 1);   /* NULL without an audio device: silent */
     mm_apply_volumes(g_mm_vol);
     if (g_world && g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* the mission was loaded before the mixer existed (with the drop screen: as it fades) */
     g_show_objectives = mw2_development_env("MW2_SHOW_OBJECTIVES") != NULL;   /* tests: open the F12 display */
