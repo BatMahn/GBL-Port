@@ -21,7 +21,9 @@
 #include <time.h>
 #include <unistd.h>
 #ifndef _WIN32
+#include <spawn.h>
 #include <sys/wait.h>
+extern char **environ;
 #endif
 
 #include "lance.h"
@@ -526,6 +528,23 @@ static void sim_command(char *line, size_t n, const char *scen, const char *save
         snprintf(line, n, "\"%s\" --sim \"%s\" \"%s\" %s @ %s", g_exe_path, g_edf.models, g_edf.textures, g_edf.kind, scen);
     }
 }
+
+#ifndef _WIN32
+static int sim_run(const char *test_command, char *scene)
+{
+    if (mw2_development_env("MW2_SIM")) return system(test_command);
+    char *const args[] = {g_exe_path, "--sim", g_edf.models, g_edf.textures, g_edf.kind, "@", scene, NULL};
+    pid_t child, waited;
+    int status;
+    const int error = posix_spawn(&child, g_exe_path, NULL, NULL, args, environ);
+    if (error != 0) {
+        fprintf(stderr, "gbl: could not start %s: %s\n", g_exe_path, strerror(error));
+        return -1;
+    }
+    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    return waited < 0 ? -1 : status;
+}
+#endif
 /* ---- per-mission records: <first 4 letters><suffix> (BRF1 briefing, BRF2 star setup SDSC / SUPS, DBFS / DBFF
  * aftermath after success / failure); ORDR text read into lines */
 static int mission_record(const char *scen, const char *suffix, prj_record *r)

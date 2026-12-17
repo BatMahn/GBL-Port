@@ -1282,8 +1282,10 @@ static int gbl_launch(const char *scen, int ret_state)
             unsetenv("GBL_D3D12_RETRY");
         }
     }
-#else
+#elif defined(_WIN32)
     rc = system(line);
+#else
+    rc = sim_run(line, up);
 #endif
     if (have_log) unsetenv("GBL_MISSION_LOG");
     result = fopen(path, "rb");
