@@ -1431,7 +1431,7 @@ int msim_sound_rate(msim *s)
 
 int msim_object_sound_rate(msim *s) { return sfx_pitch_rate(dos_roll(s, 10)); }
 
-unsigned msim_display_roll(msim *s) { return dos_roll(s, 10); }
+unsigned msim_display_roll(void *context, unsigned limit) { return dos_roll(context, limit); }
 
 static unsigned startup_ticks(msim *s) { return 0x444u + dos_roll(s, 0x16cu); }
 static unsigned ms_roll(void *ctx, unsigned n) { return n ? (unsigned)rnd_ms((unsigned *)ctx) % n : 0; }

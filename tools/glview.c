@@ -276,8 +276,10 @@ static int       g_sat_i;   /* satellite map range 1000 m / 2^i full width (desc
 static int32_t   g_sat_hmin = 0, g_sat_hmax = 6400;
 static satmap   *g_sat;
 static int       g_sat_drawn;   /* the map was drawn this frame (its projection for the nav / target sprites) */
-static uint8_t  *g_sat_pix, *g_sat_rgba;
+static uint8_t  *g_sat_pix, *g_sat_backing, *g_sat_rgba;
 static size_t    g_sat_cap;
+static int       g_sat_screen_w, g_sat_screen_h, g_sat_rect[4];
+static satmap_damage g_sat_damage = {.tick = -1, .sample = -1};
 static rb_tex    g_sat_tex;
 static int       g_radar_big, g_satmap;   /* F2 NEXT_RADAR_MODE (small / large centred), F3 RADAR_MAP_TOGGLE */
 /* the radar range per radar mode (index into RADAR_CM): each mode descriptor keeps its own (+0x18: small 1 and large 2 both
@@ -588,8 +590,8 @@ static void msg_text(int k, int sw, int sh, const float *col)
 /* GBL 0x335d0 rolls for each of the 29 cockpit instruments and raises each selected damage level (+6) by one.
  * The radar, auxiliary viewport (0x30c30) and target viewer (0x305f0) use these levels.
  * DOSBox with every level forced to 1: only the target viewer and the
- * viewport window fuzz): 0 the radar (level > 0: light amplification off and refused, 0x10007900 / 0x10007a50; its
- * static overlay needs a window animation slot the engine never sets), 2 the bottom-right window in its viewport modes
+ * viewport window fuzz): 0 the radar (level > 0: light amplification off and refused, 0x10007900 / 0x10007a50.
+ * Satellite View has a separate animation, 0x12950), 2 the bottom-right window in its viewport modes
  * (rear / down / weapon; not the damage outline or H T A L) and the target viewer: level 1 fuzzes in and out, 2
  * draws normally, 3+ static for good. The static is the SNOWCLR animation (ANM2 slot 0 = mw2pit's {0, 18, 1, 0xaf}:
  * SHP 0xaf + the resolution set, 10 frames, 18 ticks each, looping from its first draw) */
@@ -1963,7 +1965,6 @@ static void sat_scenery_lod(void *context, const mech3d_part *part, int mesh)
 
 static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *eye)
 {
-    const int mw = !dos_vga && (int64_t)w * 3 > (int64_t)h * 4 ? h * 4 / 3 : w;
     const int32_t aspect = dos_vga ? 0xd555 : 0xffff;
     const uint32_t zoom = (uint32_t)lrintf(camera_zoom * 65536.0f);
     const size_t np = (size_t)w * (size_t)h;
@@ -1976,20 +1977,33 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
     if (w < 2 || h < 2 || !g_sim_ok || !g_pl_ok) return;
     if (!g_sat && !(g_sat = satmap_new())) return;
     if (g_sat_cap < np) {
-        free(g_sat_pix); free(g_sat_rgba);
+        free(g_sat_pix); free(g_sat_backing); free(g_sat_rgba);
         g_sat_pix = malloc(np); g_sat_rgba = malloc(np * 4);
-        if (!g_sat_pix || !g_sat_rgba) { free(g_sat_pix); free(g_sat_rgba); g_sat_pix = g_sat_rgba = NULL; g_sat_cap = 0; return; }
+        g_sat_backing = malloc(np);
+        if (!g_sat_pix || !g_sat_backing || !g_sat_rgba) {
+            free(g_sat_pix); free(g_sat_backing); free(g_sat_rgba);
+            g_sat_pix = g_sat_backing = g_sat_rgba = NULL; g_sat_cap = 0;
+            return;
+        }
         g_sat_cap = np;
     }
+    const int sample = g_inst_lvl[INST_RADAR] > 0 ? g_sat_damage.sample : -1;
+    if (g_sat_screen_w != w || g_sat_screen_h != h) {
+        memset(g_sat_backing, 0, np);
+        g_sat_screen_w = w; g_sat_screen_h = h;
+    }
+    satmap_damage_rect(sample, w, h, g_sat_rect);
+    const int map_w = g_sat_rect[2], map_h = g_sat_rect[3];
+    const int mw = !dos_vga && (int64_t)map_w * 3 > (int64_t)map_h * 4 ? map_h * 4 / 3 : map_w;
     satmap_set_lod_hook(g_sat, g_sim_kind == 3 && g_sim.world ? sat_scenery_lod : NULL, &g_sim);
-    satmap_view(g_sat, w, h, mw, aspect, (int32_t)lrintf(px), (int32_t)lrintf(pz), 100000 >> g_sat_i, zoom, g_lodq,
+    satmap_view(g_sat, map_w, map_h, mw, aspect, (int32_t)lrintf(px), (int32_t)lrintf(pz), 100000 >> g_sat_i, zoom, g_lodq,
                 g_sat_hmin - 1000, g_sat_hmax - (g_sat_hmin - 1000));
     if (g_sim.player_satellite && !g_sim.no_col_lod) {
         for (k = 0; k < g_actor_count && k < 64; k++) lod[k] = msim_unit_repr(&g_sim, k);
         lod[64] = g_sim.player_sat_repr;
     } else {
         const float cam[3] = {px, (float)(100000 >> g_sat_i), pz};
-        sat_lods(cam, dos_lod_scale(w, camera_zoom), lod);
+        sat_lods(cam, dos_lod_scale(map_w, camera_zoom), lod);
     }
     if (g_sim.world) {   /* the world's objects: a thing's (GT) intact / destroyed object as type 0x200 of its side (gt_side) -
                           * that object only, every GT whatever its hit points (DOSBox HOFFSCN1: the dropship's hull
@@ -2051,6 +2065,12 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
     satmap_paint(g_sat, g_sat_pix, 0xef, sat_texture); /* DAT_000a77ec: the ground colour */
     if (!pl_out)   /* 0x120c0: the wedge at the torso's bearing (heading + twist), colour [11] = 1 */
         satmap_wedge(g_sat, g_sat_pix, (int32_t)lrintf((g_pl.heading + g_pl.twist) * 65536.0f), zoom, 1);
+    /* The original replaces the animated rectangle in the previous map. */
+    if (sample < 0) memcpy(g_sat_backing, g_sat_pix, np);
+    else for (int row = 0; row < map_h; row++) {
+        const size_t dest = (size_t)(row + g_sat_rect[1]) * (size_t)w + (size_t)g_sat_rect[0];
+        memcpy(g_sat_backing + dest, g_sat_pix + (size_t)row * (size_t)map_w, (size_t)map_w);
+    }
     /* Convert the live HUD palette once for each DAC colour. */
     uint8_t rgba[256][4];
     for (k = 0; k < 256; k++) {
@@ -2060,7 +2080,7 @@ static void sat_draw(int w, int h, int dos_vga, float camera_zoom, const float *
         rgba[k][3] = 255;
     }
     for (size_t i = 0; i < np; i++)
-        memcpy(g_sat_rgba + 4 * i, rgba[g_sat_pix[i]], 4);
+        memcpy(g_sat_rgba + 4 * i, rgba[g_sat_backing[i]], 4);
     if (!g_sat_tex) { g_sat_tex = rb_tex_new(); rb_tex_filter(g_sat_tex, RB_NEAREST, RB_NEAREST); rb_tex_wrap(g_sat_tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE); }
     rb_tex_image(g_sat_tex, w, h, g_sat_rgba, 0);
     hud_begin(g_hud, w, h);
@@ -4845,12 +4865,62 @@ static void vision_toggle(int mode, int from_menu)
     } else hud_message_v2("Image enhancement engaged.", 76, 80);
 }
 
+/* GBL 0x11b10: nav and target markers use the map's current rectangle,
+ * including the clipped target arrow at the edge of an animated window. */
+static void sat_markers(int w, int h, int dos_vga, int tgt, int damage)
+{
+    if (!g_sat_drawn) return;
+    const float width = dos_vga ? (float)w : fminf((float)w, (float)h * 4.0f / 3.0f);
+    const float kx = width / 640.0f, ky = dos_vga ? (float)h / 480.0f : kx;
+    const float ox = ((float)w - width) * 0.5f;
+    const float sx = (float)w / (float)g_sat_screen_w / kx;
+    const float sy = (float)h / (float)g_sat_screen_h / ky;
+    const float left = (float)g_sat_rect[0] * sx - ox / kx;
+    const float top = (float)g_sat_rect[1] * sy;
+    if (damage) hud_clip(g_hud, left, top, (float)g_sat_rect[2] * sx, (float)g_sat_rect[3] * sy);
+    int nv, sx2, sy2, ins, nvt2 = tgt < 0 && g_tgt_thing < 0 ? current_nav(NULL) : -1;
+    for (nv = 0; nv < g_sim.nav_count; nv++) {
+        const float np3[3] = {g_sim.navs[nv].x, g_sim.navs[nv].y, g_sim.navs[nv].z};
+        const hud_sprite *sp = &g_hs_rnp[nv < 256 && g_nav_seen[nv]];
+        if (!g_sim.navs[nv].selectable || !satmap_point(g_sat, np3, &sx2, &sy2)) continue;
+        if (sp->tex) hud_draw(g_hud, sp, left + (float)sx2 * sx, top + (float)sy2 * sy, NULL);
+    }
+    {
+        float tp3[3];
+        int have = 0, nvq = -1, sd = 1, set3 = 0;
+        if (tgt >= 0 && tgt < g_actor_count) {
+            tp3[0] = (float)g_actors[tgt].mech.origin[0]; tp3[1] = tgt < g_sim.actor_count ? g_sim.units[tgt].y : (float)g_actors[tgt].mech.origin[1];
+            tp3[2] = (float)g_actors[tgt].mech.origin[2];
+            sd = g_actors[tgt].friendly ? 0 : g_actors[tgt].alliance == 2 ? 2 : 1;
+            have = 1;
+        } else if (g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count && g_sim.bld[g_tgt_thing].hp > 0 && msim_thing_point(&g_sim, g_tgt_thing, tp3)) {
+            sd = g_sim.bld[g_tgt_thing].side >= 0 && g_sim.bld[g_tgt_thing].side <= 2 ? g_sim.bld[g_tgt_thing].side : 2;
+            set3 = !(g_sim.bld[g_tgt_thing].flags & 0x1400);
+            have = 1;
+        } else if (nvt2 >= 0) {
+            tp3[0] = g_sim.navs[nvt2].x; tp3[1] = g_sim.navs[nvt2].y; tp3[2] = g_sim.navs[nvt2].z;
+            nvq = nvt2; have = 1;
+        }
+        if (have) {
+            const hud_sprite *sp;
+            ins = satmap_point(g_sat, tp3, &sx2, &sy2);
+            if (!ins) { satmap_edge(g_sat, sx2, sy2, &sx2, &sy2); sp = &g_hs_rtof[nvq >= 0 ? 0 : sd]; }
+            else if (nvq >= 0) sp = &g_hs_rtnp[nvq < 256 && g_nav_seen[nvq]];
+            else sp = set3 ? &g_hs_rtgt[sd] : &g_hs_rtgp[sd];
+            if (sp->tex) hud_draw(g_hud, sp, left + (float)sx2 * sx, top + (float)sy2 * sy, NULL);
+        }
+    }
+    if (damage) hud_clip_off(g_hud);
+}
+
 static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *rec, const char *mission, int camo, int clan)
 {
     mech3d m;
     g_snd_ok = 0; g_snd_pit = 1;   /* no camera yet: the sounds hear the cockpit eye (snd_listener) */
     if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); g_have_mech = 0; }
     g_dos_b8 = 0;
+    g_sat_damage = (satmap_damage){.tick = -1, .sample = -1};
+    g_sat_screen_w = g_sat_screen_h = 0;
     g_ma = ma;
     speech_reset();
     if (g_sim_ok) { msim_free(&g_sim); g_sim_ok = 0; }
@@ -5789,7 +5859,7 @@ static void inst_update(int aux_on, int tgt_on)
         }
         if (level == 1) {
             g_snow_show[k] = g_snow_flag[k];
-            if (msim_display_roll(&g_sim) < (g_snow_flag[k] ? 7u : 3u)) g_snow_flag[k] = !g_snow_flag[k];
+            if (msim_display_roll(&g_sim, 10) < (g_snow_flag[k] ? 7u : 3u)) g_snow_flag[k] = !g_snow_flag[k];
         } else g_snow_show[k] = level >= 3;
         g_snow_n[k]++;
         g_snow_on_n[k] += g_snow_show[k];
@@ -6146,6 +6216,7 @@ static void test_dump(const char *tag)
     /* the walk-cycle keys: the player's and MW2_KILL_ACTOR's actor's (a destroyed mech keeps its pose: standing_wreck_frozen) */
     printf(" pkey=%.3f aheld=%d bracket=%d zoom=%.2f", (double)g_pl_t, g_pl_anim_held, g_bracket, (double)g_zoom);
     printf(" rcl=%d dhdt=%d", g_rcl, (int)g_dhdt_s);
+    if (g_sat_drawn) printf(" sat_rect=%d,%d,%d,%d", g_sat_rect[0], g_sat_rect[1], g_sat_rect[2], g_sat_rect[3]);
     printf(" heatbar=%d heats=%d heatx=%d thrbar=%d jetbar=%d jetsm=%d", (int)g_heat_p, (int)g_heat_s, (int)g_heat_x, (int)g_thr_p, (int)g_jet_p, (int)g_jet_s);   /* the reticle drawn: -1 RETICLE, 0 RCLINOP 1 RCLLOCK 2 RCLNOLK 3 RCLPLOC 4 RCLTGT 5 RCLGLOC */
     printf(" orb=%.0f,%.0f,%.1f orbtilt=%.2f campitch=%.2f radar_ri=%d,%d,%d heat=%.2f pending=%d shut=%d", (double)g_orb_d, (double)g_orb_h, g_orb_ang / 65536.0 - 180.0,
            (double)g_orb_tilt, (double)g_cam_pitch, g_radar_ri[0], g_radar_ri[1], g_radar_ri[2], (double)g_sim.player_unit.heat,
@@ -8145,6 +8216,9 @@ int main(int argc, char **argv)
             if (g_world) v.vfov = g_cockpit ? 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_zoom) * 180.0f / 3.14159265f : 40.0f;   /* zoom_factor narrows the cockpit view */
             if (g_world && g_sim_ok && g_pl_ok && g_pilot) camera_modes(&v, !g_mm_depth && !g_paused);
             const int satellite = g_satmap && g_sim_kind == 3;
+            if (satellite && g_inst_lvl[INST_RADAR] > 0 && frame_ms > 0)
+                satmap_damage_step(&g_sat_damage, (int32_t)((int64_t)g_sim.now * 182 / 1000),
+                                    g_mission_frame_ticks, msim_display_roll, &g_sim);
             const int changed_satellite = satellite != g_sim.player_satellite ||
                                           (satellite && g_sim.cam_eye[1] != (float)(100000 >> g_sat_i));
             if (g_sim_ok && v.free_cam && (frame_ms > 0 || !g_sim.cam_ok || changed_satellite)) {
@@ -8166,7 +8240,12 @@ int main(int argc, char **argv)
                         2.0f * (g_zoom > 1 ? g_zoom : 1.0f) / (float)g_lodq;
                     /* The normal view projects after its detail pass. The map
                      * projects first and relinks with its new scale (0x11a68). */
-                    const float current = g_satmap && g_sim_kind == 3 ? dos_lod_scale(width, zoom) : scale;
+                    float current = scale;
+                    if (satellite) {
+                        int rect[4];
+                        satmap_damage_rect(g_inst_lvl[INST_RADAR] > 0 ? g_sat_damage.sample : -1, width, height, rect);
+                        current = dos_lod_scale(rect[2], zoom);
+                    }
                     msim_view_lods(&g_sim, eye, g_satmap ? current : g_sim_b8 > 0 ? g_sim_b8 : scale, satellite);
                     g_sim_b8 = scale;
                 }
@@ -8954,6 +9033,7 @@ int main(int argc, char **argv)
                        tu ? tu->ammo_blown : -1, tu ? tu->destroyed : -1, tu ? tu->ejected : -1, tu ? tu->intact_out : -1);
             }
         }
+        if (g_inst_lvl[INST_RADAR] > 0) g_vision &= ~VISION_AMPLIFY;
         v.wire = g_world ? g_cheat_xray ? 2 : HUD_VIEW && (g_vision & VISION_ENHANCE) : 0;
         v.dos_native = dos_native;
         v.dos_lod_quality = g_lodq;
@@ -8982,6 +9062,7 @@ int main(int argc, char **argv)
         }
         if (mw2_development_env("MW2_TEST_NOHUD")) g_hud_off = 1;   /* TEST ONLY: the 3D picture without the HUD (masks for frame comparisons) */
         perf_mark(0);
+        const int damaged_satellite = g_satmap && g_inst_lvl[INST_RADAR] > 0 && g_sat_damage.sample >= 0;
         if (g_world && g_satmap && g_pl_ok && g_sim_ok) {   /* F3: the map in place of the 3D view (GBL 0x118e0) */
             static const float black[4] = {0, 0, 0, 1};
             rb_viewport(0, 0, w, h);
@@ -9040,7 +9121,7 @@ int main(int argc, char **argv)
             prev_st = st;
         }
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */
-        if (g_world && HUD_VIEW && g_vport == 3 && g_sim_ok) {
+        if (g_world && HUD_VIEW && g_vport == 3 && g_sim_ok && !damaged_satellite) {
             /* engine 0x100119xx: the followed projectile (0x100469b0); none: the player's newest projectile if it is a
              * missile (0x10046a00) - one projectile until it dies (the same one the ordnance camera follows) */
             wcam = followed();
@@ -9048,13 +9129,13 @@ int main(int argc, char **argv)
         }
         float vp_wf = 1, vp_hf = 1, td_wf = 1, td_hf = 1;
         int vp_on = pow_window(1, &vp_wf, &vp_hf), td_on = pow_window(1, &td_wf, &td_hf);   /* windows 2 and 17 (see pow_update) */
-        const int hud_drawn = g_world && g_hud && g_pl_ok && g_pilot && !g_hud_off &&
+        const int hud_drawn = g_world && g_hud && g_pl_ok && g_pilot && !g_hud_off && !damaged_satellite &&
                               (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4));
         if (g_sim_ok && g_world) {
             inst_update(hud_drawn && vp_on && g_vport != 0,
                         hud_drawn && td_on && g_layout_n > HUD_TVIEW && !g_tgtdisp_off);
         }
-        if (g_world && HUD_VIEW && ((g_vport >= 1 && g_vport <= 2) || wcam >= 0) && vp_on && !g_snow_show[0] && vp_wf * vp_hf > 0) {
+        if (g_world && HUD_VIEW && !damaged_satellite && ((g_vport >= 1 && g_vport <= 2) || wcam >= 0) && vp_on && !g_snow_show[0] && vp_wf * vp_hf > 0) {
             /* DOS viewport box x 827-991, y 559-686 at 1024x768 = 516.9..619.4 x 349.4..428.8 in 640x480 units */
             glr_view vv = v;
             float sx = (float)h * 4.0f / 3.0f, x0 = ((float)w - sx) * 0.5f;
@@ -9195,7 +9276,7 @@ int main(int argc, char **argv)
              * by a fade (only reloaded with the same slot when the fade back ends, see pal3_upkeep): no HUD flash */
             hud_set_flash(g_hud, 1.0f, 0.0f, 0.0f, g_tex_kind == 3 ? k : 0.0f);
         }
-        if (g_hud && g_world && g_pl_ok && g_pilot && !g_hud_off && (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4))) {   /* F11: TOGGLE_HUD */
+        if (hud_drawn) {   /* F11: TOGGLE_HUD */
             /* The cockpit HUD, laid out as the original (PowerVR edition screenshots): layout values are
              * 320x200 units mapped x2 across and x2.4 down (480 / 200), as the engine scales them (0x10005db0). */
 #define LX(x) ((float)(x) * 2.0f)
@@ -9228,7 +9309,6 @@ int main(int argc, char **argv)
             float rad_wf = 1, rad_hf = 1;
             const int rad_on = pow_window(0, &rad_wf, &rad_hf) && rad_wf > 0;
             HUD_BEGIN(g_hud, w, h);
-            if (g_inst_lvl[INST_RADAR] > 0) g_vision &= ~VISION_AMPLIFY;   /* 0x10007900: off when the radar (instrument 0) is damaged */
             /* light amplification, 3D editions: the world's fade (world_fade); the DOS edition fades its palette
              * (dos_time_of_day) */
 
@@ -9571,48 +9651,7 @@ int main(int argc, char **argv)
                     }
                 }
                 if (!g_satmap) { if (g_hs_ruser.tex) hud_draw(g_hud, &g_hs_ruser, px, py, NULL); else hud_rect(g_hud, px - 4.0f, py - 1.0f, 8.0f, 4.0f, green); }
-                if (g_satmap && g_sat_drawn) {   /* the satellite map's sprites (GBL 0x11b10 in mode 4: no unit or thing blips):
-                    * 0x11f60 - every nav point of the player's side shown, at its map pixel when below the camera and inside
-                    * the window (0x13140), RNP (sprite table +0x30) or, reached (nav flag 0x20), RRNP (+0x34); then 0x11d80 -
-                    * the target's (the table's row by kind: a nav point RTGTNP / RRTGTNP, a unit RTGTGP, a thing RTGTGP or
-                    * without 0x1400 RTGTGT, by side), off the map at the window's edge toward it (+0x84 = 0x14130) as
-                    * RTGTOF (a nav point's column 0) */
-                    const float width = v.dos_vga ? (float)w : fminf((float)w, (float)h * 4.0f / 3.0f);
-                    const float kx = width / 640.0f, ky = v.dos_vga ? (float)h / 480.0f : kx;
-                    const float ox = ((float)w - width) * 0.5f;
-                    int nv, sx2, sy2, ins, nvt2 = tgt < 0 && g_tgt_thing < 0 ? current_nav(NULL) : -1;
-                    for (nv = 0; nv < g_sim.nav_count; nv++) {
-                        const float np3[3] = {g_sim.navs[nv].x, g_sim.navs[nv].y, g_sim.navs[nv].z};
-                        const hud_sprite *sp = &g_hs_rnp[nv < 256 && g_nav_seen[nv]];
-                        if (!g_sim.navs[nv].selectable || !satmap_point(g_sat, np3, &sx2, &sy2)) continue;
-                        if (sp->tex) hud_draw(g_hud, sp, ((float)sx2 - ox) / kx, (float)sy2 / ky, NULL);
-                    }
-                    {
-                        float tp3[3];
-                        int have = 0, nvq = -1, sd = 1, set3 = 0;
-                        if (tgt >= 0) {
-                            tp3[0] = (float)g_actors[tgt].mech.origin[0]; tp3[1] = tgt < g_sim.actor_count ? g_sim.units[tgt].y : (float)g_actors[tgt].mech.origin[1];
-                            tp3[2] = (float)g_actors[tgt].mech.origin[2];
-                            sd = g_actors[tgt].friendly ? 0 : g_actors[tgt].alliance == 2 ? 2 : 1;
-                            have = 1;
-                        } else if (g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count && g_sim.bld[g_tgt_thing].hp > 0 && msim_thing_point(&g_sim, g_tgt_thing, tp3)) {
-                            sd = g_sim.bld[g_tgt_thing].side >= 0 && g_sim.bld[g_tgt_thing].side <= 2 ? g_sim.bld[g_tgt_thing].side : 2;
-                            set3 = !(g_sim.bld[g_tgt_thing].flags & 0x1400);
-                            have = 1;
-                        } else if (nvt2 >= 0) {
-                            tp3[0] = g_sim.navs[nvt2].x; tp3[1] = g_sim.navs[nvt2].y; tp3[2] = g_sim.navs[nvt2].z;
-                            nvq = nvt2; have = 1;
-                        }
-                        if (have) {
-                            const hud_sprite *sp;
-                            ins = satmap_point(g_sat, tp3, &sx2, &sy2);
-                            if (!ins) { satmap_edge(g_sat, sx2, sy2, &sx2, &sy2); sp = &g_hs_rtof[nvq >= 0 ? 0 : sd]; }
-                            else if (nvq >= 0) sp = &g_hs_rtnp[nvq < 256 && g_nav_seen[nvq]];
-                            else sp = set3 ? &g_hs_rtgt[sd] : &g_hs_rtgp[sd];
-                            if (sp->tex) hud_draw(g_hud, sp, ((float)sx2 - ox) / kx, (float)sy2 / ky, NULL);
-                        }
-                    }
-                }
+                if (g_satmap) sat_markers(w, h, v.dos_vga, tgt, 0);
                 {   /* blips (0x10003830): nav points (0x10003c10) RNP (RRNP once reached), the targeted one RTGTNP /
                      * RRTGTNP; then 0x10003960: every unit but the player with +0x14 & 0x1400 and none of 0x4816 - so not
                      * destroyed (2 / 4) and not powered down (0x10: shut down, resting / held by a node) - and every thing
@@ -10324,10 +10363,11 @@ int main(int argc, char **argv)
 #undef LX
 #undef LY
             hud_end(g_hud);
-        } else if (g_hud && g_world && (g_mm_depth || (g_paused && g_hs_paused.tex) ||
+        } else if (g_hud && g_world && (damaged_satellite || g_mm_depth || (g_paused && g_hs_paused.tex) ||
                    (MSG_ONLY_VIEW && g_msg_t > 0) || (g_cc_page >= 0 && g_sim_ok))) {
             const float *green2 = HP(0xe);
             HUD_BEGIN(g_hud, w, h);
+            if (damaged_satellite) sat_markers(w, h, v.dos_vga, g_tgt_sel, 1);
             if (g_cc_page >= 0 && g_sim_ok) cc_draw();   /* the menus are not part of the HUD (SYSTEMS STATUS: HUD Off) */
             mm_draw();
             if (g_paused && g_hs_paused.tex)
@@ -10441,6 +10481,12 @@ int main(int argc, char **argv)
         free(g_sat_fxtex[k]);
         g_sat_fxtex[k] = NULL;
     }
+    satmap_free(g_sat); g_sat = NULL;
+    if (g_sat_tex) rb_tex_delete(g_sat_tex);
+    g_sat_tex = 0;
+    free(g_sat_pix); free(g_sat_backing); free(g_sat_rgba);
+    g_sat_pix = g_sat_backing = g_sat_rgba = NULL;
+    g_sat_cap = 0;
     speech_reset();
     sfx_destroy(g_sfx);
     free(moving_scenery.parts);

@@ -275,6 +275,17 @@ def main():
           cockpit is not None and radio.get('ZZNOCOCKPIT') == round(float(cockpit[1]) * 1000), str(radio))
     check('Caption-only radio lines are skipped with Voice enabled',
           'Radio without a recording' not in out)
+    map_log = run(inst, {
+        'MW2_AUTOPILOT': '9,0,-999,0,%s,1' % os.path.join(work, 'radar.ppm'),
+        'MW2_KEYS': '0.1:f3,3.5:f3,4:f3',
+        'MW2_TEST_DISPLAY': '0.5:0:1', 'MW2_TEST_PASSIVE': '1',
+        'MW2_TEST_SPARSE': '1', 'MW2_STATE_DUMP': '/0.05',
+    })
+    widths = [int(w) for w in re.findall(r'^STATE .*\bsatmap=1 .*\bsat_rect=\d+,\d+,(\d+),\d+', map_log, re.M)]
+    first_small = next((i for i, w in enumerate(widths) if w < 640), len(widths))
+    check('Damaged Satellite View alternates between full and clipped maps',
+          640 in widths[:first_small] and 640 in widths[first_small:] and
+          len({w for w in widths if w < 640}) > 2 and all(95 <= w <= 640 for w in widths), str(sorted(set(widths))))
     os.remove(snd_cfg)
     if os.path.isfile(os.path.join(src, 'MW2SND.CFG')):
         os.symlink(os.path.realpath(os.path.join(src, 'MW2SND.CFG')), snd_cfg)

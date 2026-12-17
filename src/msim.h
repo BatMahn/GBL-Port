@@ -384,7 +384,7 @@ int  msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, 
 /* The DOS mission's shared pitch roll. Zero requests the audio default. */
 int msim_sound_rate(msim *s);
 int msim_object_sound_rate(msim *s);
-unsigned msim_display_roll(msim *s);
+unsigned msim_display_roll(void *context, unsigned limit);
 void msim_follow_effect(const msim *s, int unit, int node, float pos[3]);
 void msim_step(msim *s, int32_t dt_ms);
 /* STARTUP_MECH on a shut-down player (engine 0x1001b011: state 3 -> 0 when flag 4 is clear or overridden, "Powering

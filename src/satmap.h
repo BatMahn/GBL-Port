@@ -16,6 +16,17 @@ enum { SATMAP_WORLD = 0, SATMAP_UNIT = 0x100, SATMAP_THING = 0x200, SATMAP_SHOT 
 
 typedef struct satmap satmap;
 
+typedef struct {
+    int32_t tick, deadline;
+    int phase, sample;
+} satmap_damage;
+
+/* DOS 0x12950 uses the mission's shared random sequence. Call on a visible
+ * map update. A negative sample draws the normal full window. */
+void satmap_damage_step(satmap_damage *damage, int32_t tick, int frame_ticks,
+                        unsigned (*roll)(void *, unsigned), void *context);
+void satmap_damage_rect(int sample, int width, int height, int rect[4]);
+
 satmap *satmap_new(void);
 void    satmap_free(satmap *s);
 /* the view for this frame (0x12c30): the window w x h (pixels), the map's width in pixels mw (the window's width in the

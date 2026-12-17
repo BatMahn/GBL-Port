@@ -43,6 +43,54 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { SATMAP_DAMAGE_TICKS = 546 };  /* DISP/RADAR mode 4 animation */
+
+void satmap_damage_step(satmap_damage *damage, int32_t tick, int frame_ticks,
+                        unsigned (*roll)(void *, unsigned), void *context)
+{
+    if (damage->tick == tick) return;
+    damage->tick = tick;
+    if (!damage->phase) {
+        damage->phase = 1;
+        damage->deadline = tick + (int32_t)roll(context, SATMAP_DAMAGE_TICKS);
+    }
+    const int starts = damage->phase == 1 && tick >= damage->deadline;
+    if (starts) {
+        damage->phase = 2;
+        damage->deadline = tick + (int32_t)roll(context, SATMAP_DAMAGE_TICKS);
+    }
+    damage->sample = -1;
+    if (damage->phase == 2) {
+        if (frame_ticks >= SATMAP_DAMAGE_TICKS) frame_ticks = SATMAP_DAMAGE_TICKS - 1;
+        const unsigned limit = (unsigned)(SATMAP_DAMAGE_TICKS - frame_ticks - 1);
+        const int sample = frame_ticks + (int)roll(context, limit);
+        /* DOS consumes the first offset before it installs the start rectangle. */
+        damage->sample = starts ? 0 : sample;
+        if (tick > damage->deadline) damage->phase = 0;
+    }
+}
+
+void satmap_damage_rect(int sample, int width, int height, int rect[4])
+{
+    rect[0] = rect[1] = 0;
+    rect[2] = width;
+    rect[3] = height;
+    if (sample < 0) return;
+    /* DISP/RADAR's relative rectangles at 50% and 15% of the screen.
+     * The display loader truncates against the extent minus two. */
+    static const int start[4] = {16384, 16384, 49152, 49152};
+    static const int end[4] = {27853, 27853, 37683, 37683};
+    const int frac = sample * 65536 / SATMAP_DAMAGE_TICKS;
+    for (int edge = 0; edge < 4; edge++) {
+        const int extent = (edge & 1 ? height : width) - 2;
+        const int lo = (int)((int64_t)start[edge] * extent >> 16);
+        const int hi = (int)((int64_t)end[edge] * extent >> 16);
+        rect[edge] = lo + (int)(((int64_t)(hi - lo) * frac + 32768) >> 16);
+    }
+    rect[2] += 1 - rect[0];
+    rect[3] += 1 - rect[1];
+}
+
 /* the descriptor's colour table (DISP RADAR, mode 4 +0x74) */
 static const int SAT_COL[12] = {0x0e, 0x0a, 0x06, 0x0f, 0x0b, 0xf5, 0x02, 0x03, 0xf9, 0xff, 0xf0, 0x01};
 
