@@ -335,7 +335,7 @@ static void quad(hud *h, float x0, float y0, float x1, float y1, float u0, float
 /* Bind a sprite. Its texture is the Scale3x upscale of the art (sprite_upload): drawn at 1:1 it is sampled at each 3x3
  * block's centre (the original pixel); drawn larger it is filtered linearly - crisp, smooth edges on the digits and
  * ticks rather than blocky or uneven pixel doubling */
-static void bind_sprite(const hud *h, const hud_sprite *s, float scale, int whole_pixels)
+static rb_tex bind_sprite(const hud *h, const hud_sprite *s, float scale, int whole_pixels)
 {
     int f = s->smooth || scale * h->n > 1.01f ? RB_LINEAR : RB_NEAREST;
     unsigned tex = s->tex;
@@ -370,6 +370,7 @@ static void bind_sprite(const hud *h, const hud_sprite *s, float scale, int whol
      * a wrapping texture had sampled its opposite edge into the first and last columns (a coloured line beside the
      * target brackets); only the compass tape (hud_draw_window) wraps across */
     rb_tex_wrap(tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
+    return tex;
 }
 
 void hud_draw(hud *h, const hud_sprite *s, float x, float y, const float tint[4])
@@ -448,12 +449,21 @@ void hud_side(hud *h, int side)
 float hud_screen_x(const hud *h, float x) { return sx_(h, x); }
 float hud_screen_y(const hud *h, float y) { return sy_(h, y); }
 
+/* HUD units can pick up a small rounding error on the way back to pixels. */
+static int pixel_aligned(float coordinate)
+{
+    return fabsf(coordinate - roundf(coordinate)) < 1e-3f;
+}
+
 void hud_draw_window(hud *h, const hud_sprite *s, float u0, float width, float x, float y, const float tint[4])
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex || s->w <= 0) return;
-    bind_sprite(h, s, 1.0f, 0);
-    rb_tex_wrap(s->tex, RB_REPEAT, RB_CLAMP_TO_EDGE);   /* (the tape's columns wrap round) */
+    /* With whole-pixel offsets the tape samples the original texel at
+     * each block's centre, even when its columns wrap. */
+    const int whole_pixels = pixel_aligned(u0) && pixel_aligned(width);
+    const rb_tex tex = bind_sprite(h, s, 1.0f, whole_pixels);
+    rb_tex_wrap(tex, RB_REPEAT, RB_CLAMP_TO_EDGE);
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, tint ? tint : one, sizeof h->U.u_tint);
@@ -677,7 +687,7 @@ void hud_draw_window_v(hud *h, const hud_sprite *s, float v0, float height, floa
     if (v0 < 0) { top = -v0; height += v0; v0 = 0; }
     if (v0 + height > (float)s->h) height = (float)s->h - v0;
     if (height <= 0) return;
-    bind_sprite(h, s, 1.0f, top == floorf(top) && v0 == floorf(v0) && height == floorf(height));
+    bind_sprite(h, s, 1.0f, pixel_aligned(top) && pixel_aligned(v0) && pixel_aligned(height));
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);
