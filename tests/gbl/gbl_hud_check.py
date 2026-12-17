@@ -307,8 +307,8 @@ def main():
     out = run(inst, {
         'MW2_TEST_TARGET': '0', 'MW2_TEST_PASSIVE': '1',
         'MW2_KEYS': '0.1:f8,0.25:f5,0.5:f4,0.85:ctrl+z,1.06:shift+2,1.1:backslash',
-        'MW2_HOLD': '0.55-0.8:z,0.85-1.04:ctrl+z,1.2-1.45:ctrl+up,1.55-1.84:space',
-        'MW2_AUTOPILOT': '2,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm'),
+        'MW2_HOLD': '0.55-0.8:z,0.85-1.04:ctrl+z,1.2-1.45:ctrl+up,1.55-1.84:space,2-3:ctrl+up,3.4-4.5:ctrl+down',
+        'MW2_AUTOPILOT': '5,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm'),
         'MW2_SHOT': '0.4:%s,0.8:%s' % (wire, camera),
         'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_SPARSE': '1',
     })
@@ -339,6 +339,11 @@ def main():
     aimed_down = during(1.35, 1.49)
     check('Ctrl+Up looks down without pitching the torso',
           bool(aimed_down) and all(float(f['campitch']) < -1 and float(f['pitch']) == 0 for f in aimed_down))
+    down_limit = [float(f['campitch']) for f in during(3.15, 3.35)]
+    up_limit = [float(f['campitch']) for f in during(4.7, 4.95)]
+    check('Pilot look reaches the DOS limit of 60 degrees up and down',
+          any(-60.1 < pitch < -59.5 for pitch in down_limit) and any(59.5 < pitch < 60.1 for pitch in up_limit),
+          str((down_limit, up_limit)))
     firing = [f for f in during(1.55, 1.84) if f['attacks'] == '1']
     check('Group Fire uses the selected group 2 weapon',
           bool(firing) and all(f['curgrp'] == '1' for f in firing) and

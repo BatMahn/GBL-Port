@@ -7568,7 +7568,6 @@ int main(int argc, char **argv)
                 }
                 if (g_eye_pan > 180) g_eye_pan = 180;
                 if (g_eye_pan < -180) g_eye_pan = -180;
-                if (!g_glanced) g_eye_tilt = fmaxf(-45.0f, fminf(45.0f, g_eye_tilt));
                 if (g_twist_limit < 360.0f) {   /* the same limits as the mouse */
                     if (g_pl.twist > g_twist_limit) g_pl.twist = g_twist_limit;
                     if (g_pl.twist < -g_twist_limit) g_pl.twist = -g_twist_limit;
