@@ -279,8 +279,9 @@ def main():
           cockpit is not None and radio.get('ZZNOCOCKPIT') == round(float(cockpit[1]) * 1000), str(radio))
     check('Caption-only radio lines are skipped with Voice enabled',
           'Radio without a recording' not in out)
-    check('The simulation reads voice gain from a lowercase sound settings file',
-          cockpit is not None and 'vol 0.45 voice' in cockpit[0])
+    voice_levels = [(int(i), v) for i, v in re.findall(r'^SFXLOG [\d.]+ snd (\d+) vol ([\d.]+) voice$', out, re.M)]
+    check('Mission speech and both halves of the cockpit announcement use the DOS voice level',
+          all((i, '0.40') in voice_levels for i in (12, 65, 80)), str(voice_levels))
     map_log = run(inst, {
         'MW2_AUTOPILOT': '9,0,-999,0,%s,1' % os.path.join(work, 'radar.ppm'),
         'MW2_KEYS': '0.1:f3,3.5:f3,4:f3',

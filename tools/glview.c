@@ -2912,7 +2912,7 @@ static int vq_rec(int v, int field)
     return -1;
 }
 /* GBL 0x42630 / 0x428d0 use one eight-slot queue for cockpit and mission speech. */
-enum speech_phase { SPEECH_QUEUED, SPEECH_FIRST, SPEECH_LAST, SPEECH_CAPTION };
+enum speech_phase { SPEECH_QUEUED, SPEECH_PLAYING, SPEECH_CAPTION };
 typedef struct {
     int voice, suffix, priority;
     char name[12], text[52];
@@ -2931,12 +2931,7 @@ static void speech_pop(void)
 
 static void speech_stop(void)
 {
-    if (g_speech_phase == SPEECH_FIRST) sfx_stop_voice(g_sfx, g_speech[0].voice);
-    else if (g_speech_phase == SPEECH_LAST) {
-        if (g_speech[0].voice > 0 || g_speech[0].suffix > 0)
-            sfx_stop_voice(g_sfx, g_speech[0].suffix > 0 ? g_speech[0].suffix : g_speech[0].voice);
-        else sfx_stop_voice(g_sfx, -1);   /* decoded file speech has no archive id */
-    }
+    if (g_speech_phase == SPEECH_PLAYING) sfx_stop_voice(g_sfx);
 }
 
 static void speech_reset(void)
@@ -2961,7 +2956,7 @@ static int speech_play_file(const char *name)
     sfx_stop_pcm(g_sfx, g_speech_pcm);
     free(g_speech_pcm);
     g_speech_pcm = pcm;
-    return sfx_play_pcm_voice(g_sfx, pcm, len, 1.0f);
+    return sfx_play_pcm_voice(g_sfx, pcm, len);
 }
 
 static int speech_is_file(const speech_line *line) { return line->voice <= 0 && line->name[0]; }
@@ -2990,10 +2985,6 @@ static void speech_drain(void)
         const speech_line *line = &g_speech[0];
         if (g_speech_phase == SPEECH_CAPTION && tick < g_speech_caption_until) return;
         if (sfx_voice_busy(g_sfx)) return;
-        if (g_speech_phase == SPEECH_FIRST && sfx_play_voice(g_sfx, line->suffix, 0.9f)) {
-            g_speech_phase = SPEECH_LAST;
-            return;
-        }
         if (g_speech_phase != SPEECH_QUEUED) { speech_pop(); continue; }
         if (line->name[0] && mw2_development_env("MW2_STATE_DUMP"))
             printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, line->name, line->voice);
@@ -3006,13 +2997,12 @@ static void speech_drain(void)
             }
         } else if (line->voice > 0 || line->suffix > 0) {
             const int primary = line->voice > 0 ? line->voice : line->suffix;
-            if ((line->voice <= 0 || line->suffix <= 0 || sfx_voice_audible(g_sfx, line->suffix)) &&
-                sfx_play_voice(g_sfx, primary, line->name[0] ? 1.0f : 0.9f)) {
-                g_speech_phase = line->voice > 0 && line->suffix > 0 ? SPEECH_FIRST : SPEECH_LAST;
+            if (sfx_play_voice(g_sfx, primary, line->voice > 0 ? line->suffix : 0)) {
+                g_speech_phase = SPEECH_PLAYING;
                 return;
             }
         } else if (speech_is_file(line) && speech_play_file(line->name)) {
-            g_speech_phase = SPEECH_LAST;
+            g_speech_phase = SPEECH_PLAYING;
             return;
         }
         /* 0x42909 immediately advances past a line that could not start. */
@@ -6936,7 +6926,6 @@ int main(int argc, char **argv)
         }
         sfx_log_time = g_sim_ok && g_world ? g_sim.now / 1000.0 : -1;   /* TEST ONLY (MW2_SFX_LOG) */
         if (g_sfx && g_sim_ok && g_world) sfx_test_clock(g_sfx, g_sim.now / 1000.0);   /* TEST ONLY (MW2_SFX_WAV) */
-        if (g_sim_ok && g_world) speech_drain();
         if (g_sim_ok && g_world && g_sfx) {   /* missile lock tones: MECBYHLX as a guided weapon starts acquiring (0x40),
                                                * MECXLOCK when it locks (0x80) - by their names */
             static int t_trk = -1, t_lock = -1;
@@ -7285,6 +7274,11 @@ int main(int argc, char **argv)
                 else if (k == SDLK_P && !g_world) g_patrol = !g_patrol;
                 else if (k == SDLK_M && !g_world) { msaa = !msaa; rb_samples(msaa ? g_aa : 1); }
             }
+        }
+        if (g_sim_ok && g_world && !g_mm_depth && !g_paused) {
+            sfx_update_voice(g_sfx);
+            speech_drain();
+            g_sim.radio_busy = g_speech_count > 0;
         }
         if (reload) load(r, ma, g_ta, g_tex_kind, rec, mission, camo, clan);
         if (g_have_anim && g_walk && !g_world) {
@@ -8096,7 +8090,6 @@ int main(int argc, char **argv)
                 }
                 /* the lock works on the selected target (T / E / Q): a unit, or a thing (kind 0x400, 0x10044560) */
                 g_sim.player_lock_target = g_tgt_sel >= 0 ? g_tgt_sel : g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : -1;
-                g_sim.radio_busy = g_speech_count > 0;
                 if (!g_mm_depth && !g_paused) {
                     if (g_camode == 0) {
                         /* GBL updates the cockpit view at 0x15e60 before its projectiles at
