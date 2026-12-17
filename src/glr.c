@@ -2355,6 +2355,30 @@ static void glr_dos_list(glr *r, const int64_t R[3][3], const int64_t raw[3][3],
     }
 }
 
+/* The normal DOS batches give each triangle one list entry and cockpit tag.
+ * Match world.vert's pass selection so a fully rejected batch costs no draw. */
+static unsigned dos_batch_passes(const glr_layer *layer, int batch)
+{
+    if (!layer->vf || !layer->tic || !layer->drank) return 3;
+    const int first = layer->batch_first[batch];
+    const int count = layer->batch_count[batch];
+    if (first < 0 || count < 0 || first > layer->vf_n - count || count % 3 != 0) return 3;
+    unsigned passes = 0;
+    for (int v = first; v < first + count && passes != 3; v += 3) {
+        const float *attrs = layer->tic + (size_t)v * 4;
+        int pit = (int)layer->vf[(size_t)v * FLOATS_PER_VERTEX + 12] / 65536;
+        if ((pit >= 144 && pit < 160) || pit >= 200) pit = 0;
+        const int poly = !pit && attrs[3] < 0.5f ? (int)(attrs[0] + 0.5f) - 1 : -1;
+        if (poly >= layer->dl_pn) return 3;
+        if (poly >= 0 && layer->drank[poly] > 2.5f) continue;
+        const int pit_index = pit > GLR_PIT_MAX ? GLR_PIT_MAX - 1 : pit - 1;
+        const float record = poly >= 0 ? layer->drank[layer->dl_pn + poly] :
+                             pit > 0 ? layer->drank[2 * layer->dl_pn + pit_index] : -1.0f;
+        passes |= (int)record != -1 ? 1u : 2u;
+    }
+    return passes;
+}
+
 void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
 {
     float proj[16], view[16], mvp[16], eye[3], L[3], ll, dist;
@@ -2788,12 +2812,14 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
          * build fills on the CPU: one pass */
         const int keep = r->prog;
         const int two = L->dl_up && glr_dos_split(r);
+        unsigned passes[GLR_SLOTS + 1];
         int pass;
+        if (two) for (s = 0; s <= GLR_SLOTS; s++) passes[s] = dos_batch_passes(L, s);
         for (pass = two ? 1 : 0; pass <= (two ? 2 : 0); pass++) {
             r->D.u_clip_pass = pass;
             r->prog = pass == 1 ? RB_PROG_WORLD_DOS : keep;
             for (s = 0; s <= GLR_SLOTS; s++) {
-                if (batch_count[s] <= 0) continue;
+                if (batch_count[s] <= 0 || (two && !(passes[s] & (unsigned)pass))) continue;
                 if (s < GLR_SLOTS) {
                     glr_bind(r->tex[s], minf, magf);
                     U2(r->D.u_texsize, (float)r->tex_w[s], (float)r->tex_h[s]);
