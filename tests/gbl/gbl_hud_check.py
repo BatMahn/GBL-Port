@@ -435,6 +435,19 @@ def main():
 
     ti = os.path.join(GAME, 'titanium', 'MW2.PRJ')
     if os.path.isfile(ti):
+        log = run(inst, {
+            'MW2_EDITION': 'titanium', 'MW2_TEST_TARGET': '2', 'MW2_TEST_PASSIVE': '1',
+            'MW2_HOLD': '2.1-3.3:ctrl+left', 'MW2_STATE_DUMP': '/0.05',
+            'MW2_AUTOPILOT': '3.4,0,-999,0,%s,1' % os.path.join(work, 'titanium-target.ppm'),
+        }, titanium=ti)
+        states = [dict(re.findall(r'\b(\w+)=([^ ]+)', line))
+                  for line in log.splitlines() if line.startswith('STATE ')]
+        front = [frame for frame in states if 1.9 <= float(frame['t']) < 2.1]
+        left = [frame for frame in states if 3.05 <= float(frame['t']) < 3.28]
+        check('Titanium target marker follows the camera off-screen',
+              front and all(f['bracket'] == '1' for f in front) and
+              left and all(f['tgt'] == '2' and f['bracket'] == '4' for f in left))
+
         shot = os.path.join(work, 'enhancement.ppm')
         cfg = os.path.join(work, 'enhancement.cfg')
         with open(cfg, 'w', encoding='utf-8') as f:

@@ -9292,11 +9292,11 @@ int main(int argc, char **argv)
             const combat_unit *pu = &g_sim.player_unit;
             float head = g_pl.heading + g_pl.twist, ppd, centre;
             int q, tgt = g_tgt_sel, l;
-            float yaw = head * 3.14159265f / 180.0f, pit = v.look_pitch * 3.14159265f / 180.0f;
-            float fx = sinf(yaw) * cosf(pit), fy = sinf(pit), fz = cosf(yaw) * cosf(pit), rx = cosf(yaw), rz = -sinf(yaw);
-            float ux = -sinf(pit) * sinf(yaw), uy = cosf(pit), uz = -sinf(pit) * cosf(yaw);
-            g_wire_r[0] = rx; g_wire_r[1] = rz; g_wire_f[0] = sinf(yaw); g_wire_f[1] = cosf(yaw);
-            float th = tanf(v.vfov * 0.5f * 3.14159265f / 180.0f), aspect = (float)w / (float)(h > 0 ? h : 1);
+            const float torso_yaw = head * 3.14159265f / 180.0f;
+            const float pit = v.look_pitch * 3.14159265f / 180.0f;
+            g_wire_f[0] = sinf(torso_yaw); g_wire_f[1] = cosf(torso_yaw);
+            g_wire_r[0] = g_wire_f[1]; g_wire_r[1] = -g_wire_f[0];
+            const float th = tanf(v.vfov * 0.5f * 3.14159265f / 180.0f);
             /* not up (controller state 1 starting / 3 shut down, engine 0x1001e340): only the start-up (+0x78) / shutdown
              * (+0x80) callbacks draw - the radar, target display and viewport windows growing / shrinking, and in
              * start-up the weapon names (see pow_update); the reticle, compass, altitude tape, bars, ammunition and
@@ -9561,11 +9561,26 @@ int main(int argc, char **argv)
                 if (have && g_tex_kind == 3 && dos_hud_mark(r, w, h, wp, isnav, isthing, side, isthing ? thr : g_sim.radius ? g_sim.radius[tgt] : 545.0f)) {
                     /* the DOS look: MW2.EXE's integers (dos_hud_mark) */
                 } else if (have) {
-                    float tx = wp[0] - v.eye[0], ty = wp[1] - v.eye[1], tz = wp[2] - v.eye[2];
-                    float zf = tx * fx + ty * fy + tz * fz, xr = tx * rx + tz * rz, yu = tx * ux + ty * uy + tz * uz;
-                    float sx = (float)h * 4.0f / 3.0f, kx = 320.0f * (float)w / sx;   /* 640-unit x per unit of nx */
-                    float az = fabsf(zf) > 1.0f ? fabsf(zf) : 1.0f;
-                    float nx = xr / az / (th * aspect), ny = yu / az / th;
+                    const float dx = wp[0] - v.eye[0], dy = wp[1] - v.eye[1], dz = wp[2] - v.eye[2];
+                    const float yaw = v.look_yaw * 3.14159265f / 180.0f;
+                    const float along = dx * sinf(yaw) + dz * cosf(yaw);
+                    float zf = along * cosf(pit) + dy * sinf(pit);
+                    float xr = dx * cosf(yaw) - dz * sinf(yaw);
+                    float yu = dy * cosf(pit) - along * sinf(pit);
+                    if (v.look_roll != 0.0f) {
+                        int64_t rows[3][3];
+                        glr_dos_cam_rows(v.look_yaw, v.look_pitch, v.look_roll, rows);
+                        const float delta[3] = {dx, dy, dz};
+                        float point[3] = {0};
+                        for (int row = 0; row < 3; row++)
+                            for (int axis = 0; axis < 3; axis++)
+                                point[row] += (float)rows[row][axis] * delta[axis] / 536870912.0f;
+                        xr = point[0]; yu = point[1]; zf = point[2];
+                    }
+                    const float sx = (float)h * 4.0f / 3.0f, kx = 320.0f * (float)w / sx;
+                    const float aspect = (float)w / (float)h;
+                    const float az = fmaxf(fabsf(zf), 1.0f);
+                    const float nx = xr / az / (th * aspect), ny = yu / az / th;
                     float vx = 320.0f + nx * kx, vy = 240.0f - ny * 240.0f;
                     if (zf > 1.0f && vx > 320.0f - kx && vx < 320.0f + kx && vy > 0 && vy < 480) {   /* the whole view, not just its 4:3 middle */
                         g_bracket = isnav ? 3 : isthing ? 2 : 1;
