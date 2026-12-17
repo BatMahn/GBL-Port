@@ -115,14 +115,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install MinGW-w64 and SDL3 (MinGW development package)
+      - name: Build SDL3 for Windows in Release mode
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 binutils zip pkg-config
-          curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-mingw.tar.gz
-          echo "049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf  sdl3.tar.gz" | sha256sum --check --strict
+          sudo apt-get install -y mingw-w64 binutils cmake ninja-build zip pkg-config spirv-tools
+          curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz
+          echo "9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3  sdl3.tar.gz" | sha256sum --check --strict
           tar xzf sdl3.tar.gz
-          SDL=$PWD/SDL3-${SDL3_VERSION}/x86_64-w64-mingw32
+          python3 scripts/strip_shader_debug.py SDL3-${SDL3_VERSION}/src/render/gpu/shaders/*.spv.h SDL3-${SDL3_VERSION}/src/render/vulkan/VULKAN_*Shader*.h
+          SDL=$PWD/sdl3-windows
+          cmake -S SDL3-${SDL3_VERSION} -B sdl3-win-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL" \
+            -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--build-id=none,-s \
+            -DSDL_ASSERTIONS=disabled -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_STATIC=OFF -DSDL_SHARED=ON
+          cmake --build sdl3-win-build
+          cmake --install sdl3-win-build
           echo "SDL=$SDL" >> $GITHUB_ENV
 
       - name: Build
@@ -134,10 +143,11 @@ jobs:
           cp gbl.exe $SDL/bin/SDL3.dll dist/GBL-Port/
           x86_64-w64-mingw32-strip --strip-all dist/GBL-Port/SDL3.dll
           sh scripts/check_release_binary.sh dist/GBL-Port/gbl.exe
-          python3 scripts/check_windows_release.py dist/GBL-Port/gbl.exe dist/GBL-Port/SDL3.dll
           cp -r assets dist/GBL-Port/
           cp README.md FOLDER_SETUP.md THIRD_PARTY.md dist/GBL-Port/
-          cd dist && zip -r GBL-Port-${{ github.ref_name }}-windows-x64.zip GBL-Port
+          package=GBL-Port-${{ github.ref_name }}-windows-x64.zip
+          (cd dist && zip -r "$package" GBL-Port)
+          python3 scripts/check_windows_release.py "dist/$package"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1527,6 +1527,11 @@ int main(int argc, char **argv)
     g_fbig.len = shdb(&g_db, 29, &g_fbig.d);
     g_f26.len = shdb(&g_db, 26, &g_f26.d);
     g_f28.len = shdb(&g_db, 27, &g_f28.d);
+#if defined(_WIN32) && defined(MW2_RELEASE)
+    SDL_SetHintWithPriority(SDL_HINT_RENDER_DIRECT3D11_DEBUG, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_RENDER_VULKAN_DEBUG, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_RENDER_GPU_DEBUG, "0", SDL_HINT_OVERRIDE);
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) && !SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     g_sfx = sfx_create(NULL);
     if (!headless) {
