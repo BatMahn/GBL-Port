@@ -7643,6 +7643,7 @@ int main(int argc, char **argv)
                     /* inputs discarded; the torso servos (above) run on toward the cleared demands - twist and pitch back
                      * to 0 at the player's T = 0.2 s (0x1003b7e0) - and nothing else moves them */
                     g_throttle = 0;
+                    g_reverse = 0;   /* GBL 0x284af clears reverse even if it was selected before shutdown. */
                     g_pl.twist = g_twist_srv; g_pitch = g_pitch_srv;
                 }
                 /* GBL 0x26dbc and 0x278e1 advance the leg servo and yaw

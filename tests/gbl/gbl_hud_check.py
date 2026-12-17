@@ -128,8 +128,9 @@ def main():
     # SACH DOS replay: keyboard enhancement waits through startup, the Systems menu
     # can set it early, and each vision mode can be switched off independently.
     out = run(inst, {
-        'MW2_AUTOPILOT': '11.5,0,0,0,%s,1' % os.path.join(work, 'vision.ppm'),
-        'MW2_KEYS': '0.7:quote,0.8:n,0.9:backslash,1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,9:w,9.5:l,10:w,10.5:quote,10.7:backslash',
+        'MW2_AUTOPILOT': '11.5,-9,0,0,%s,1' % os.path.join(work, 'vision.ppm'),
+        'MW2_KEYS': ('0.6:backspace,0.7:quote,0.8:n,0.9:backslash,1:w,2:l,3:w,4:u,4.5:2,5:1,5.5:esc,'
+                     '9:w,9.5:l,10:w,10.5:quote,10.7:backslash,11.1:6'),
         'MW2_GROUPS': '2:1',
         'MW2_STATE_DUMP': '/0.05', 'MW2_TEST_FPS': '20', 'MW2_TEST_SPARSE': '1',
     }, scene='SACHSCN1', startup=True)
@@ -150,6 +151,8 @@ def main():
                     for t in (0.5, 1.3, 10.4, 10.6, 10.8)]
     check('Weapon group controls wait for the reactor to come online',
           group_states == [('0', '0'), ('0', '0'), ('0', '0'), ('1', '0'), ('1', '1')], str(group_states))
+    check('Player discards the reverse input during startup',
+          bool(states) and float(states[-1].get('throttle', '0')) > 0)
 
     wire = os.path.join(work, 'wire.ppm')
     camera = os.path.join(work, 'camera.ppm')
@@ -483,6 +486,18 @@ def main():
     red = run(inst, {'MW2_TEST_WATCH': '0.1:7', 'MW2_STATE_DUMP': '/0.1', 'MW2_TEST_SPARSE': '1'}, scene='RED_SCN1')
     turret = [int(y) for y in re.findall(r'\ba_index=7 a_centre_y=(-?\d+)', red)]
     check("Red's dropship turret retains its signed vertical offset", bool(turret) and set(turret) == {-2500}, str(turret))
+
+    # Start south of the first enemy and force a reverse manoeuvre while it powers up.
+    # The offline controller clears reverse. The old port backed away after startup.
+    ambush = run(inst, {
+        'MW2_AUTOPILOT': '9.45,0,-999,0,%s,1' % os.path.join(work, 'startup-reverse.ppm'),
+        'MW2_KILL_ACTOR': '0', 'MW2_TEST_STANDOFF': '5500', 'MW2_TEST_MAN': '0.35:0:8',
+        'MW2_TEST_WATCH': '0.1:0', 'MW2_STATE_DUMP': '/0.05',
+        'MW2_TEST_SPARSE': '1', 'MW2_TEST_FPS': '30',
+    }, startup=True)
+    enemy_z = re.findall(r'\ba_index=0 .*?\ba_z=(-?\d+)', ambush)
+    check('AI discards the reverse input during startup', bool(enemy_z) and int(enemy_z[-1]) < int(enemy_z[0]),
+          'first/last enemy z %s' % (enemy_z[:1] + enemy_z[-1:]))
 
     # A custom PROV launch with no NPCs must still advance and draw the cockpit.
     prov = next((p for p in (os.path.join(src, 'PROVSCN1.BWD'),

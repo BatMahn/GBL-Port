@@ -3281,6 +3281,7 @@ void msim_step(msim *s, int32_t dt_ms)
         if (s->units[i].offline || !unit_up(s, i, m)) {
             /* 0x28436 clears the leg servo demand and keeps the AI's raw turn input. */
             m->throttle = 0; m->wants_fire = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; m->jet_side = 0;
+            m->reverse = 0;   /* GBL 0x284af clears the controller's reverse input while offline. */
             m->twist_demand = 0; m->pitch_demand = 0;
         }
         if (s->avoid_next && s->avoid_side && s->avoid_len && !m->rule_fired && m->state != AI_ATTACK) {
