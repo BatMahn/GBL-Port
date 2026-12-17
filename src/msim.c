@@ -3893,6 +3893,13 @@ static void aim_point(const float eye[3], const float direction[3], int32_t rang
         point[axis] = (float)(lrintf(eye[axis]) + projectile_mul_round((int32_t)(direction[axis] * 65536.0f), range));
 }
 
+void msim_player_aim_point(const msim *s, float point[3])
+{
+    float direction[3];
+    aim_direction(s->player_aim_yaw, s->player_aim_pitch, direction);
+    aim_point(s->player_eye, direction, s->player_conv > 0 ? (int32_t)s->player_conv : 50000, point);
+}
+
 float msim_eye_yaw(const mech3d *mech)
 {
     if (mech->eye_dos_xz[0] || mech->eye_dos_xz[1])

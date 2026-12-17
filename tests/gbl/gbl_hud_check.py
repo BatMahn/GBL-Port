@@ -402,6 +402,37 @@ def main():
     else:
         check('target camera screenshot', False, out[-1000:])
 
+    forward, partway, sideways = (os.path.join(work, name + '.ppm')
+                                  for name in ('aim-forward', 'aim-partway', 'aim-sideways'))
+    # Wait for the mission fade so the reticle uses its normal palette.
+    reticle_log = with_star('timbrwlf', 'tbr00std', 38, 105, {
+        'MW2_HOLD': '2.1-3.2:ctrl+left', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_SPARSE': '1',
+        'MW2_AUTOPILOT': '3.3,0,-999,0,%s,1' % os.path.join(inst, 'final.ppm'),
+        'MW2_SHOT': '2:%s,2.33:%s,3.15:%s' % (forward, partway, sideways),
+    })
+    if all(os.path.isfile(path) for path in (forward, partway, sideways)):
+        def aim_pixels(path):
+            with open(path, 'rb') as f:
+                f.readline()
+                width, _ = map(int, f.readline().split())
+                f.readline()
+                rgb = f.read()
+            points = []
+            for y in range(219, 260):
+                for x in range(250, width - 15):
+                    at = 3 * (y * width + x)
+                    r, g, b = rgb[at:at + 3]
+                    if g > 160 and r < 20 and b < 20:
+                        points.append(x)
+            return points
+        centre, panned, offscreen = (aim_pixels(path) for path in (forward, partway, sideways))
+        check('Cockpit reticle follows the aim point when looking sideways',
+              centre and 315 <= sum(centre) / len(centre) <= 325 and
+              panned and sum(panned) / len(panned) > 345 and not offscreen,
+              str([(len(p), round(sum(p) / len(p), 1) if p else None) for p in (centre, panned, offscreen)]))
+    else:
+        check('Cockpit reticle captures', False, reticle_log[-1000:])
+
     ti = os.path.join(GAME, 'titanium', 'MW2.PRJ')
     if os.path.isfile(ti):
         shot = os.path.join(work, 'enhancement.ppm')

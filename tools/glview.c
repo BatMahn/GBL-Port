@@ -6532,25 +6532,46 @@ static int dos_radar_inside(int W, int H, int x, int y, int sw, int sh)
     const int64_t dx = x - (W >> 1), dy = ((int64_t)(y - (H >> 1)) * 65536) / asp, r = W / 2 - 1;
     return dx * dx + dy * dy <= r * r;
 }
-/* MW2.EXE 0x145a0 -> 0x147c0: an out-of-range target's rim point - the angle of the point from the centre (0x3a9e5 of
- * ((hh - y) << 16 / aspect, hw - x)) to the rim as the cone's ends; straight up / down (dx 0 or past 16 bits) y = hh -+
- * the radius, x = hw (a point to the right that steep: 0, 0) */
+/* GBL 0x148d0: window-relative point on the radar ellipse. */
+static void dos_radar_rim(int W, int H, int32_t aspect, int flags, int32_t angle, int *ox, int *oy)
+{
+    const int hw = W >> 1, hh = H >> 1;
+    const int rx = hw - 2, ry = fx16_round((int64_t)(hw - 1) * aspect) - 1;
+    if (flags < 4) {
+        *ox = hw - (fx16_round((int64_t)rx * glr_dos_cos(angle)) >> 13);
+        *oy = hh - (fx16_round((int64_t)ry * glr_dos_sin(angle)) >> 13);
+    } else if (flags == 5) {
+        *ox = hw; *oy = hh + ry;
+    } else if (flags == 7) {
+        *ox = hw; *oy = hh - ry;
+    } else {
+        *ox = 0; *oy = 0;
+    }
+}
+
+/* GBL 0x145a0: an out-of-range target's edge marker. */
 static void dos_radar_edge(int W, int H, int x, int y, int sw, int sh, int *ox, int *oy)
 {
-    const int32_t asp = (int32_t)(((int64_t)sh * 65536 * 0x15555) / ((int64_t)sw * 65536));
-    const int hw = W >> 1, hh = H >> 1, r = W / 2, dx = hw - x, dy = hh - y;
-    const int fl = (dx >= 0 ? 1 : 0) | (dy >= 0 ? 2 : 0) | ((dx == 0 || dy / dx > 0x7fff || dy / dx < -0x8000) ? 4 : 0);
-    const int32_t th = glr_dos_atan2((int32_t)(((int64_t)dy * 65536) / asp), dx);
-#define R16(v) ((int32_t)(((int64_t)(v) >> 16) + (((int64_t)(v) >> 15) & 1)))
-    const int32_t i1 = R16((int64_t)(r - 1) * asp) - 1;
-    *ox = x; *oy = y;
-    if (fl < 4) {
-        *ox = hw - (R16((int64_t)(r - 2) * glr_dos_cos(th)) >> 13);
-        *oy = hh - (R16((int64_t)i1 * glr_dos_sin(th)) >> 13);
-    } else if (fl == 5) { *ox = hw; *oy = hh + i1; }
-    else if (fl == 7) { *ox = hw; *oy = hh - i1; }
-    else { *ox = 0; *oy = 0; }
-#undef R16
+    const int32_t aspect = (int32_t)(((int64_t)sh * 0x15555) / sw);
+    const int dx = (W >> 1) - x, dy = (H >> 1) - y;
+    const int flags = (dx >= 0 ? 1 : 0) | (dy >= 0 ? 2 : 0) |
+        (dx == 0 || dy / dx > 0x7fff || dy / dx < -0x8000 ? 4 : 0);
+    const int32_t angle = glr_dos_atan2((int32_t)(((int64_t)dy * 65536) / aspect), dx);
+    dos_radar_rim(W, H, aspect, flags, angle, ox, oy);
+}
+
+/* GBL 0x14780 scales the direction by the pixel aspect before projecting
+ * it onto the ellipse. The view cone uses this path at both radar sizes. */
+static void dos_radar_arm(int W, int H, int32_t aspect, int32_t angle, int *ox, int *oy)
+{
+    const int32_t turn = 360 * 65536;
+    angle = ((angle % turn) + turn) % turn;
+    const int32_t cs = glr_dos_cos(angle) >> 13;
+    const int32_t sn = fx16_round((int64_t)(glr_dos_sin(angle) >> 13) * aspect);
+    const int flags = (angle >= 90 * 65536 && angle <= 270 * 65536 ? 1 : 0) |
+        (angle <= 180 * 65536 ? 2 : 0) |
+        (cs == 0 || sn / cs > 0x7fff || sn / cs < -0x8000 ? 4 : 0);
+    dos_radar_rim(W, H, aspect, flags, glr_dos_atan2(sn, -cs), ox, oy);
 }
 
 /* MW2.EXE 0x14020 -> 0x14240: an off-view point clipped to the screen window (0, 0)-(W - 1, H - 1) (DAT_000a46a8) along
@@ -9451,35 +9472,48 @@ int main(int argc, char **argv)
                 /* the satellite map: entering mode 4 saves and clears DAT_000a6700 / 6704 (GBL 0x116d0 case 4; restored
                  * leaving it) - the reticle (0x296e0) and the target bracket / nav marker (0x297f0) are not drawn */
                 if (g_satmap) { static const hud_sprite no_reticle2; rs = &no_reticle2; }
-                /* the aim point (0x29be0: a point ahead on the torso's line, 0x545e0 / 0x54560 / 0x1dcf0) is at the full tilt,
-                 * the view at half of it (0x3a060 / 0x26d05): the reticle sits that much above (below) the centre -
-                 * DOSBox JESSSCN1, Down held: 296 px up at 1024 x 768. In the DOS look through the frame's integers
-                 * (0x3fdd0 = glr_dos_project), the aim and the view's axis both; else the view's float projection */
-                float aim_dx = 0.0f, aim_dy = 0.0f;   /* HUD units (640 x 480) */
-                if (g_camode == 0 && fabsf(g_pitch - v.look_pitch) > 1e-3f) {
-                    float ap = g_pitch * 3.14159265f / 180.0f, d[3] = {sinf(yaw) * cosf(ap), sinf(ap), cosf(yaw) * cosf(ap)};
-                    float az = d[0] * fx + d[1] * fy + d[2] * fz, ay = d[0] * ux + d[1] * uy + d[2] * uz;
-                    int done = 0;
-                    if (g_tex_kind == 3) {
-                        const float pa[3] = {v.eye[0] + d[0] * 1.0e6f, v.eye[1] + d[1] * 1.0e6f, -(v.eye[2] + d[2] * 1.0e6f)};
-                        const float pc[3] = {v.eye[0] + fx * 1.0e6f, v.eye[1] + fy * 1.0e6f, -(v.eye[2] + fz * 1.0e6f)};
-                        int sxa, sya, sxc, syc;
-                        if (glr_dos_project(r, pa, &sxa, &sya, NULL) >= 0 && glr_dos_project(r, pc, &sxc, &syc, NULL) >= 0) {
-                            aim_dx = (float)(sxa - sxc) * hud_px_x(g_hud, 1.0f); aim_dy = (float)(sya - syc) * hud_px_y(g_hud, 1.0f);
-                            done = 1;
+                if (rs->tex) {
+                    /* GBL 0x29be0 projects the weapon convergence point and draws only
+                     * when it is in the view. Looking around moves the camera away from the aim. */
+                    const float px = hud_px_x(g_hud, 1.0f), py = hud_px_y(g_hud, 1.0f);
+                    const int vw = (int)lrintf(640.0f / px), vh = (int)lrintf(480.0f / py);
+                    float sx = (float)(vw / 2) * px, sy = (float)(vh - 1 - vh / 2) * py;
+                    int visible = 1, projected = 0;
+                    if (g_tex_kind == 3 && g_sim.player_eye_ok) {
+                        float point[3];
+                        int tx, ty;
+                        msim_player_aim_point(&g_sim, point);
+                        point[2] = -point[2];
+                        const int in_view = glr_dos_project(r, point, &tx, &ty, NULL);
+                        if (in_view >= 0) {
+                            const float offset = ((float)w - (float)vw) * 0.5f;
+                            const float scale_x = g_render_w == 320 && g_lr_fbo[0] ? (float)w / (float)g_lr_w : 1.0f;
+                            const float scale_y = g_render_w == 320 && g_lr_fbo[0] ? (float)h / (float)g_lr_h : 1.0f;
+                            sx = ((float)tx * scale_x - offset) * px;
+                            sy = (float)ty * scale_y * py;
+                            projected = 1;
+                            visible = in_view;
                         }
                     }
-                    if (!done && az > 1e-3f) aim_dy = -(ay / az / th) * 240.0f;
-                }
-                {   /* at the aim point's projection (DOS 0x29860 -> 0x3f320, 3Dfx 0x10022c40 -> 0x1002f9f0; GBL MW2.EXE the
-                     * same code, 0x29be0 -> 0x3fdd0): x = centre + q, y = (y1 - y0) - centre - q with the view's centre
-                     * (y0 + y1 + 1) >> 1 (DOS 0x3ef30) - one row above the middle: 640 x 480 (320, 239), 1024 x 768 (512,
-                     * 383) (DOSBox: the reticle 1 px higher than the port's (320, 240) at both) */
-                    const float ux = hud_px_x(g_hud, 1.0f), uy = hud_px_y(g_hud, 1.0f);
-                    const int W1 = (int)lrintf(640.0f / ux) - 1, H1 = (int)lrintf(480.0f / uy) - 1;
-                    const float rx = (float)((W1 + 1) >> 1) * ux, ry = (float)(H1 - ((H1 + 1) >> 1)) * uy;
-                    if (dos) hud_draw_f(g_hud, rs, rx + aim_dx, ry + aim_dy, -1.0f);
-                    else hud_draw(g_hud, rs, rx + aim_dx, ry + aim_dy, NULL);
+                    if (!projected) {
+                        const float ap = g_pitch * 3.14159265f / 180.0f;
+                        const float dyaw = (head - v.look_yaw) * 3.14159265f / 180.0f;
+                        const float along = cosf(ap) * cosf(dyaw);
+                        const float z = along * cosf(pit) + sinf(ap) * sinf(pit);
+                        if (z > 0.0f) {
+                            const float x = cosf(ap) * sinf(dyaw);
+                            const float y = sinf(ap) * cosf(pit) - along * sinf(pit);
+                            const float k = 240.0f / (z * th);
+                            sx += x * k;
+                            sy -= y * k;
+                            const float hw = (float)w * px * 0.5f;
+                            visible = sx >= 320.0f - hw && sx < 320.0f + hw && sy >= 0.0f && sy < 480.0f;
+                        } else visible = 0;
+                    }
+                    if (visible) {
+                        if (dos) hud_draw_f(g_hud, rs, sx, sy, -1.0f);
+                        else hud_draw(g_hud, rs, sx, sy, NULL);
+                    }
                 }
             }
             /* target bracket (engine dispatcher 0x10022830): a mech (0x10022cc0) gets four corner pieces TGTGP1-4 (+E enemy,
@@ -9612,12 +9646,21 @@ int main(int argc, char **argv)
                     HUD_SIDE(0);
                 }
                 if (!pxr && !g_satmap) hud_circle(g_hud, cx, cy, rad, 1.5f, yellow);   /* (pxr: the circle and label after the blips) */
-                if (pxr) {   /* use the same centre and radii as the visible radar ring */
-                    const int ry = v.dos_vga ? fx16_round((int64_t)rr * 0xd555) : rr;
+                if (pxr && g_tex_kind == 3) {
+                    const int32_t aspect = (int32_t)(((int64_t)radar_h * 0x15555) / radar_w);
+                    const int32_t bearing = (int32_t)lrintf(g_pl.twist * 65536.0f);
+                    const int32_t half = glr_dos_atan2(0x10000, (int32_t)lrintf(g_zoom * 65536.0f));
+                    for (int side = -1; side <= 1; side += 2) {
+                        int x, y;
+                        dos_radar_arm(rw.x1 - rw.x0 + 1, rw.y1 - rw.y0 + 1, aspect,
+                                      90 * 65536 - bearing + side * half, &x, &y);
+                        px_line(&rw, rcx, rcy, rw.x0 + x, rw.y0 + y, HP(1));
+                    }
+                } else if (pxr) {
                     for (int side = -1; side <= 1; side += 2) {
                         const float angle = tw + cone * (float)side;
                         const int ex = (int)lrintf((float)rr * sinf(angle));
-                        const int ey = (int)lrintf((float)ry * cosf(angle));
+                        const int ey = (int)lrintf((float)rr * cosf(angle));
                         px_line(&rw, rcx, rcy, rcx + ex, rcy - ey, HP(1));
                     }
                 } else if (!g_satmap) {   /* the view cone's sides end at the circle (DOS / PowerVR footage); the satellite
