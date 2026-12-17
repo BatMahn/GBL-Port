@@ -75,6 +75,7 @@ static const char *gpath(const char *name)
 {
     static char out[4][1100];
     static int k;
+    if (g_cfg.models[0] && !strcasecmp(name, "MW2.PRJ")) return g_cfg.models;
     char *o = out[k = (k + 1) & 3];
     if (dp_resolve(name, o, sizeof out[0]) != 0) snprintf(o, sizeof out[0], "%s/%s", g_dir, name);
     return o;

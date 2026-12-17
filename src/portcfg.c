@@ -21,6 +21,7 @@ void portcfg_defaults(portcfg *c)
 
 static int exists(const char *p) { struct stat st; return p && p[0] && stat(p, &st) == 0; }
 static int is_dir(const char *p) { struct stat st; return p && p[0] && stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int is_file(const char *p) { struct stat st; return p && p[0] && stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 static void mkdirs(const char *path)
 {
     char tmp[PORTCFG_PATH], *q;
@@ -202,11 +203,9 @@ int portcfg_is_game_dir(const char *dir)
     /* An empty install directory is valid when the disc supplies the data.
      * Reject unrelated folders with equally named subdirectories. */
     for (size_t i = 0; i < sizeof required / sizeof *required; i++) {
-        struct stat st;
         int found = 0;
         for (size_t k = 0; k < sizeof roots / sizeof *roots && !found; k++)
-            found = roots[k][0] && find_ci(roots[k], required[i], path, sizeof path) &&
-                    stat(path, &st) == 0 && S_ISREG(st.st_mode);
+            found = roots[k][0] && find_ci(roots[k], required[i], path, sizeof path) && is_file(path);
         if (!found) return 0;
     }
     return 1;
@@ -304,7 +303,10 @@ int portcfg_edition(const portcfg *c, int ed, char *models, char *textures, char
     char a[PORTCFG_PATH * 2], b[PORTCFG_PATH * 2], t[PORTCFG_PATH];
     cp(models, c->models); cp(textures, c->textures); cp(kind, "dos"); cp(sky, ""); cp(fog, "");
     if (ed != PORTCFG_ED_ENHANCED && ed != PORTCFG_ED_DOS) return -1;
-    if (!find_ci(c->install, "MW2.PRJ", a, sizeof a)) {   /* the DOS archive (the install's, else the disc's) */
+    if (c->models[0]) {
+        if (!is_file(c->models)) return -1;
+        cp(a, c->models);
+    } else if (!find_ci(c->install, "MW2.PRJ", a, sizeof a)) {   /* the DOS archive (the install's, else the disc's) */
         dir_ci(c->cd, app_cddata, b, sizeof b);
         if (!c->cd[0] || (!find_ci(b, "MW2.PRJ", a, sizeof a) && !find_ci(c->cd, "MW2.PRJ", a, sizeof a))) return -1;
     }

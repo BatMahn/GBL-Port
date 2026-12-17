@@ -62,10 +62,12 @@ int main(int argc, char **argv)
         strcpy(cfg.install, "/saves/GBL");
         strcpy(cfg.cd, "/media/discs/GBL.iso");
         strcpy(cfg.music, "/media/music/GBL");
+        strcpy(cfg.models, "/games/GBL-stock.prj");
         strcpy(cfg.titanium, "/games/GBL-Titanium");
         CHECK(portcfg_save(NULL, &cfg) == 0 && portcfg_load(NULL, &cfg) == 0 &&
               strcmp(cfg.game, "/games/GBL-game") == 0 && strcmp(cfg.install, "/saves/GBL") == 0 &&
               strcmp(cfg.cd, "/media/discs/GBL.iso") == 0 && strcmp(cfg.music, "/media/music/GBL") == 0 &&
+              strcmp(cfg.models, "/games/GBL-stock.prj") == 0 &&
               strcmp(cfg.titanium, "/games/GBL-Titanium") == 0, "explicit paths survive saving a game folder");
         unsetenv("MW2_CONFIG");
     }
@@ -121,6 +123,18 @@ int main(int argc, char **argv)
     fixture_file(base, "plain-dos-install/MW2.PRJ");
     snprintf(b, sizeof b, "%s/plain-dos-install", base);
     CHECK(portcfg_is_game_dir(b), "an installed DOS game needs no separate CD directory");
+    {
+        portcfg cfg;
+        char models[PORTCFG_PATH], textures[PORTCFG_PATH], kind[PORTCFG_PATH];
+        char sky[PORTCFG_PATH], fog[PORTCFG_PATH];
+        portcfg_defaults(&cfg);
+        snprintf(cfg.install, sizeof cfg.install, "%s", b);
+        fixture_file(base, "GBL-custom.prj");
+        snprintf(cfg.models, sizeof cfg.models, "%s/GBL-custom.prj", base);
+        CHECK(portcfg_edition(&cfg, PORTCFG_ED_DOS, models, textures, kind, sky, fog) == 0 &&
+              strcmp(models, cfg.models) == 0 && strcmp(textures, cfg.models) == 0,
+              "the DOS look uses the configured archive before the install's archive");
+    }
 
     if (argc <= 1) { char cmd[600]; if (chdir("/") == 0) { snprintf(cmd, sizeof cmd, "rm -rf '%s'", base); if (system(cmd) != 0) printf("(could not remove %s)\n", base); } }
     printf("test_gamefolder: %s\n", fails ? "FAILED" : "ok");
