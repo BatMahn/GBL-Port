@@ -5475,7 +5475,7 @@ static terrain_t *terrain_build(const mech3d *w, const int *seq, int nseq)
  * engine's normal (the stored one negated, 0x10042140; the winding normal negated when there is none) and its first
  * vertex. */
 typedef struct cpoly {
-    float v[WTB_MAX_POLY_VERTS][3];
+    int32_t v[WTB_MAX_POLY_VERTS][3];   /* projected collision faces use whole centimetres */
     int n, poly;
     float nrm[3], mn[3], mx[3];
     int32_t dn[3];   /* DOS 2.29 normal */
@@ -5584,17 +5584,20 @@ static void dos_poly_normal(const int32_t (*V)[3], int n, int32_t out[3])
 static void cpoly_fill(cpoly_t *c, const mech3d_part *wp, const wtb_object *o, const wtb_poly *pg, const float nrm[3])
 {
     int j, a;
-    int32_t iv[WTB_MAX_POLY_VERTS][3];
     c->n = pg->n > WTB_MAX_POLY_VERTS ? WTB_MAX_POLY_VERTS : pg->n;
     for (a = 0; a < 3; a++) { c->mn[a] = 3.4e38f; c->mx[a] = -3.4e38f; c->nrm[a] = nrm[a]; }
     for (j = 0; j < c->n; j++) {
-        part_vertex(wp, &o->verts[pg->idx[j]], c->v[j]);
-        for (a = 0; a < 3; a++) { if (c->v[j][a] < c->mn[a]) c->mn[a] = c->v[j][a]; if (c->v[j][a] > c->mx[a]) c->mx[a] = c->v[j][a]; }
-        for (a = 0; a < 3; a++) iv[j][a] = (int32_t)lrintf(c->v[j][a]);
+        float vertex[3];
+        part_vertex(wp, &o->verts[pg->idx[j]], vertex);
+        for (a = 0; a < 3; a++) {
+            c->v[j][a] = (int32_t)lrintf(vertex[a]);
+            if (vertex[a] < c->mn[a]) c->mn[a] = vertex[a];
+            if (vertex[a] > c->mx[a]) c->mx[a] = vertex[a];
+        }
     }
     /* the DOS normal from the corners (the original's from the model's own vertices: the same for an unturned object -
      * ASSUMED the world corners for a turned one) */
-    dos_poly_normal((const int32_t (*)[3])iv, c->n, c->dn);
+    dos_poly_normal((const int32_t (*)[3])c->v, c->n, c->dn);
 }
 
 /* point in polygon on two axes (GBL MW2.EXE 0x1cc50 x / z, 0x1cfb0 y / z, 0x1ce00 x / y; the 3Dfx DLL's 0x10010a90 /
@@ -5604,10 +5607,10 @@ static void cpoly_fill(cpoly_t *c, const mech3d_part *wp, const wtb_object *o, c
  * already seen gives out, one on the other side gives in. A point ON an edge or a corner - the crossing at x, or on a
  * flat edge at y between its ends - is in. The port had the even-odd rule, which leaves a point on the outline out
  * (simdiff seg_poly: 80 of 2000 corner / edge hits) */
-static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y, int integer_grid)
+static int cpoly_in(const cpoly_t *p, int a, int b, int32_t x, int32_t y)
 {
     int k, bits = 0, left = 0, right = 0;
-    const float *Q;
+    const int32_t *Q;
     if (p->n < 3) return 0;
     for (k = p->n - 1; k >= 0 && bits != 0xf; k--) {
         bits |= x < p->v[k][a] ? 2 : 1;
@@ -5616,7 +5619,7 @@ static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y, int intege
     if (bits != 0xf) return 0;
     Q = p->v[0];
     for (k = p->n - 1; k >= 0; Q = p->v[k], k--) {
-        const float *P = p->v[k];
+        const int32_t *P = p->v[k];
         int side;   /* -1 left, 1 right */
         if (!((y <= P[b] || y <= Q[b]) && (P[b] <= y || Q[b] <= y))) continue;
         if (y == P[b] && P[b] == Q[b]) {
@@ -5628,18 +5631,12 @@ static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y, int intege
         if (P[a] < x && Q[a] < x) side = -1;
         else if (x < P[a] && x < Q[a]) side = 1;
         else {
-            double delta;
-            if (integer_grid) {
-                /* DOS multiplies before a signed integer divide. A float
-                 * quotient just below an integer can round up to a false hit. */
-                const int64_t dx = (int64_t)Q[a] - (int64_t)P[a];
-                const int64_t dy = (int64_t)Q[b] - (int64_t)P[b];
-                const int64_t from_p = (int64_t)y - (int64_t)P[b];
-                delta = (double)(dx * from_p / dy + (int64_t)P[a] - (int64_t)x);
-            } else {
-                float xi = truncf((Q[a] - P[a]) * (y - P[b]) / (Q[b] - P[b])) + P[a];
-                delta = xi - x;
-            }
+            /* DOS multiplies before a signed integer divide. A float
+             * quotient just below an integer can round up to a false hit. */
+            const int64_t dx = (int64_t)Q[a] - P[a];
+            const int64_t dy = (int64_t)Q[b] - P[b];
+            const int64_t from_p = (int64_t)y - P[b];
+            const int64_t delta = dx * from_p / dy + P[a] - x;
             if (delta == 0) return 1;
             side = delta < 0 ? -1 : 1;
         }
@@ -5988,7 +5985,7 @@ static int clist_near(const msim *s, float x0, float z0, float x1, float z1, int
 /* engine 0x1000cf80 on a type 5 object's quadtree: inside the root rectangle, the first polygon (in polygon order) of
  * the leaf with a normal y above 0 (the float's bits as an int > 0) that holds (x, z) gives the height on its plane through
  * its first vertex (0x1000fff0); none - a hole, or a point in the 1 cm seam between two children - gives 0 */
-static int qt_ground(const terrain_t *t, int ni, float x, float z, float *h, const float **nrm)
+static int qt_ground(const terrain_t *t, int ni, int32_t x, int32_t z, float *h, const float **nrm)
 {
     const qnode_t *q;
     int k;
@@ -6000,12 +5997,13 @@ static int qt_ground(const terrain_t *t, int ni, float x, float z, float *h, con
             const cpoly_t *p = &t->cp[t->qidx[q->p0 + k]];
             /* GBL MW2.EXE 0x1d900: the first leaf polygon whose DOS normal (0x38b30) points up (+0x18 > 0) holding the
              * point; its height 0x1c2e0 -> 0x3ae3a: corner 0's y - (nx (x - x0) + nz (z - z0)) / ny in whole cm (imul / idiv,
-             * truncated; the query point rounded - ASSUMED). The stored model normal (the 3D editions' faces) tilted some
+             * truncated). The stored model normal (the 3D editions' faces) tilted some
              * sloped floors off their corners - GUI1-4 / GUIN's start floor by 22 cm at the 'Mech (DOSBox: the view
              * higher by that) */
-            if (p->dn[1] > 0 && cpoly_in(p, 0, 2, x, z, 0)) {
-                int64_t q = (int64_t)p->dn[0] * (lrintf(x) - lrintf(p->v[0][0])) + (int64_t)p->dn[2] * (lrintf(z) - lrintf(p->v[0][2]));
-                *h = (float)(lrintf(p->v[0][1]) - (int32_t)(q / p->dn[1]));
+            if (p->dn[1] > 0 && cpoly_in(p, 0, 2, x, z)) {
+                int64_t q = (int64_t)p->dn[0] * ((int64_t)x - p->v[0][0]) +
+                            (int64_t)p->dn[2] * ((int64_t)z - p->v[0][2]);
+                *h = (float)((int64_t)p->v[0][1] - q / p->dn[1]);
                 *nrm = p->nrm;
                 return 1;
             }
@@ -6188,29 +6186,25 @@ static int eseg_poly(const cpoly_t *p, eseg_t *g, float n[3])
         const int64_t normal = p->dn[i];
         dot += (normal * dir[i] + (1 << 28)) >> 29;
         front += ((normal * start[i] + (1 << 28)) >> 29) -
-                 ((normal * lrintf(p->v[0][i]) + (1 << 28)) >> 29);
+                 ((normal * p->v[0][i] + (1 << 28)) >> 29);
     }
     if (dot >= 0 || front <= 0) return 0;
     const int64_t entry = -front * 65536 / dot;
     if (entry <= 0 || entry > length || entry > 32767) return 0;
-    float contact[3];
+    int32_t contact[3];
     for (int i = 0; i < 3; i++)
-        contact[i] = (float)(start[i] + ((entry * dir[i] + 32768) >> 16));
+        contact[i] = (int32_t)(start[i] + ((entry * dir[i] + 32768) >> 16));
     const int64_t ax = llabs(p->dn[0]), ay = llabs(p->dn[1]), az = llabs(p->dn[2]);
     const int drop = ay > ax && ay > az ? 1 : ax > az ? 0 : 2;
     const int a = drop == 0 ? 1 : 0;
     const int b = drop == 2 ? 1 : 2;
-    cpoly_t face = {.n = p->n};
-    for (int i = 0; i < p->n; i++) {
-        face.v[i][a] = roundf(p->v[i][a]);
-        face.v[i][b] = roundf(p->v[i][b]);
-    }
-    if (!cpoly_in(&face, a, b, contact[a], contact[b], 1)) return 0;
+    if (!cpoly_in(p, a, b, contact[a], contact[b])) return 0;
 
     if (walking) {
         for (int i = 0; i < 3; i++) n[i] = (float)(p->dn[i] >> 13) / 65536.0f;
     } else memcpy(n, p->nrm, sizeof p->nrm);
-    eseg_set(g, g->p, contact);
+    const float point[3] = {(float)contact[0], (float)contact[1], (float)contact[2]};
+    eseg_set(g, g->p, point);
     return 1;
 }
 
@@ -6988,7 +6982,8 @@ float msim_ground_n(const msim *s, float x, float z, float y, float *nout)
         float h, box[6], sph[4];
         if (c->type == 5) {
             const float *pn = NULL;
-            if ((s->world && s->world->parts[c->part].hidden) || !qt_ground(t, c->root, x, z, &h, &pn)) continue;
+            if ((s->world && s->world->parts[c->part].hidden) ||
+                !qt_ground(t, c->root, (int32_t)lrintf(x), (int32_t)lrintf(z), &h, &pn)) continue;
             if (pn) ny = pn;
         } else if (c->type == 0) {
             if (!cobj_now(s, c, box, sph) || x < box[0] || x > box[1] || z < box[4] || z > box[5]) continue;

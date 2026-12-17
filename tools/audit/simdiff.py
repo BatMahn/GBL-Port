@@ -605,6 +605,40 @@ def shot_terrain(rep, rnd, n):
                 rep.check(t == expected, f'moving={moving}, type={kind}, back={back}, shot={projectile}: DOS {expected}, port {t}')
 
 @test
+def ground_polygon(rep, rnd, n):
+    """GBL 0x1d900 probes terrain using the integer projected face boundary."""
+    e = gblemu.Emu()
+    check = lib('msim').shim_ground_polygon
+    node, geo, face, height = (e.alloc(size) for size in (0x30, 0x18 + 4 * 0x2c, 0x44, 4))
+    e.w32(node + 0x18, 1)
+    e.w32(node + 0x2c, face)
+    for i, bound in enumerate((-200000, 200000) * 3):
+        e.w32(node + 4 * i, bound)
+    e.w16(face + 2, 4)
+    e.w32(face + 4, 0x40)
+    for i in range(4):
+        e.w8(face + 0x40 + i, i)
+    for length in (8192, 16384, 32768):
+        for sign in (1, -1):
+            normal = (sign * -(1 << 22), 1 << 29, 1 << 23)
+            for i, value in enumerate(normal):
+                e.w32(face + 0x14 + 4 * i, value)
+            for dx, dz in ((0, 0), (23419, -9875), (-8193, 15553)):
+                vertices = [(dx + sign * x, 1200, dz + z) for x, z in
+                            [(-100, 0), (0, 0), (length + 1, length), (-100, length)]]
+                for i, vertex in enumerate(vertices):
+                    for axis, value in enumerate(vertex):
+                        e.w32(geo + 0x24 + i * 0x2c + axis * 4, value)
+                v = (ctypes.c_int32 * 12)(*(value for vertex in vertices for value in vertex))
+                nn = (ctypes.c_int32 * 3)(*normal)
+                for edge in (length - 1, length, length + 1):
+                    x, z = dx + sign * edge, dz + length - 1
+                    e.call(0x1d900, eax=node, edx=geo, ebx=x, ecx=1500, stack=(z, height))
+                    expected = e.rs32(height)
+                    actual = check(v, nn, x, z)
+                    rep.check(actual == expected, (length, sign, dx, dz, (x, z), expected, actual))
+
+@test
 def scenery_lod_contact(rep, rnd, n):
     """GBL 0x3d830 installs the authored mesh that the type 7 handler 0x1f310 uses."""
     e = gblemu.Emu()

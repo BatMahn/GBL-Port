@@ -582,7 +582,7 @@ int shim_seg_poly(const float *v, int n, const int32_t *nrm, const float *p0, co
     c.n = n;
     for (a = 0; a < 3; a++) { c.dn[a] = nrm[a]; c.nrm[a] = (float)nrm[a] / 536870912.0f; c.mn[a] = 3.4e38f; c.mx[a] = -3.4e38f; }
     for (j = 0; j < n; j++) for (a = 0; a < 3; a++) {
-        c.v[j][a] = v[j * 3 + a];
+        c.v[j][a] = (int32_t)lrintf(v[j * 3 + a]);
         if (c.v[j][a] < c.mn[a]) c.mn[a] = c.v[j][a];
         if (c.v[j][a] > c.mx[a]) c.mx[a] = c.v[j][a];
     }
@@ -591,6 +591,21 @@ int shim_seg_poly(const float *v, int n, const int32_t *nrm, const float *p0, co
     if (!eseg_poly(&c, &g, nn)) return 0;
     for (a = 0; a < 3; a++) out[a] = g.e[a];
     return 1;
+}
+
+int shim_ground_polygon(const int32_t *v, const int32_t *normal, int x, int z)
+{
+    cpoly_t face = {.n = 4};
+    for (int i = 0; i < 4; i++)
+        for (int axis = 0; axis < 3; axis++) face.v[i][axis] = v[i * 3 + axis];
+    memcpy(face.dn, normal, sizeof face.dn);
+    qnode_t node = {.r = {-200000, 200000, -200000, 200000, -200000, 200000}, .np = 1};
+    int index = 0;
+    const terrain_t terrain = {.qn = &node, .cp = &face, .qidx = &index};
+    const float *discarded;
+    float height = 0.0f;
+    qt_ground(&terrain, 0, x, z, &height, &discarded);
+    return (int)height;
 }
 
 /* A projectile crosses a type 5 platform at positive elevation after it moves up 500 cm. */
@@ -1438,7 +1453,7 @@ void shim_scenery_wall_contact(const int32_t start[2], const int32_t move[2],
                               const int32_t velocity[2], int32_t result[4])
 {
     /* The MAROSCN1 face crossed in the directional jet replay. */
-    const float wall_z = -29568;
+    enum { wall_z = -29568 };
     cpoly_t face = {.n = 4, .nrm = {0, 0, -1}, .dn = {0, 0, -65709 * 8192},
                     .v = {{30000, -1000, wall_z}, {45000, -1000, wall_z},
                           {45000, 2000, wall_z}, {30000, 2000, wall_z}}};
