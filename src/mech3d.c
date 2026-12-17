@@ -335,23 +335,42 @@ typedef struct {
     int32_t scale[3], rot[3];
 } wnode;
 
-/* world transform of node i: position and accumulated yaw */
-static int wpos(const wnode *n, int i, float out[3], float *yaw, int depth)
+static void dos_matmul(int32_t out[9], const int32_t a[9], const int32_t b[9]);
+
+/* Return 1 with the full matrix if any ancestor has pitch or roll. */
+static int wpos(const wnode *n, int i, float out[3], float *yaw, int32_t rotation[9], int depth)
 {
     float pp[3], py, c, s;
     if (i < 0 || i >= MAX_NODES * 4 || !n[i].present || depth > 64) return -1;
-    if (n[i].parent < 0 || n[i].parent == i || !n[n[i].parent].present) {
+    const int parent = n[i].parent;
+    const int tilted = n[i].rot[0] != 0 || n[i].rot[2] != 0;
+    if (parent < 0 || parent >= MAX_NODES * 4 || parent == i || !n[parent].present) {
         out[0] = (float)n[i].offset[0]; out[1] = (float)n[i].offset[1]; out[2] = (float)n[i].offset[2];
         *yaw = n[i].yaw;
-        return 0;
+        if (tilted) dos_rotation(n[i].rot[0], n[i].rot[1], n[i].rot[2], rotation);
+        return tilted;
     }
-    if (wpos(n, n[i].parent, pp, &py, depth + 1) != 0) return -1;
+    const int parent_tilted = wpos(n, parent, pp, &py, rotation, depth + 1);
+    if (parent_tilted < 0) return -1;
+    *yaw = py + n[i].yaw;
+    if (tilted || parent_tilted) {
+        int32_t local[9];
+        if (!parent_tilted) dos_rotation(0, (int32_t)lrintf(py * 65536.0f), 0, rotation);
+        for (int k = 0; k < 3; k++) {
+            const int32_t *row = rotation + 3 * k;
+            out[k] = pp[k] + (float)dos_r29((int64_t)row[0] * n[i].offset[0] +
+                                          (int64_t)row[1] * n[i].offset[1] +
+                                          (int64_t)row[2] * n[i].offset[2]);
+        }
+        dos_rotation(n[i].rot[0], n[i].rot[1], n[i].rot[2], local);
+        dos_matmul(rotation, rotation, local);
+        return 1;
+    }
     c = cosf(py * 3.14159265f / 180.0f);
     s = sinf(py * 3.14159265f / 180.0f);
     out[0] = pp[0] + c * (float)n[i].offset[0] + s * (float)n[i].offset[2];
     out[1] = pp[1] + (float)n[i].offset[1];
     out[2] = pp[2] - s * (float)n[i].offset[0] + c * (float)n[i].offset[2];
-    *yaw = py + n[i].yaw;
     return 0;
 }
 
@@ -432,7 +451,9 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
         /* JEEH's dropships use colour tasks to animate DUMMY's point face as a running light. */
         if ((placeholder && !nodes[i].colour_task && !marker) || mr.size == 0 ||
             (!with_damaged && (strncasecmp(mr.name, "SA", 2) == 0 || nodes[i].waits))) { prj_record_free(&mr); continue; }
-        if (wpos(nodes, i, pos, &yaw, 0) != 0) { prj_record_free(&mr); continue; }
+        int32_t rotation[9];
+        const int tilted = wpos(nodes, i, pos, &yaw, rotation, 0);
+        if (tilted < 0) { prj_record_free(&mr); continue; }
         p = realloc(out->parts, (size_t)(out->part_count + 1) * sizeof *p);
         if (!p) { prj_record_free(&mr); goto done; }
         out->parts = p;
@@ -441,6 +462,11 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
         snprintf(p->model_name, sizeof p->model_name, "%s", mr.name);
         p->pos[0] = (int32_t)lrintf(pos[0]); p->pos[1] = (int32_t)lrintf(pos[1]); p->pos[2] = (int32_t)lrintf(pos[2]);
         p->yaw = yaw;
+        if (tilted) {
+            /* The OBJ loader passes all three angles through 0x3c31b. */
+            p->has_rot = 1;
+            for (int axis = 0; axis < 9; axis++) p->rot[axis] = (float)rotation[axis] / (1 << 29);
+        }
         p->node = -1;
         p->coll = placeholder ? 4 : nodes[i].coll;
         p->objtype = nodes[i].objtype;
@@ -643,7 +669,8 @@ int world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d 
                                 p->rot[c3] = ch * R[c3] + sh * R[6 + c3];
                                 p->rot[6 + c3] = -sh * R[c3] + ch * R[6 + c3];
                             }
-                        } else p->yaw += bp[q].yaw;
+                        }
+                        p->yaw += bp[q].yaw;
                     }
                 }
                 break;
@@ -1851,7 +1878,7 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                     if (bwd_obj_decode(&br->chunks[j], &o) != 0 || o.index < 0 || o.index >= WP_NODES) continue;
                     r->present[o.index] = 1;
                     r->parent[o.index] = o.parent;
-                    wp_yaw(&r->local[o.index], (float)o.rotation[1] / 65536.0f);
+                    dos_rotation(o.rotation[0], o.rotation[1], o.rotation[2], r->local[o.index].R);
                     r->local[o.index].t[0] = (float)o.offset[0]; r->local[o.index].t[1] = (float)o.offset[1]; r->local[o.index].t[2] = (float)o.offset[2];
                 }
             }
@@ -1920,10 +1947,10 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             wp_xf rest;
             float yaw = 0;
             int node = pp->obj_index, d;
-            if (pp->has_rot || strcmp(pp->rec, r->rec) != 0 || node < 0 || node >= WP_NODES || !r->present[node]) continue;
+            if (strcmp(pp->rec, r->rec) != 0 || node < 0 || node >= WP_NODES || !r->present[node]) continue;
             memset(rest.t, 0, sizeof rest.t);
             for (d = 0; d < 64; d++) {   /* the rest chain (offsets turned by the parents' yaw), as wpos() */
-                yaw += atan2f((float)r->local[node].R[2], (float)r->local[node].R[0]) * 57.29578f;
+                yaw += atan2f((float)r->local[node].R[2], (float)r->local[node].R[8]) * 57.29578f;
                 if (d == 0) rest = r->local[node];
                 else wp_mul(&r->local[node], &rest, &rest);
                 if (wp_root(r, node)) break;
