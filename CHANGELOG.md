@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.25 (2026-12-17)
+## 1.0.26 (2026-12-17)
 
 - Remove embedded shader debug records from the Windows game and SDL runtime. The release job builds SDL in Release mode and audits both binaries in the finished Windows ZIP before uploading it.
 

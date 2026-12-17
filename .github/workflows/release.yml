@@ -126,9 +126,10 @@ jobs:
           SDL=$PWD/sdl3-windows
           cmake -S SDL3-${SDL3_VERSION} -B sdl3-win-build -G Ninja \
             -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
-            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+            -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL" \
-            -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--build-id=none,-s \
+            -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--build-id=none,-s -static-libstdc++ -static-libgcc" \
             -DSDL_ASSERTIONS=disabled -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_STATIC=OFF -DSDL_SHARED=ON
           cmake --build sdl3-win-build
           cmake --install sdl3-win-build
