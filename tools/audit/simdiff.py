@@ -383,7 +383,8 @@ def collision_damage(rep, rnd, n):
     (the location by the contact normal and bearing, the head x 4 x tonnage ratio) vs combat.c collide() fed the DOS length
     of the same velocity (the callers' msim_dos_len); damage per location (0x265e0 stubbed)"""
     e = gblemu.Emu(); L = lib('combat')
-    L.shim_collide.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
+    L.shim_collide.argtypes = [ctypes.c_float, ctypes.POINTER(ctypes.c_float), ctypes.c_double,
+                             ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
     out = (ctypes.c_float * 8)()
     def dlen(x, y, z):
         a = sorted([abs(x), abs(y), abs(z)], reverse=True)
@@ -401,7 +402,6 @@ def collision_damage(rep, rnd, n):
         ov = [rnd.randint(-0x100000, 0x100000) for _ in range(3)] if rnd.random() < 0.5 else [0, 0, 0]
         for j in range(3): e.w32(c + 0x104 + 4 * j, v[j]); e.w32(other + 0x104 + 4 * j, ov[j])
         heading = rnd.randint(-0xb40000, 0xb40000); twist = rnd.randint(-0x3c0000, 0x3c0000)
-        e.w32(obj + 0x60, heading); e.w32(obj + 0x6c, twist)
         ang = rnd.uniform(-math.pi, math.pi); ny = rnd.choice([-0.95, -0.87, -0.8, 0.0, 0.3, 0.7, 0.72, 0.95, rnd.uniform(-1, 1)])
         boundaries = (-0xddb5, -0xddb4, -0xddb3, 0xb504, 0xb505, 0xb506)
         if k < len(boundaries):
@@ -410,7 +410,15 @@ def collision_damage(rep, rnd, n):
             v[0] = 1000000
         hl = math.sqrt(max(0.0, 1 - ny * ny))
         nx, nz = hl * math.sin(ang), hl * math.cos(ang)
-        e.w32(0xa5efc, int(nx * 65536)); e.w32(0xa5f00, int(ny * 65536)); e.w32(0xa5f04, int(nz * 65536))
+        normal = tuple(int(x * 65536) for x in (nx, ny, nz))
+        if 6 <= k < 12:
+            yaw = gblemu.s32(e.call(0x3b475, eax=-normal[0], edx=-normal[2]))
+            offset = (-135 * 65536 - 1, -135 * 65536, -135 * 65536 + 1,
+                      45 * 65536 - 1, 45 * 65536, 45 * 65536 + 1)[k - 6]
+            heading = ((yaw - offset + 180 * 65536) % (360 * 65536)) - 180 * 65536
+            twist = 0
+        e.w32(obj + 0x60, heading); e.w32(obj + 0x6c, twist)
+        for j, value in enumerate(normal): e.w32(0xa5efc + 4 * j, value)
         unit = rnd.random() < 0.5
         if unit: e.call(0x20ae0, eax=c, edx=other)
         else:
@@ -418,11 +426,12 @@ def collision_damage(rep, rnd, n):
         dos = [0.0] * 8
         for loc, dmg in hits: dos[loc - 1] += dmg / 65536.0
         S = dlen(v[0] - ov[0], v[1] - ov[1], v[2] - ov[2]) if unit else dlen(*v)
-        # the bearing as 0x20b80 computes it: atan2 of the negated normal, off heading + twist (16.16 degrees)
-        rel = math.degrees(math.atan2(-int(nx * 65536), -int(nz * 65536))) - (heading + twist) / 65536.0
+        facing = (heading + twist) / 65536.0
+        rel = math.degrees(math.atan2(-normal[0], -normal[2])) - facing
         while rel > 180: rel -= 360
         while rel < -180: rel += 360
-        L.shim_collide(S / 65536.0, int(ny * 65536) / 65536.0, rel, oth_t if unit else 0, own_t, out)
+        L.shim_collide(S / 65536.0, (ctypes.c_float * 3)(*(x / 65536.0 for x in normal)),
+                       facing, oth_t if unit else 0, own_t, out)
         prt = list(out)
         ok = all(abs(a - b) < 0.02 + 0.002 * abs(a) for a, b in zip(dos, prt))
         rep.check(ok, '%s S %.3f ny %.3f rel %.1f tons %d/%d: dos %s port %s' % ('unit' if unit else 'wall', S / 65536.0, ny, rel,

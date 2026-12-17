@@ -220,13 +220,13 @@ int shim_pulse_effects(const int *slots, int ticks, int result[3])
     return sound_count;
 }
 /* collision damage: armour taken from each location (out[8]) for a collide() at the given speed / normal / bearing */
-void shim_collide(float speed, float ny, float rel, int other_tons, int own_tons, float out[8])
+void shim_collide(float speed, const float normal[3], double facing, int other_tons, int own_tons, float out[8])
 {
     combat_unit u; int l; unsigned rng = 1;
     memset(&u, 0, sizeof u);
     for (l = 0; l < 8; l++) { u.armor[l] = 1000.0f; u.rear[l] = 1000.0f; u.internal[l] = 1000.0f; }
     u.tons = own_tons;
-    collide(&u, speed, ny, rel, other_tons, 0, &rng);
+    collide(&u, speed, normal, facing, other_tons, 0, &rng);
     for (l = 0; l < 8; l++) out[l] = 1000.0f - u.armor[l];
 }
 /* shut down above 100: one frame of `ticks` with `since` ticks since the shutdown; returns 1 if BlowAmmo ran (the death

@@ -313,13 +313,13 @@ int   combat_jets_firing(const combat_unit *u, int jetting, float dt, int frame_
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),
  * landed_vy set, y = ground, vy 0 - a harmless 3D impact lands the unit (engine 0x10019c4e -> 0x10019e41) */
 void combat_land(combat_unit *u, float vy, unsigned *rng);
-/* Collision damage (engine 0x1000c3c0 -> 0x1000c1f0): speed in cm/tick against a surface whose normal is
- * (nx, ny, nz); rel_deg = the surface direction relative to the unit's facing. Nothing below 3.069 cm/tick. */
-void combat_collision(combat_unit *u, float speed, float ny, float rel_deg, unsigned *rng);
+/* Collision damage (GBL 0x20ca0 -> 0x20b80): speed in cm/tick against a surface whose normal is (nx, ny, nz),
+ * with the unit's facing in degrees (heading plus torso twist). Threshold: 200000 in 16.16 cm/tick. */
+void combat_collision(combat_unit *u, float speed, const float normal[3], double facing, unsigned *rng);
 /* A unit-unit contact (engine 0x1000c160 -> 0x1000c1f0): dv = the relative speed of the two (cm/tick, 3D); n = the
  * contact normal from the other unit's centre toward this one's (unit length, y up); facing = heading + torso twist;
  * other_tons scales a hit from above (head). Damages this unit only (each unit's own controller reports its contacts). */
-void combat_collision_unit(combat_unit *u, float dv, const float n[3], float facing_deg, int other_tons, unsigned *rng);
+void combat_collision_unit(combat_unit *u, float dv, const float normal[3], double facing, int other_tons, unsigned *rng);
 /* forward jet thrust (input +0x20, 0x10019310): with the jets on, thrust goes along the heading
  * instead of up and the mech glides level (no fall while not climbing). Adds to *hvel (cm/tick)
  * the horizontal speed change for this step. */

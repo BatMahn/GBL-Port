@@ -5674,7 +5674,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                     g_pl_contact = -hit - 3;   /* landed on it: pushed out next frame */
                 } else {
                     if (g_sim.collision_damage)   /* every contact tick, the player only */
-                        combat_collision_unit(&g_sim.player_unit, sp, n, g_pl.heading + g_pl.twist, g_sim.units[hit].tons, &g_sim.rng);
+                        combat_collision_unit(&g_sim.player_unit, sp, n, (double)g_pl.heading + g_pl.twist, g_sim.units[hit].tons, &g_sim.rng);
                     if (g_pl_contact != hit) {
                         if (g_sfx && sp > 0.5f) {
                             static int kid = -2;
@@ -5773,7 +5773,7 @@ static int pl_move(float dt, float top, float previous_heading, int whole_frame)
                      * (0x1007c338) */
                     sfx_play(g_sfx, msim_impact_destructible(&g_sim) ? 0xc8 : 0xe5, SFX_VOL((int)((sp3 > 23.02f ? 23.02f : sp3) * 0.04344f * 200.0f)), 0.0f);
                 }
-                combat_collision(&g_sim.player_unit, sp3, wn[1], atan2f(-wn[0], -wn[2]) * 57.29578f - (g_pl.heading + g_pl.twist), &g_sim.rng);
+                combat_collision(&g_sim.player_unit, sp3, wn, (double)g_pl.heading + g_pl.twist, &g_sim.rng);
                 msim_impact_damage(&g_sim, -1, sp3);
             }
             touched = 1;

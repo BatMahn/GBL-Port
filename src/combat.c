@@ -1,6 +1,7 @@
 #include "development.h"
 /* combat.c - see combat.h (what is from the game and what is assumed is listed there). */
 #include "combat.h"
+#include "dos_trig.h"
 
 #include <math.h>
 #include "simmath.h"   /* (atan2f the same on every build) */
@@ -1098,7 +1099,7 @@ float combat_jets_dy(const combat_unit *u, int jetting, float dt, int frame_tick
  * tonnage / its own) when the other is a unit; normal y above 0.7071 (ground-like, or on top of a unit) - half to each
  * leg; else by the bearing of the struck surface from the torso's facing: 45-135 degrees to a side that arm, else that
  * side's torso */
-static void collide(combat_unit *u, float speed, float ny, float rel_deg, int other_tons, int latch, unsigned *rng)
+static void collide(combat_unit *u, float speed, const float normal[3], double facing, int other_tons, int latch, unsigned *rng)
 {
     /* GBL 0x20ca0 / 0x20ae0: S over 200000 (16.16 cm/tick; S = the DOS length (4 max + mid + min) / 4 of the velocity, or of
      * the difference of the two units' velocities): ((S - 200000) << 16) / 1300000 x 3 (the 3Dfx DLL 3.069 / 0.0501 x 3) */
@@ -1108,7 +1109,7 @@ static void collide(combat_unit *u, float speed, float ny, float rel_deg, int ot
                                   * under the threshold; blocked = the contact (the player's impact-sound latch 0x1007c338) */
     if (impact <= 200000 || u->destroyed || u->invulnerable || u->no_collision_damage || mw2_development_env("MW2_NO_COLLISION_DAMAGE")) return;   /* Combat Variables */
     int64_t damage = (int64_t)(impact - 200000) * 65536 / 1300000 * 3;
-    const int32_t normal_y = (int32_t)lrintf(ny * 65536.0f);
+    const int32_t normal_y = (int32_t)lrintf(normal[1] * 65536.0f);
     if (normal_y < -0xddb4) {                    /* from above: the head (GBL 0x20b80) */
         if (other_tons > 0) {   /* a unit: x 4 x its tonnage / the unit's own, at least x 1 (GBL 0x20b9a; the 3Dfx DLL x 2) */
             const int64_t head_damage = damage * 4 * other_tons / (u->tons > 0 ? u->tons : 1);
@@ -1124,25 +1125,28 @@ static void collide(combat_unit *u, float speed, float ny, float rel_deg, int ot
         return;
     }
     const float dmg = (float)damage / 65536.0f;
-    while (rel_deg > 180.0f) rel_deg -= 360.0f;
-    while (rel_deg < -180.0f) rel_deg += 360.0f;
+    const int32_t nx = (int32_t)lrintf(-normal[0] * 65536.0f);
+    const int32_t nz = (int32_t)lrintf(-normal[2] * 65536.0f);
+    int32_t relative = dos_atan2(nx, nz) - (int32_t)lrint(facing * 65536.0);
+    while (relative > 180 * 65536) relative -= 360 * 65536;
+    while (relative < -180 * 65536) relative += 360 * 65536;
     /* GBL 0x20b80: the bearing of the struck surface off the heading + twist; (0, 180]: 45-135 the right arm (5), else the
      * right torso (2); else -135..-45 the left arm (6), else the left torso (4) - the band edges included */
-    if (rel_deg > 0) apply_damage_at(u, dmg, 0, (rel_deg >= 45.0f && rel_deg <= 135.0f) ? 5 : 2, rng);
-    else apply_damage_at(u, dmg, 0, (rel_deg >= -135.0f && rel_deg <= -45.0f) ? 6 : 4, rng);
+    if (relative > 0) apply_damage_at(u, dmg, 0, (relative >= 45 * 65536 && relative <= 135 * 65536) ? 5 : 2, rng);
+    else apply_damage_at(u, dmg, 0, (relative >= -135 * 65536 && relative <= -45 * 65536) ? 6 : 4, rng);
 }
 
-void combat_collision(combat_unit *u, float speed, float ny, float rel_deg, unsigned *rng)
+void combat_collision(combat_unit *u, float speed, const float normal[3], double facing, unsigned *rng)
 {
     combat_damage_src = "terrain";
-    collide(u, speed, ny, rel_deg, 0, 1, rng);
+    collide(u, speed, normal, facing, 0, 1, rng);
     combat_damage_src = "weapon";
 }
 
-void combat_collision_unit(combat_unit *u, float dv, const float n[3], float facing_deg, int other_tons, unsigned *rng)
+void combat_collision_unit(combat_unit *u, float dv, const float normal[3], double facing, int other_tons, unsigned *rng)
 {
     combat_damage_src = "unit";
-    collide(u, dv, n[1], atan2f(-n[0], -n[2]) * 57.29578f - facing_deg, other_tons, 0, rng);
+    collide(u, dv, normal, facing, other_tons, 0, rng);
     combat_damage_src = "weapon";
 }
 

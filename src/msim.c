@@ -2747,7 +2747,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                                 if (s->bump_with) s->bump_with[i] = -(hit + 2);
                             } else {
                                 if (s->collision_damage)   /* every contact tick, the mover only (0x10019d6a -> 0x1000c160) */
-                                    combat_collision_unit(&s->units[i], dv, n, ac->mech.heading + m->twist, hit == -1 ? s->player_unit.tons : s->units[hit].tons, &s->rng);
+                                    combat_collision_unit(&s->units[i], dv, n, (double)ac->mech.heading + m->twist, hit == -1 ? s->player_unit.tons : s->units[hit].tons, &s->rng);
                                 if (s->bump_with && s->bump_with[i] != hit + 2) {
                                     if (s->on_sound && dv > 0.5f) { float p3[3] = {(x0 + c[0]) * 0.5f, s->units[i].y, (z0 + c[2]) * 0.5f}; s->on_sound(s->shot_user, -1, p3); }
                                     s->bump_with[i] = hit + 2;
@@ -2831,7 +2831,7 @@ static void actor_motion(msim *s, int32_t dt_ms, int32_t frame_ticks)
                         s->units[i].blocked = !(imp & 2);
                         if (!(imp & 2)) {
                             if (s->collision_damage)   /* Combat Variables: a global switch in the engine */
-                                combat_collision(&s->units[i], sp3, wn[1], atan2f(-wn[0], -wn[2]) * 57.29578f - (ac->mech.heading + m->twist), &s->rng);   /* off heading + twist (GBL 0x20bc7: object +0x60 + +0x6c) */
+                                combat_collision(&s->units[i], sp3, wn, (double)ac->mech.heading + m->twist, &s->rng);
                             msim_impact_damage(s, i, sp3);
                         }
                         if (mw2_development_env("MW2_BLOCK_TRACE") && atoi(mw2_development_env("MW2_BLOCK_TRACE")) == i)   /* TEST ONLY */
