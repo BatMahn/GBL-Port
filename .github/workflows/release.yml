@@ -19,7 +19,10 @@ jobs:
         run: brew install sdl3 pkgconf
 
       - name: Build
-        run: make gbl
+        run: |
+          make gbl MW2_RELEASE=1
+          strip -S gbl
+          sh scripts/check_release_binary.sh gbl
 
       - name: Build .app bundle
         run: sh scripts/macos_app.sh
@@ -66,7 +69,7 @@ jobs:
           echo "SDL3_DIR=$PWD/sdl3" >> $GITHUB_ENV
 
       - name: Build
-        run: make gbl RPATH='$$ORIGIN'
+        run: make gbl MW2_RELEASE=1 RPATH='$$ORIGIN'
 
       - name: Package
         run: |
@@ -74,6 +77,8 @@ jobs:
           readelf -d gbl | grep -q 'RUNPATH.*\$ORIGIN\|RPATH.*\$ORIGIN'
           cp gbl dist/GBL-Port/
           cp -L $SDL3_DIR/lib/libSDL3.so.0 dist/GBL-Port/
+          strip --strip-debug dist/GBL-Port/gbl dist/GBL-Port/libSDL3.so.0
+          sh scripts/check_release_binary.sh dist/GBL-Port/gbl
           cp -r assets dist/GBL-Port/
           cp README.md FOLDER_SETUP.md THIRD_PARTY.md dist/GBL-Port/
           cd dist && tar czf GBL-Port-${{ github.ref_name }}-linux-x86_64.tar.gz GBL-Port
@@ -101,7 +106,7 @@ jobs:
             --define "_topdir $PWD/rpmbuild" \
             --define "_version $VERSION"
           mkdir -p dist
-          cp rpmbuild/RPMS/x86_64/*.rpm dist/
+          cp rpmbuild/RPMS/x86_64/gblport-"$VERSION"-*.x86_64.rpm dist/
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1,3 +1,5 @@
+%global debug_package %{nil}
+
 Name:           gblport
 Version:        %{_version}
 Release:        1%{?dist}
@@ -15,10 +17,11 @@ Requires your own copy of the original Ghost Bear's Legacy disc.
 # source is already checked out in the working directory
 
 %build
-make -C %{_sourcedir} -j$(nproc) gbl
+make -C %{_sourcedir} -j$(nproc) gbl MW2_RELEASE=1
+sh %{_sourcedir}/scripts/check_release_binary.sh %{_sourcedir}/gbl
 
 %install
-install -Dm755 %{_sourcedir}/gbl %{buildroot}%{_bindir}/gbl
+install -s -Dm755 %{_sourcedir}/gbl %{buildroot}%{_bindir}/gbl
 mkdir -p %{buildroot}%{_datadir}/gblport
 cp -r %{_sourcedir}/assets %{buildroot}%{_datadir}/gblport/
 install -Dm644 %{_sourcedir}/packaging/linux/gblport.desktop %{buildroot}%{_datadir}/applications/gblport.desktop
