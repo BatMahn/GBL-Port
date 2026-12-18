@@ -4993,6 +4993,9 @@ static void combat_step(msim *s, int32_t prior_time)
         }
     }
     unit_jet_effects(s, -1, frame_ticks);
+    /* GBL 0x27edd consumes the animation's gait flags after existing
+     * projectiles, impact effects and the player's own weapon pass. */
+    if (s->on_player_gait) s->on_player_gait(s->shot_user);
     /* GBL 0x282b5 decides the MASC malfunction after the weapon pass
      * and before 0x252b0 integrates the controller's heat for this frame. */
     if (s->masc && s->masc_key && !s->player_jet_held && !s->player_unit.destroyed)

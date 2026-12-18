@@ -351,6 +351,7 @@ static int       g_pl_latched_leg_turn;   /* the controller's turn input for the
 static anim_player g_pl_ap;            /* the player's walk animation key player (engine 0x1000dec0); g_pl_t = its pose */
 static int       g_pl_ap_ok;
 static int       g_pl_gait_request, g_pl_gait;
+static int       g_pl_footstep_pending, g_pl_gait_pending;
 static int       g_feet_to_torso;
 static float     g_twist_dem, g_pitch_dem;   /* the torso demands c[2] / c[6] (the sinks'); g_pl.twist / g_pitch are the servos' values c[3] / c[7] */
 static float     g_twist_srv = 1e9f, g_pitch_srv = 1e9f;   /* the servos' values as the servo step last left them */
@@ -1160,6 +1161,17 @@ static void snd_at(int snd, const float pos[3], int mirror, int half)
 }
 /* the player's mech position (unit +0x50 / +0x54 / +0x58) */
 static void snd_player_pos(float p[3]) { p[0] = (float)g_pl.origin[0]; p[1] = msim_unit_centre_y(&g_sim, -1); p[2] = (float)g_pl.origin[2]; }
+static void on_player_gait(void *user)
+{
+    (void)user;
+    if ((g_pl_footstep_pending || g_pl_gait_pending) && !g_sim.player_unit.destroyed) {
+        float pos[3];
+        snd_player_pos(pos);
+        snd_at(g_pl_footstep_pending, pos, 1, snd_cockpit());
+        snd_at(g_pl_gait_pending, pos, 1, snd_cockpit());
+    }
+    g_pl_footstep_pending = g_pl_gait_pending = 0;
+}
 /* an effect starts (msim on_effect): pool, then its sound at its position (engine table 0x1025b168) */
 static void on_effect(void *u, int type, const float pos[3], int snd)
 {
@@ -4977,6 +4989,8 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_sim.on_shot = on_shot;
         g_sim.on_effect = on_effect;
         g_sim.on_sound = on_sound;
+        g_sim.on_player_gait = on_player_gait;
+        g_pl_footstep_pending = g_pl_gait_pending = 0;
         g_sim.on_player_down = on_player_down;
         g_sim.player_unit.on_display_hit = on_display_hit;
         g_sim.on_radio_msg = on_radio_msg;
@@ -7729,10 +7743,8 @@ int main(int argc, char **argv)
                     g_sim.masc_key = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count && (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
                     if (g_sim.masc_key && !steer_jets) g_drive_slow = 1;   /* GBL 0x2835f sets T = 91 for the next movement pass. */
                     if ((ev & ANIM_EV_STEP) && !g_sim.player_unit.destroyed) {
-                        /* GBL 0x1f85d plays the player's ASND sample, half volume in the cockpit. */
-                        float p3[3];
-                        snd_player_pos(p3);
-                        snd_at(g_pl.footstep_sound, p3, 1, snd_cockpit());
+                        /* The controller consumes the ASND flag at GBL 0x1f858. */
+                        g_pl_footstep_pending = g_pl.footstep_sound;
                         if (mw2_development_env("MW2_STEP_TRACE")) fprintf(stderr, "footstep key %d sound %d\n", g_pl_ap.key, g_pl.footstep_sound);
                     }
                     {   /* gait sounds (engine 0x1000b4e0, from the gait code 0x1000b3a0 every frame, the player only): by the
@@ -7754,7 +7766,7 @@ int main(int argc, char **argv)
                             snd2 = cur == 0 && st == 2 ? tbl[1] : tbl[5 + req + 4 * cur];
                             gs_st = cur == req ? -2 : cur;
                         }
-                        if (snd2 > 0 && !g_sim.player_unit.destroyed) { float p3[3]; snd_player_pos(p3); snd_at(snd2, p3, 1, snd_cockpit()); }   /* 0x1f93d */
+                        if (snd2 > 0 && !g_sim.player_unit.destroyed) g_pl_gait_pending = snd2;   /* 0x1f93d */
                     }
                 }
                 const int live_anim = !mw2_development_env("MW2_NO_POSE_OFF");

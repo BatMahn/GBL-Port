@@ -172,6 +172,7 @@ typedef struct {
      * 0x1002df20, camera mode 1) runs before the unit updates in each frame (0x1000908e / 0x10009093) - unless the
      * death came inside the player's own update (combat_unit.down_in_update), whose case 4 runs at once */
     void       (*on_player_down)(void *user);
+    void       (*on_player_gait)(void *user);   /* release the player's queued gait sounds in the controller pass */
     anim_player *anim_pl;         /* per actor: the walk animation's key player (engine 0x1000dec0 / 0x1000b3a0) */
     int         *bump_with;       /* per actor: the mech it is in contact with (+2; 1 = the player), 0 none */
     float      (*contact_frac)[2];   /* per actor: the sub-cm part (x, z) of the last contact projection, added to the next move
