@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.30 (2026-12-27)
+
+- Keep the Titanium crosshair aligned with the torso when twisting left or right (#4).
+
 ## 1.0.29 (2026-12-27)
 
 - Keep the crosshair aligned with the aim point at high resolutions, including 3440×1440 ultrawide displays (#4).

@@ -464,6 +464,19 @@ def main():
 
     ti = os.path.join(GAME, 'titanium', 'MW2.PRJ')
     if os.path.isfile(ti):
+        # The compass uses leg heading. Titanium's reticle must use torso heading
+        # even when the two point in different directions.
+        for twist in (-30, 30):
+            log = run(inst, {
+                'MW2_EDITION': 'titanium', 'MW2_SIZE': '3440x1440',
+                'MW2_STATE_DUMP': '/0.01',
+                'MW2_HUD_RECTS': '1', 'MW2_TEST_PASSIVE': '1',
+                'MW2_AUTOPILOT': f'0.01,0,{twist},0,{work}/twist.ppm,1',
+            }, titanium=ti)
+            anchors = re.findall(r'^RETICLE_PX (.*)$', log, re.M)
+            check(f'Titanium reticle at {twist} degrees of torso twist',
+                  'twist=%.1f ' % twist in log and anchors == ['1720 719 projected=0'],
+                  str(anchors) if anchors else log[-500:])
         log = run(inst, {
             'MW2_EDITION': 'titanium', 'MW2_TEST_TARGET': '2', 'MW2_TEST_PASSIVE': '1',
             'MW2_HOLD': '2.1-3.3:ctrl+left', 'MW2_STATE_DUMP': '/0.05',

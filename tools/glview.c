@@ -9297,9 +9297,10 @@ int main(int argc, char **argv)
                                grey[4] = {0.28f, 0.28f, 0.28f, 1.0f}, yellow[4] = {0.95f, 0.72f, 0.25f, 1.0f},
                                black[4] = {0.0f, 0.0f, 0.0f, 0.9f}, blipc[4] = {1.0f, 0.9f, 0.3f, 1.0f};
             const combat_unit *pu = &g_sim.player_unit;
-            float head = g_pl.heading + g_pl.twist, ppd, centre;
+            const float torso_heading = g_pl.heading + g_pl.twist;
+            float head, ppd, centre;
             int q, tgt = g_tgt_sel, l;
-            const float torso_yaw = head * 3.14159265f / 180.0f;
+            const float torso_yaw = torso_heading * 3.14159265f / 180.0f;
             const float pit = v.look_pitch * 3.14159265f / 180.0f;
             g_wire_f[0] = sinf(torso_yaw); g_wire_f[1] = cosf(torso_yaw);
             g_wire_r[0] = g_wire_f[1]; g_wire_r[1] = -g_wire_f[0];
@@ -9502,7 +9503,7 @@ int main(int argc, char **argv)
                     }
                     if (!projected) {
                         const float ap = g_pitch * 3.14159265f / 180.0f;
-                        const float dyaw = (head - v.look_yaw) * 3.14159265f / 180.0f;
+                        const float dyaw = (torso_heading - v.look_yaw) * 3.14159265f / 180.0f;
                         const float along = cosf(ap) * cosf(dyaw);
                         const float z = along * cosf(pit) + sinf(ap) * sinf(pit);
                         if (z > 0.0f) {
