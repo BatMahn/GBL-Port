@@ -68,6 +68,9 @@ float hud_left_x(const hud *h);
  * the window's left edge (side -1), right edge (+1) or in the centre (0, as hud_begin leaves it) - corner instruments
  * keep their size and their distance from the 4:3 area's edge. No effect unless the window is wider than 4:3. */
 void hud_side(hud *h, int side);
+/* Projected positions are in framebuffer pixels, independent of sprite magnification. */
+float hud_from_screen_x(const hud *h, float x);
+float hud_from_screen_y(const hud *h, float y);
 /* a 640-space point in window pixels (top-left origin), with the current side */
 float hud_screen_x(const hud *h, float x);
 float hud_screen_y(const hud *h, float y);

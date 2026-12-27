@@ -446,6 +446,9 @@ void hud_side(hud *h, int side)
 {
     h->ox = h->ox0 > 0 ? h->ox0 * (float)(1 + (side < 0 ? -1 : side > 0 ? 1 : 0)) : h->ox0;
 }
+/* Projected positions are in framebuffer pixels, independent of sprite magnification. */
+float hud_from_screen_x(const hud *h, float x) { return (x - h->ox) / h->k; }
+float hud_from_screen_y(const hud *h, float y) { return y / h->ky; }
 float hud_screen_x(const hud *h, float x) { return sx_(h, x); }
 float hud_screen_y(const hud *h, float y) { return sy_(h, y); }
 

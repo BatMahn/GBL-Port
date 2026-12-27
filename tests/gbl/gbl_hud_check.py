@@ -93,6 +93,19 @@ def main():
         userstar(sp, skel, mek, bwd_id, mek_id)
         return run(inst, extra)
 
+    # GBL-Port #4. The DOS projection puts level aim one row above the midpoint.
+    # At heights above 768 the sprite grows, but its anchor stays on the aim ray.
+    for width, height in ((1024, 768), (3440, 1440)):
+        size = f'{width}x{height}'
+        log = with_star('timbrwlf', 'tbr00std', 38, 105, {
+            'MW2_SIZE': size, 'MW2_HUD_RECTS': '1',
+            'MW2_AUTOPILOT': '0.01,0,-999,0,%s,1' % os.path.join(work, 'reticle.ppm'),
+        })
+        anchors = re.findall(r'^RETICLE_PX (.*)$', log, re.M)
+        expected = f'{width // 2} {height // 2 - 1} projected=1'
+        check('level reticle at ' + size, anchors and all(a == expected for a in anchors),
+              str(anchors) if anchors else log[-500:])
+
     # The Dire Wolf archive IDs take priority over stale Timber Wolf names.
     out = with_star('timbrwlf', 'tbr00std', 17, 153, {'MW2_WEAPON_ORDER': '1', 'MW2_DEBUG_LOADOUT': '1'})
     check('GPS archive IDs take priority over stale names', 'player loadout DRW00USR\n' in out)

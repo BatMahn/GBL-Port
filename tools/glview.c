@@ -9482,9 +9482,8 @@ int main(int argc, char **argv)
                 if (rs->tex) {
                     /* GBL 0x29be0 projects the weapon convergence point and draws only
                      * when it is in the view. Looking around moves the camera away from the aim. */
-                    const float px = hud_px_x(g_hud, 1.0f), py = hud_px_y(g_hud, 1.0f);
-                    const int vw = (int)lrintf(640.0f / px), vh = (int)lrintf(480.0f / py);
-                    float sx = (float)(vw / 2) * px, sy = (float)(vh - 1 - vh / 2) * py;
+                    float sx = hud_from_screen_x(g_hud, (float)(w / 2));
+                    float sy = hud_from_screen_y(g_hud, (float)(h - 1 - h / 2));
                     int visible = 1, projected = 0;
                     if (g_tex_kind == 3 && g_sim.player_eye_ok) {
                         float point[3];
@@ -9493,11 +9492,10 @@ int main(int argc, char **argv)
                         point[2] = -point[2];
                         const int in_view = glr_dos_project(r, point, &tx, &ty, NULL);
                         if (in_view >= 0) {
-                            const float offset = ((float)w - (float)vw) * 0.5f;
                             const float scale_x = g_render_w == 320 && g_lr_fbo[0] ? (float)w / (float)g_lr_w : 1.0f;
                             const float scale_y = g_render_w == 320 && g_lr_fbo[0] ? (float)h / (float)g_lr_h : 1.0f;
-                            sx = ((float)tx * scale_x - offset) * px;
-                            sy = (float)ty * scale_y * py;
+                            sx = hud_from_screen_x(g_hud, (float)tx * scale_x);
+                            sy = hud_from_screen_y(g_hud, (float)ty * scale_y);
                             projected = 1;
                             visible = in_view;
                         }
@@ -9513,11 +9511,13 @@ int main(int argc, char **argv)
                             const float k = 240.0f / (z * th);
                             sx += x * k;
                             sy -= y * k;
-                            const float hw = (float)w * px * 0.5f;
+                            const float hw = 320.0f - hud_left_x(g_hud);
                             visible = sx >= 320.0f - hw && sx < 320.0f + hw && sy >= 0.0f && sy < 480.0f;
                         } else visible = 0;
                     }
                     if (visible) {
+                        if (mw2_development_env("MW2_HUD_RECTS"))
+                            printf("RETICLE_PX %.0f %.0f projected=%d\n", hud_screen_x(g_hud, sx), hud_screen_y(g_hud, sy), projected);
                         if (dos) hud_draw_f(g_hud, rs, sx, sy, -1.0f);
                         else hud_draw(g_hud, rs, sx, sy, NULL);
                     }

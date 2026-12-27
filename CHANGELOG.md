@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.29 (2026-12-27)
+
+- Keep the crosshair aligned with the aim point at high resolutions, including 3440×1440 ultrawide displays (#4).
+
 ## 1.0.26 (2026-12-17)
 
 - Remove embedded shader debug records from the Windows game and SDL runtime. The release job builds SDL in Release mode and audits both binaries in the finished Windows ZIP before uploading it.
